@@ -541,7 +541,7 @@ impl AlignedFilesVariantCaller {
         alignments: AlignmentInputs<'_>,
         segmentation: Segmentation,
         parameters: RunParameters,
-        calling_loop_config: RunnableCallingLoopConfig,
+        calling_loop_config: CallingLoopConfig,
         candidate_selection: CandidateSelectionConfig,
         merge_parameters: MergeParameters,
     ) -> Result<Self, RunError>;
@@ -569,7 +569,7 @@ impl PspVariantCaller {
         catalog: RepeatCatalogHeader,   // plus the open catalog + reference the rebuild needs
         routing: StrRepeatCriteria,
         parameters: RunParameters,
-        loop_config: RunnableCallingLoopConfig,
+        loop_config: CallingLoopConfig,
         selection: CandidateSelectionConfig,
         merge: MergeParameters,
         callers_in_flight: CallersInFlight,

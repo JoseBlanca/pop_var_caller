@@ -10,7 +10,7 @@
 //!   [`MismatchFraction`], [`Phred`], [`ErrorRate`];
 //! - **read groups and batches**: [`ReadGroupId`], [`ChainId`], [`BatchId`],
 //!   [`BatchOfEachReadGroup`], [`BatchOfEachSample`];
-//! - **population parameters**: `GenotypeFrequency` (test-only), [`InbreedingF`],
+//! - **population parameters**: [`InbreedingF`],
 //!   [`ExpectedHeterozygosity`], [`ExpectedAlternativeFrequency`], [`Ploidy`];
 //! - **alleles and genotypes**: [`AlleleId`], [`Motif`], [`SsrPeriod`], [`Genotype`],
 //!   [`GenotypeRows`].
@@ -963,11 +963,10 @@ impl Phred {
 const PHRED_PER_NAT: f64 = 10.0 / std::f64::consts::LN_10;
 
 // ---------------------------------------------------------------------
-// The parameters a caller runs on — four scalars step 4 fits (the error
-// rate, the genotype frequencies, the inbreeding coefficient, the expected
-// heterozygosity) and one it is handed (ploidy). Five types and not one
-// shared `Probability`: four of them are fractions — three closed at
-// `[0, 1]`, the inbreeding coefficient half-open at `[0, 1)` — and no range
+// The parameters a caller runs on — three scalars step 4 fits (the error
+// rate, the inbreeding coefficient, the expected heterozygosity) and one it is
+// handed (ploidy). Four types and not one shared `Probability`: three of them
+// are fractions — two closed at `[0, 1]`, the inbreeding coefficient half-open at `[0, 1)` — and no range
 // tells them apart in a way a compiler could use, so a single type would let
 // an inbreeding coefficient be handed to something expecting an error rate
 // and compile (`arch/parameter_prepass_generic.md` §2.1).
@@ -1000,13 +999,6 @@ const PHRED_PER_NAT: f64 = 10.0 / std::f64::consts::LN_10;
 /// `0.0..1.0` and rejecting a genotype frequency of exactly one — a real answer for
 /// a fully homozygous sample.
 ///
-/// `pub(crate)` for that same reason rather than for convenience: the STR path's three
-/// slippage rates are constrained the same way
-/// (`parameter_estimation::ssr::slippage`), so **seven** constructors now share this
-/// predicate. It is not hypothetical drift — `SiteNoise::try_new`
-/// (`parameter_estimation::generic`) already spells the range test by hand, which is the
-/// eighth probability in the crate and the one this predicate did not reach.
-///
 /// **[`InbreedingF`] is `[0, 1)` and is not an instance of that drift**: it composes this
 /// predicate and rejects the ceiling on top of it, so the closed range is still written
 /// once and its one exception is written where the exception is explained.
@@ -1035,30 +1027,6 @@ impl ErrorRate {
     /// rejected rather than coerced.
     pub fn try_new(rate: f64) -> Result<Self, DomainError> {
         checked_probability(rate, DomainError::ErrorRate).map(Self)
-    }
-
-    #[inline]
-    pub fn get(self) -> f64 {
-        self.0
-    }
-}
-
-#[cfg(test)]
-/// How common one genotype is in a sample's genome — the share of sites carrying
-/// it. A probability in `[0, 1]`; a set of them over the genotypes at one ploidy
-/// sums to one.
-///
-/// On the diploid path the three are the homozygous-reference rate, the
-/// heterozygosity, and the homozygous-non-reference rate.
-#[derive(Copy, Clone, PartialEq, PartialOrd, Debug)]
-pub struct GenotypeFrequency(f64);
-
-#[cfg(test)]
-impl GenotypeFrequency {
-    /// The only constructor. A frequency that is not a probability in `[0, 1]` is
-    /// rejected rather than coerced.
-    pub fn try_new(frequency: f64) -> Result<Self, DomainError> {
-        checked_probability(frequency, DomainError::GenotypeFrequency).map(Self)
     }
 
     #[inline]
@@ -1105,9 +1073,8 @@ impl InbreedingF {
     /// ([`DomainError::InbreedingF`]), while exactly `1` is a fraction that this
     /// type deliberately excludes ([`DomainError::InbreedingFAtCeiling`]). The
     /// shared `[0, 1]` predicate is reused for the first and the ceiling is checked
-    /// on top of it: [`checked_probability`] admits `1.0` for [`ErrorRate`] and
-    /// `GenotypeFrequency`, where it is a real answer, and tightening it there
-    /// would break both (`arch/calling_priors.md` §2.1).
+    /// on top of it: [`checked_probability`] admits `1.0` for [`ErrorRate`], where it is a real
+    /// answer, and tightening it there would break it (`arch/calling_priors.md` §2.1).
     pub fn try_new(coefficient: f64) -> Result<Self, DomainError> {
         let fraction = checked_probability(coefficient, DomainError::InbreedingF)?;
         if fraction == 1.0 {
@@ -1185,9 +1152,9 @@ impl ExpectedHeterozygosity {
     /// constant is ng's own, and ng may move it.
     ///
     /// **A value of the type rather than a bare `f64`**, following [`AlleleId::REFERENCE`]
-    /// — the same reason. As a loose float it constructs an [`ErrorRate`], an
-    /// [`InbreedingF`] and a `GenotypeFrequency` just as happily, which is the
-    /// confusion the five separate types in this section exist to prevent, and it would
+    /// — the same reason. As a loose float it constructs an [`ErrorRate`] and an
+    /// [`InbreedingF`] just as happily, which is the
+    /// confusion the separate types in this section exist to prevent, and it would
     /// be the only diversity constant in the shared vocabulary for an STR-path author to
     /// reach for.
     pub const SPECIES_FALLBACK: Self = Self(1e-3);
@@ -1296,7 +1263,7 @@ impl fmt::Display for Ploidy {
 /// `#[non_exhaustive]` so matchers accept those future variants without breaking.
 ///
 /// **`PartialEq` is IEEE equality on the float payloads, so an error carrying a
-/// `NaN` is not equal to itself.** A `NaN` input is exactly what the four rate
+/// `NaN` is not equal to itself.** A `NaN` input is exactly what the rate
 /// constructors reject, so this is not a corner case: compare such a rejection with
 /// `matches!(err, Err(DomainError::ErrorRate(r)) if r.is_nan())`, never with
 /// `assert_eq!`, which fails printing two sides that render identically.
@@ -1307,13 +1274,6 @@ pub enum DomainError {
     #[error("mismatch fraction {0} is outside [0, 1]")]
     MismatchFraction(f32),
 
-    /// A `SiteNoise` was constructed with a noisy-site share outside `[0, 1]`.
-    ///
-    /// Its own variant rather than a shared "not a probability", for the reason the four
-    /// scalars above have four: a share of *sites* and a rate per *read* are different
-    /// quantities, and a message naming the wrong one sends the reader to the wrong fit.
-    #[error("noisy-site fraction {0} is outside [0, 1]")]
-    SiteNoiseFraction(f64),
     /// A per-base error rate is not a probability in `[0, 1]`.
     ///
     /// **Three constructors raise this one variant** — [`ErrorRate::try_new`],
@@ -1323,10 +1283,6 @@ pub enum DomainError {
     /// ever needs to tell them apart, that is a variant split, not a message edit.
     #[error("per-base error rate {0} is not a finite probability in [0, 1]")]
     ErrorRate(f64),
-    /// A `GenotypeFrequency` was built from a value that is not a finite
-    /// probability in `[0, 1]`.
-    #[error("genotype frequency {0} is not a finite probability in [0, 1]")]
-    GenotypeFrequency(f64),
     /// An [`InbreedingF`] was built from a value outside `[0, 1)` — and not from
     /// the ceiling itself, which gets [`Self::InbreedingFAtCeiling`].
     ///
@@ -1355,14 +1311,8 @@ pub enum DomainError {
     /// An [`ExpectedHeterozygosity`] was built from a value that is not a finite
     /// probability in `[0, 1]`.
     ///
-    /// Its own variant beside [`Self::GenotypeFrequency`], and here the two are
-    /// genuinely easy to confuse, because **ng carries a heterozygosity under each
-    /// type**. This one draws its two chromosomes from the **cohort**, so an
-    /// individual's inbreeding does not touch it; the one a `GenotypeFrequency`
-    /// carries (`parameter_estimation::generic`'s `observed_heterozygosity`) draws them
-    /// from **one individual**, so inbreeding drives it down — the two differ by a
-    /// factor of `(1 − F)`. A message naming the wrong one sends the reader to the
-    /// wrong fit.
+    /// It draws its two chromosomes from the **cohort**, so an individual's inbreeding
+    /// does not touch it.
     #[error("expected heterozygosity {0} is not a finite probability in [0, 1]")]
     ExpectedHeterozygosity(f64),
     /// An [`ExpectedAlternativeFrequency`] was built from a value that is not a finite
@@ -1374,16 +1324,6 @@ pub enum DomainError {
     /// sends the reader to the wrong half of a two-number fit.
     #[error("expected alternative-allele frequency {0} is not a finite probability in [0, 1]")]
     ExpectedAlternativeFrequency(f64),
-    /// A `RepeatGeneDiversity` was built from a value that is not a finite
-    /// probability in `[0, 1]`.
-    ///
-    /// **Its own variant beside [`Self::ExpectedHeterozygosity`], and the pair is the
-    /// point.** Both are "how often do two copies drawn from the cohort differ", and
-    /// they are measured on different site classes and come out orders of magnitude
-    /// apart — bases mutate slowly, repeat tracts fast. A message naming the wrong one
-    /// sends the reader to the wrong half of the pre-pass.
-    #[error("repeat gene diversity {0} is not a finite probability in [0, 1]")]
-    RepeatGeneDiversity(f64),
     /// A [`Ploidy`] was built from zero genome copies, which the likelihood
     /// divides by.
     #[error("ploidy {0} is not a positive number of genome copies")]
@@ -1408,81 +1348,6 @@ pub enum DomainError {
     /// validates as a dinucleotide.
     #[error("repeat period {0} is outside the STR period range 1..={MAX_MOTIF_LEN}")]
     SsrPeriod(usize),
-
-    /// A slippage rate — how often a read at a repeat tract shows a length
-    /// other than its allele's — is not a probability in `[0, 1]`.
-    #[error("slippage rate {0} is not a finite probability in [0, 1]")]
-    SlipRate(f64),
-
-    /// The share of slipped reads that **gained** repeats rather than losing
-    /// them is not a probability in `[0, 1]`.
-    ///
-    /// Its own variant beside [`Self::SlipRate`] and [`Self::SlipStepDecay`],
-    /// for the reason the four scalars above have four: all three are fractions
-    /// in `[0, 1]`, and a message naming the wrong one sends a reader to the
-    /// wrong parameter of the same fit.
-    ///
-    /// **The message says what the share is of**, because the two readings
-    /// differ by a factor of the slippage rate — about fiftyfold at a level of
-    /// 0.02 — and a bare "gain share" reads either way.
-    #[error("gain share of slipped reads {0} is not a finite probability in [0, 1]")]
-    SlipGainShare(f64),
-
-    /// The chance that a slipped read moved a second repeat, given that it
-    /// moved a first, is not a probability in `[0, 1]`.
-    #[error("slip step decay {0} is not a finite probability in [0, 1]")]
-    SlipStepDecay(f64),
-
-    /// A locus's reads were laid out across the offset buckets in a number a
-    /// locus shape cannot record: none at all, or more than the read cap
-    /// (`parameter_estimation::ssr::stratum_table::LocusShape`).
-    ///
-    /// **Carries `u64` where the shape stores `u8`**, for the reason
-    /// [`Self::SsrPeriod`] carries a `usize`: the value the message must name is
-    /// the one the *caller* offered, and a caller counting a deep locus's reads
-    /// holds a wide integer. A variant as narrow as the storage is what makes
-    /// `try_new(counts as u8)` the natural call, under which 260 reads arrive as
-    /// 4 and validate.
-    ///
-    /// **The cap travels in the error rather than being named in the message
-    /// text.** Two reasons, and the first alone would not settle it: this file is
-    /// the shared vocabulary and the cap is the STR path's own constant, so a
-    /// `{MAX_LOCUS_READS}` here would point the wrong way up the module tree.
-    /// The second is that the cap is a value the design expects to move —
-    /// `arch/parameter_prepass_ssr.md` §7 leaves it as an impl-time confirmation
-    /// against the precision it costs — so an error that carries the number in
-    /// force says what a run rejected against rather than what this file was
-    /// compiled believing.
-    #[error("a locus shape holds {reads} reads, outside the 1..={cap} one can record")]
-    SsrLocusShapeReads {
-        /// How many reads the caller offered, over all buckets and the guard.
-        reads: u64,
-        /// The cap in force — `MAX_LOCUS_READS`.
-        cap: u32,
-    },
-
-    /// A locus offered more mismatched bases than bases compared
-    /// (`parameter_estimation::ssr::stratum_table::BaseComparison`).
-    ///
-    /// **Not a noisy locus — a swapped pair.** The two counts have the same type
-    /// and one is a subset of the other, so the failure this catches is a caller
-    /// handing them over the wrong way round. Left standing, what it does depends
-    /// on what the locus is pooled with, and the milder-looking outcome is the
-    /// dangerous one: alone it drives the stratum's rate above one, which
-    /// [`ErrorRate`] refuses, so the run dies where the rate is read; pooled with
-    /// well-formed loci it survives as a plausible wrong rate that nothing
-    /// downstream can question.
-    #[error(
-        "a locus counted {bases_mismatched} mismatched bases among only {bases_compared} \
-         compared — mismatched bases cannot outnumber compared ones, so the two counts are \
-         swapped or one was miscounted"
-    )]
-    SsrBaseComparison {
-        /// Bases of the locus's reads that were compared against the tract.
-        bases_compared: u32,
-        /// Of those, the ones the caller says differed.
-        bases_mismatched: u32,
-    },
 
     /// A [`Phred`] was built from a negative value or a `NaN` — the caller's
     /// arithmetic went wrong.
@@ -1915,9 +1780,6 @@ mod tests {
         assert_eq!(ErrorRate::try_new(1.0).unwrap().get(), 1.0);
         assert_eq!(ErrorRate::try_new(0.001).unwrap().get(), 0.001);
 
-        assert_eq!(GenotypeFrequency::try_new(0.0).unwrap().get(), 0.0);
-        assert_eq!(GenotypeFrequency::try_new(1.0).unwrap().get(), 1.0);
-
         assert_eq!(ExpectedHeterozygosity::try_new(0.0).unwrap().get(), 0.0);
         assert_eq!(ExpectedHeterozygosity::try_new(1.0).unwrap().get(), 1.0);
 
@@ -1977,8 +1839,7 @@ mod tests {
     }
 
     /// Each rate names **its own quantity** when it rejects, so a message cannot
-    /// send a reader to the wrong fit. `GenotypeFrequency`, `InbreedingF` and
-    /// `ExpectedHeterozygosity` have their own variants; `ErrorRate` shares
+    /// send a reader to the wrong fit. `InbreedingF` and `ExpectedHeterozygosity` have their own variants; `ErrorRate` shares
     /// `DomainError::ErrorRate` with the two emission models, which is deliberate
     /// reuse — all three mean "a per-base error rate that is not a probability".
     ///
@@ -1998,14 +1859,6 @@ mod tests {
             Err(DomainError::ErrorRate(-0.01))
         );
         assert_eq!(ErrorRate::try_new(1.01), Err(DomainError::ErrorRate(1.01)));
-        assert_eq!(
-            GenotypeFrequency::try_new(-0.5),
-            Err(DomainError::GenotypeFrequency(-0.5))
-        );
-        assert_eq!(
-            GenotypeFrequency::try_new(1.5),
-            Err(DomainError::GenotypeFrequency(1.5))
-        );
         assert_eq!(
             InbreedingF::try_new(-0.5),
             Err(DomainError::InbreedingF(-0.5))
@@ -2056,13 +1909,6 @@ mod tests {
                 "error rate {bad}"
             );
             assert!(
-                matches!(
-                    GenotypeFrequency::try_new(bad),
-                    Err(DomainError::GenotypeFrequency(_))
-                ),
-                "genotype frequency {bad}"
-            );
-            assert!(
                 matches!(InbreedingF::try_new(bad), Err(DomainError::InbreedingF(_))),
                 "inbreeding {bad}"
             );
@@ -2106,8 +1952,7 @@ mod tests {
     }
 
     /// The rejection **message** names the diversity and not a neighbouring fit, which
-    /// is the whole reason the variant is separate from `GenotypeFrequency` — ng carries
-    /// a heterozygosity under both types. Asserting the variant, as the tests above do,
+    /// is the whole reason the variant is its own. Asserting the variant, as the tests above do,
     /// leaves the rendered text free: rewording the `#[error]` attribute to say "genotype
     /// frequency" was run as a mutation and survived the whole suite.
     #[test]
@@ -2178,13 +2023,12 @@ mod tests {
     }
 
     proptest::proptest! {
-        /// Over the whole `f64` line: each of the four rates accepts a value
+        /// Over the whole `f64` line: each of the three rates accepts a value
         /// **exactly when** it is a finite number in its own range, and an accepted
         /// value comes
         /// back bit for bit — no clamp, no round.
         ///
-        /// **Two ranges, not one.** `ErrorRate`, `GenotypeFrequency` and
-        /// `ExpectedHeterozygosity` are closed `[0, 1]`; `InbreedingF` is half-open
+        /// **Two ranges, not one.** `ErrorRate` and `ExpectedHeterozygosity` are closed `[0, 1]`; `InbreedingF` is half-open
         /// `[0, 1)`, because `F = 1` makes every heterozygote impossible
         /// (`spec/calling_priors.md` §7). Sharing one expectation across all four is
         /// what would let the ceiling be dropped again without a test noticing.
@@ -2220,10 +2064,6 @@ mod tests {
             let is_inbreeding_coefficient = x.is_finite() && (0.0..1.0).contains(&x);
             for (accepted, expected) in [
                 (ErrorRate::try_new(x).map(ErrorRate::get), is_probability),
-                (
-                    GenotypeFrequency::try_new(x).map(GenotypeFrequency::get),
-                    is_probability,
-                ),
                 (
                     InbreedingF::try_new(x).map(InbreedingF::get),
                     is_inbreeding_coefficient,

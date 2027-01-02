@@ -220,7 +220,11 @@ impl ExactPosteriorScratch {
         self.uninformative.clear();
         self.all_alternative_by_descent.clear();
         for row in rows {
-            assert_eq!(row.likelihood_by_copies.len(), width, "one likelihood a copy count");
+            assert_eq!(
+                row.likelihood_by_copies.len(),
+                width,
+                "one likelihood a copy count"
+            );
             let largest = row
                 .likelihood_by_copies
                 .iter()
@@ -266,7 +270,10 @@ impl ExactPosteriorScratch {
     /// Sample `row`'s expected copies of `[reference, alternative]`: zero where its reads said
     /// nothing, as the loop holds them (`calling_em_loop.md` §7).
     pub(crate) fn expected_copies(&self, row: usize) -> [f64; 2] {
-        [self.expected_copies[2 * row], self.expected_copies[2 * row + 1]]
+        [
+            self.expected_copies[2 * row],
+            self.expected_copies[2 * row + 1],
+        ]
     }
 
     /// How many points the last site's integral used.
@@ -299,7 +306,10 @@ impl ExactPosteriorScratch {
                 .iter()
                 .map(|l| l.get())
                 .fold(f64::NEG_INFINITY, f64::max);
-            assert!(largest.is_finite(), "a genotype log-likelihood row with no finite entry");
+            assert!(
+                largest.is_finite(),
+                "a genotype log-likelihood row with no finite entry"
+            );
             let start = self.likelihood.len();
             self.likelihood.resize(start + width, 0.0);
             for (genotype, l) in row.log_likelihoods.iter().enumerate() {
@@ -309,7 +319,8 @@ impl ExactPosteriorScratch {
             self.all_alternative_by_descent
                 .push(self.likelihood[start + ploidy]);
             self.inbreeding.push(row.inbreeding.get());
-            self.uninformative.push(reads_said_nothing(row.log_likelihoods));
+            self.uninformative
+                .push(reads_said_nothing(row.log_likelihoods));
         }
         self.rows = self.inbreeding.len();
         self.bernstein_work.resize(width, 0.0);
@@ -326,7 +337,10 @@ impl ExactPosteriorScratch {
         bernstein(p, self.ploidy, &mut self.binomial[start..start + width]);
         let mut cohort = 0.0;
         for row in 0..self.rows {
-            let lm = float::ln(self.read_probability_at(row, start, p).max(READ_PROBABILITY_FLOOR));
+            let lm = float::ln(
+                self.read_probability_at(row, start, p)
+                    .max(READ_PROBABILITY_FLOOR),
+            );
             self.log_read_probability.push(lm);
             cohort += lm;
         }
@@ -346,8 +360,7 @@ impl ExactPosteriorScratch {
         if f == 0.0 {
             outbred
         } else {
-            (1.0 - f) * outbred
-                + f * (l[0] * (1.0 - p) + self.all_alternative_by_descent[row] * p)
+            (1.0 - f) * outbred + f * (l[0] * (1.0 - p) + self.all_alternative_by_descent[row] * p)
         }
     }
 
@@ -402,12 +415,14 @@ impl ExactPosteriorScratch {
         }
 
         // 2. The peak.
-        let peak = self.newton_peak(a, b, best.1, z_low, z_high).and_then(|(mode, curvature)| {
-            let sigma = 1.0 / (-curvature).sqrt();
-            let low = (mode - PEAK_SIGMAS * sigma).max(z_low);
-            let high = (mode + PEAK_SIGMAS * sigma).min(z_high);
-            (high > low).then_some((low, high))
-        });
+        let peak = self
+            .newton_peak(a, b, best.1, z_low, z_high)
+            .and_then(|(mode, curvature)| {
+                let sigma = 1.0 / (-curvature).sqrt();
+                let low = (mode - PEAK_SIGMAS * sigma).max(z_low);
+                let high = (mode + PEAK_SIGMAS * sigma).min(z_high);
+                (high > low).then_some((low, high))
+            });
         if let Some((low, high)) = peak {
             self.add_legendre(low, high, peak_rule(), a, b, true);
         }
@@ -505,7 +520,14 @@ impl ExactPosteriorScratch {
 
     /// The cohort posterior's mode in `z` and its second derivative there, or `None` where it
     /// has no interior maximum (Newton ran to an edge, or the curvature is not negative).
-    fn newton_peak(&mut self, a: f64, b: f64, start: f64, z_low: f64, z_high: f64) -> Option<(f64, f64)> {
+    fn newton_peak(
+        &mut self,
+        a: f64,
+        b: f64,
+        start: f64,
+        z_low: f64,
+        z_high: f64,
+    ) -> Option<(f64, f64)> {
         let m = self.ploidy;
         let mf = m as f64;
         let mut z = start;
@@ -523,8 +545,15 @@ impl ExactPosteriorScratch {
             for row in 0..self.rows {
                 let l = &self.likelihood[row * (m + 1)..(row + 1) * (m + 1)];
                 let f = self.inbreeding[row];
-                let outbred: f64 = l.iter().zip(&self.bernstein_work[..=m]).map(|(l, b)| l * b).sum();
-                let mut d1: f64 = (0..m).map(|k| (l[k + 1] - l[k]) * self.bernstein_lower[k]).sum::<f64>() * mf;
+                let outbred: f64 = l
+                    .iter()
+                    .zip(&self.bernstein_work[..=m])
+                    .map(|(l, b)| l * b)
+                    .sum();
+                let mut d1: f64 = (0..m)
+                    .map(|k| (l[k + 1] - l[k]) * self.bernstein_lower[k])
+                    .sum::<f64>()
+                    * mf;
                 let mut d2 = if m >= 2 {
                     (0..m - 1)
                         .map(|k| (l[k + 2] - 2.0 * l[k + 1] + l[k]) * self.bernstein_lower2[k])
@@ -548,14 +577,19 @@ impl ExactPosteriorScratch {
             let q = p * (1.0 - p);
             let gradient = a * (1.0 - p) - b * p + q * first_sum;
             curvature = -(a + b) * q + q * ((1.0 - 2.0 * p) * first_sum + q * second_sum);
-            let step = if curvature < 0.0 { -gradient / curvature } else { gradient.signum() };
+            let step = if curvature < 0.0 {
+                -gradient / curvature
+            } else {
+                gradient.signum()
+            };
             let step = step.clamp(-2.0, 2.0);
             z = (z + step).clamp(z_low, z_high);
             if step.abs() < 1e-6 {
                 break;
             }
         }
-        (curvature < 0.0 && z > z_low && z < z_high && curvature.is_finite()).then_some((z, curvature))
+        (curvature < 0.0 && z > z_low && z < z_high && curvature.is_finite())
+            .then_some((z, curvature))
     }
 
     fn fill_posteriors(&mut self, alternative_copies: &[u32]) {
@@ -571,7 +605,10 @@ impl ExactPosteriorScratch {
         self.leave_one_out.resize(points, 0.0);
         let mut by_copies = [0.0_f64; 64];
         let mut random_mating = [0.0_f64; 64];
-        assert!(width <= by_copies.len(), "ploidy {m} is above what this module handles");
+        assert!(
+            width <= by_copies.len(),
+            "ploidy {m} is above what this module handles"
+        );
         for row in 0..self.rows {
             let mut largest = f64::NEG_INFINITY;
             for t in 0..points {
@@ -623,8 +660,7 @@ impl ExactPosteriorScratch {
                 *slot = by_copies[alternative_copies[genotype] as usize] / total;
             }
             if !self.uninformative[row] {
-                let alternative: f64 =
-                    (0..width).map(|k| k as f64 * by_copies[k] / total).sum();
+                let alternative: f64 = (0..width).map(|k| k as f64 * by_copies[k] / total).sum();
                 self.expected_copies[2 * row] = m as f64 - alternative;
                 self.expected_copies[2 * row + 1] = alternative;
             }
@@ -639,7 +675,12 @@ impl ExactPosteriorScratch {
         if stale {
             let left = jacobi_unit(0.0, alpha_alt - 1.0, false);
             let right = jacobi_unit(alpha_ref - 1.0, 0.0, true);
-            self.end_rules = Some(EndRules { alpha_ref, alpha_alt, left, right });
+            self.end_rules = Some(EndRules {
+                alpha_ref,
+                alpha_alt,
+                left,
+                right,
+            });
         }
         self.end_rules.as_ref().expect("filled above")
     }
@@ -678,10 +719,61 @@ fn expit(z: f64) -> f64 {
 /// checked by `the_legendre_tables_integrate_every_power_they_should`).
 type LegendreRule = (&'static [f64], &'static [f64]);
 
-const PEAK_NODES: [f64; PEAK_POINTS] = [-0.9951872199970213, -0.9747285559713095, -0.9382745520027328, -0.8864155270044011, -0.820001985973903, -0.7401241915785544, -0.6480936519369755, -0.5454214713888396, -0.4337935076260451, -0.3150426796961634, -0.1911188674736163, -0.06405689286260563, 0.06405689286260563, 0.1911188674736163, 0.3150426796961634, 0.4337935076260451, 0.5454214713888396, 0.6480936519369755, 0.7401241915785544, 0.820001985973903, 0.8864155270044011, 0.9382745520027328, 0.9747285559713095, 0.9951872199970213];
-const PEAK_WEIGHTS: [f64; PEAK_POINTS] = [0.012341229799986784, 0.028531388628933684, 0.04427743881741942, 0.059298584915436534, 0.07334648141108027, 0.08619016153195343, 0.09761865210411409, 0.10744427011596573, 0.11550566805372571, 0.12167047292780352, 0.1258374563468285, 0.1279381953467523, 0.1279381953467523, 0.1258374563468285, 0.12167047292780352, 0.11550566805372571, 0.10744427011596573, 0.09761865210411409, 0.08619016153195343, 0.07334648141108027, 0.059298584915436534, 0.04427743881741942, 0.028531388628933684, 0.012341229799986784];
+const PEAK_NODES: [f64; PEAK_POINTS] = [
+    -0.9951872199970213,
+    -0.9747285559713095,
+    -0.9382745520027328,
+    -0.8864155270044011,
+    -0.820001985973903,
+    -0.7401241915785544,
+    -0.6480936519369755,
+    -0.5454214713888396,
+    -0.4337935076260451,
+    -0.3150426796961634,
+    -0.1911188674736163,
+    -0.06405689286260563,
+    0.06405689286260563,
+    0.1911188674736163,
+    0.3150426796961634,
+    0.4337935076260451,
+    0.5454214713888396,
+    0.6480936519369755,
+    0.7401241915785544,
+    0.820001985973903,
+    0.8864155270044011,
+    0.9382745520027328,
+    0.9747285559713095,
+    0.9951872199970213,
+];
+const PEAK_WEIGHTS: [f64; PEAK_POINTS] = [
+    0.012341229799986784,
+    0.028531388628933684,
+    0.04427743881741942,
+    0.059298584915436534,
+    0.07334648141108027,
+    0.08619016153195343,
+    0.09761865210411409,
+    0.10744427011596573,
+    0.11550566805372571,
+    0.12167047292780352,
+    0.1258374563468285,
+    0.1279381953467523,
+    0.1279381953467523,
+    0.1258374563468285,
+    0.12167047292780352,
+    0.11550566805372571,
+    0.10744427011596573,
+    0.09761865210411409,
+    0.08619016153195343,
+    0.07334648141108027,
+    0.059298584915436534,
+    0.04427743881741942,
+    0.028531388628933684,
+    0.012341229799986784,
+];
 const CELL_NODES: [f64; CELL_POINTS] = [-0.7745966692414834, 0.0, 0.7745966692414834];
-const CELL_WEIGHTS: [f64; CELL_POINTS] = [0.5555555555555555, 0.888888888888889, 0.5555555555555555];
+const CELL_WEIGHTS: [f64; CELL_POINTS] =
+    [0.5555555555555555, 0.888888888888889, 0.5555555555555555];
 
 fn peak_rule() -> LegendreRule {
     (&PEAK_NODES, &PEAK_WEIGHTS)
@@ -718,7 +810,11 @@ fn jacobi_rule(n: usize, alpha: f64, beta: f64, flip: bool) -> (Vec<f64>, Vec<f6
         diagonal[k] = (beta * beta - alpha * alpha) / (two_k_s * (two_k_s + 2.0));
         // b_k² = 4k(k+α)(k+β)(k+α+β) / ((2k+s)²(2k+s+1)(2k+s−1)); at k = 1 the last factor of
         // each side is the same (1 + s), which cancels — and is zero at s = −1.
-        let tail = if k == 1 { 1.0 } else { (kf + s) / (two_k_s - 1.0) };
+        let tail = if k == 1 {
+            1.0
+        } else {
+            (kf + s) / (two_k_s - 1.0)
+        };
         off[k] = (4.0 * kf * (kf + alpha) * (kf + beta) * tail
             / (two_k_s * two_k_s * (two_k_s + 1.0)))
             .sqrt();
@@ -729,7 +825,13 @@ fn jacobi_rule(n: usize, alpha: f64, beta: f64, flip: bool) -> (Vec<f64>, Vec<f6
     let total: f64 = first_row.iter().map(|v| v * v).sum();
     let nodes = diagonal
         .iter()
-        .map(|x| if flip { 0.5 * (1.0 - x) } else { 0.5 * (1.0 + x) })
+        .map(|x| {
+            if flip {
+                0.5 * (1.0 - x)
+            } else {
+                0.5 * (1.0 + x)
+            }
+        })
         .collect();
     let weights = first_row.iter().map(|v| v * v / total).collect();
     (nodes, weights)
@@ -759,7 +861,10 @@ fn tridiagonal_eigen(diagonal: &mut [f64], off: &mut [f64], first_row: &mut [f64
                 break;
             }
             iterations += 1;
-            assert!(iterations < 60, "the tridiagonal eigenproblem did not converge");
+            assert!(
+                iterations < 60,
+                "the tridiagonal eigenproblem did not converge"
+            );
             let mut g = (diagonal[l + 1] - diagonal[l]) / (2.0 * off[l]);
             let mut r = (g * g + 1.0).sqrt();
             g = diagonal[m] - diagonal[l] + off[l] / (g + r.copysign(g));

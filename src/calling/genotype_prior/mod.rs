@@ -460,12 +460,6 @@ mod checked {
                 pub fn get(self) -> &'a [f64] {
                     self.0
                 }
-
-                /// How many alleles these copies run parallel to.
-                #[inline]
-                pub fn allele_count(self) -> usize {
-                    self.0.len()
-                }
             }
         };
     }

@@ -42,17 +42,7 @@ pub struct MisreadCounts {
     pub through_as_the_run_log_error_steps: i64,
 }
 
-impl MisreadCounts {
-    fn add(&mut self, other: &Self) {
-        self.through_reads += other.through_reads;
-        self.through_as_the_run += other.through_as_the_run;
-        self.through_other_wrong += other.through_other_wrong;
-        self.arriving_first_reads += other.arriving_first_reads;
-        self.arriving_first_as_the_run += other.arriving_first_as_the_run;
-        self.arriving_first_other_wrong += other.arriving_first_other_wrong;
-        self.through_as_the_run_log_error_steps += other.through_as_the_run_log_error_steps;
-    }
-}
+impl MisreadCounts {}
 
 /// **One read group's totals at every entry of the table**, in [`RunEntry::all`]'s order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,13 +75,6 @@ impl MisreadCountsByEntry {
     #[must_use]
     pub fn at(&self, entry: RunEntry) -> &MisreadCounts {
         &self.entries[entry.index()]
-    }
-
-    /// Add another set of totals for the same read group into these.
-    pub fn add(&mut self, other: &Self) {
-        for (mine, theirs) in self.entries.iter_mut().zip(&other.entries) {
-            mine.add(theirs);
-        }
     }
 
     fn entry_mut(&mut self, entry: RunEntry) -> &mut MisreadCounts {

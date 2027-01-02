@@ -629,7 +629,7 @@ fn the_cohort_expected_copies_are_the_loops_and_not_recomputed_from_the_calls() 
         &[1.0, 0.5],
         &alleles,
         &view,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
     );
     assert_eq!(
         inference.cohort_expected_copies().copies(),
@@ -1171,7 +1171,7 @@ fn the_pass_carries_the_region_the_outcome_and_the_provenance_onto_the_record() 
         &[1.0, 0.5],
         &alleles,
         &view,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
     );
 
     assert_eq!(inference.region, locus_region());

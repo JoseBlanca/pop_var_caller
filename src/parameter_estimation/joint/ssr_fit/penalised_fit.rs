@@ -72,8 +72,6 @@ pub struct PenalisedFitConfig {
     /// Stop once no number moves by more than this in a round (measured as the counting fit
     /// measures it).
     pub tolerance: f64,
-    /// How strongly each curve is smoothed.
-    pub smoothing: Smoothing,
     /// **How many standard deviations a bend may reach before its penalty stops growing as its
     /// square**: 2.5, the knee of the slippage curve's blend. `f64::INFINITY` makes every bend
     /// purely quadratic.
@@ -210,7 +208,6 @@ impl PenalisedFitConfig {
             start: STARTING_STUTTER,
             max_rounds: MAX_ROUNDS,
             tolerance: TOLERANCE,
-            smoothing: Smoothing::MarginalLikelihood,
             kink_knee: KINK_KNEE,
             kink_tail: KINK_TAIL,
             allele_pseudo_draws: pseudo_draws_a_length(ALLELE_SPAN),
@@ -248,7 +245,6 @@ impl PenalisedFitConfig {
             },
             max_rounds: 500,
             tolerance: 1e-6,
-            smoothing: Smoothing::MarginalLikelihood,
             kink_knee: KINK_KNEE,
             kink_tail: KINK_TAIL,
             allele_pseudo_draws: pseudo_draws_a_length(ALLELE_SPAN),
@@ -459,18 +455,8 @@ pub const LOCI_FOR_A_DIRECTION_ERROR: usize = 3;
 /// every class's own reads in its curves.
 pub const LOCI_TO_SHAPE_THE_STUTTER_CURVES: usize = LOCI_FOR_A_DIRECTION_ERROR;
 
-/// **How a curve's penalty strength is set.**
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Smoothing {
-    /// Chosen every round by the Laplace approximation to the marginal likelihood of the curve's
-    /// expected counts, searched between 10⁻⁴ and 10¹⁰.
-    MarginalLikelihood,
-    /// Held at this strength for every curve. A strength near zero fits every class on its own,
-    /// which is the counting fit.
-    Fixed(f64),
-}
-
-/// **How a refit chooses its curve's penalty strength**, under [`Smoothing::MarginalLikelihood`].
+/// **How a refit chooses its curve's penalty strength**: by the Laplace approximation to the
+/// marginal likelihood of the curve's expected counts, over the strengths this names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StrengthSearch {
     /// Over the whole range searched.
@@ -3351,7 +3337,6 @@ mod tests {
             },
             max_rounds: 2000,
             tolerance: 1e-5,
-            smoothing: Smoothing::MarginalLikelihood,
             kink_knee: 2.5,
             kink_tail: 2.0,
             allele_pseudo_draws: 1.0 / 19.0,

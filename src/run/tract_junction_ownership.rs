@@ -251,9 +251,7 @@ fn called_over(bam: &PathBuf, reference: &OpenReference) -> Vec<LocusInference> 
         },
         ground_with_the_tract(),
         parameters,
-        CallingLoopConfig::DEFAULT
-            .validate()
-            .expect("the shipped calling-loop settings are runnable"),
+        CallingLoopConfig::DEFAULT,
         CandidateSelectionConfig::DEFAULT,
         MergeParameters::DEFAULT,
     )

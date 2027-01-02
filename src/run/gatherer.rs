@@ -2281,7 +2281,7 @@ mod census_tests {
     fn every_site_the_first_pass_offers_is_in_the_census() {
         use crate::calling::allele_candidates::CandidateSelectionConfig;
         use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
-        use crate::calling::inference::RunnableCallingLoopConfig;
+        use crate::calling::inference::CallingLoopConfig;
         use crate::calling::parameters_file::DeclaredInbreeding;
         use crate::calling::read_stray::ReadStrayParameters;
         use crate::cli::test_fixtures::a_varying_cohort_with_sequencing_errors_on_disk;
@@ -2341,7 +2341,7 @@ mod census_tests {
             },
             segmentation,
             parameters,
-            RunnableCallingLoopConfig::default(),
+            CallingLoopConfig::default(),
             CandidateSelectionConfig::default(),
             MergeParameters::DEFAULT,
         )
@@ -2421,7 +2421,7 @@ mod census_tests {
             CensusSite, CensusSiteScorer, typical_read_error,
         };
         use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
-        use crate::calling::inference::RunnableCallingLoopConfig;
+        use crate::calling::inference::CallingLoopConfig;
         use crate::calling::parameters_file::DeclaredInbreeding;
         use crate::calling::read_stray::ReadStrayParameters;
         use crate::calling::run_parameters::RunParameters;
@@ -2513,7 +2513,7 @@ mod census_tests {
             },
             segmentation,
             parameters,
-            RunnableCallingLoopConfig::default(),
+            CallingLoopConfig::default(),
             CandidateSelectionConfig::default(),
             MergeParameters::DEFAULT,
         )

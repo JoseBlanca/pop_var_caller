@@ -41,8 +41,8 @@ use std::sync::Arc;
 use rayon::prelude::*;
 
 use super::read_filter_provenance::READ_FILTER_PROVENANCE_PREFIX;
+use crate::calling::inference::CallingLoopConfig;
 use crate::calling::inference::LocusGenotyper;
-use crate::calling::inference::RunnableCallingLoopConfig;
 use crate::calling::run_parameters::RunParameters;
 use crate::psp::{ContigIdentity, Header, ParameterValue, PspReader};
 use crate::read::input::read_groups::{
@@ -593,7 +593,7 @@ pub struct PspVariantCaller {
     /// be told before a block is decoded rather than at its first locus.
     ///
     walk_reference: WalkReference,
-    calling_loop_config: RunnableCallingLoopConfig,
+    calling_loop_config: CallingLoopConfig,
     candidate_selection: CandidateSelectionConfig,
     merge_parameters: MergeParameters,
     /// How much page cache the calling may fill reading the psps ahead of the merge
@@ -641,7 +641,7 @@ impl PspVariantCaller {
         reference: StoredCohortInputs<'_>,
         segmentation: Segmentation,
         parameters: RunParameters,
-        calling_loop_config: RunnableCallingLoopConfig,
+        calling_loop_config: CallingLoopConfig,
         candidate_selection: CandidateSelectionConfig,
         merge_parameters: MergeParameters,
     ) -> Result<Self, RunError> {
@@ -2194,7 +2194,7 @@ mod tests {
             segmentation,
             parameters,
             merge_parameters,
-            RunnableCallingLoopConfig::default(),
+            CallingLoopConfig::default(),
         )
     }
 
@@ -2205,7 +2205,7 @@ mod tests {
         segmentation: Segmentation,
         parameters: RunParameters,
         merge_parameters: MergeParameters,
-        calling_loop: RunnableCallingLoopConfig,
+        calling_loop: CallingLoopConfig,
     ) -> Result<PspVariantCaller, RunError> {
         PspVariantCaller::open(
             cohort,
@@ -2227,14 +2227,12 @@ mod tests {
     /// such a site homozygous reference in both samples, so it writes no record; the loop calls
     /// it variant through its echo. These tests are about what a written record carries, not
     /// about whether it is called, so they need the records the loop writes.
-    fn the_loop_at_every_locus() -> RunnableCallingLoopConfig {
+    fn the_loop_at_every_locus() -> CallingLoopConfig {
         crate::calling::inference::CallingLoopConfig {
             exact_posterior_at_two_allele_sites: false,
             minor_alleles_together_at_multi_allele_sites: false,
             ..crate::calling::inference::CallingLoopConfig::DEFAULT
         }
-        .validate()
-        .expect("the shipped settings with the loop everywhere")
     }
 
     // -----------------------------------------------------------------
@@ -2773,7 +2771,7 @@ mod tests {
             },
             Arc::try_unwrap(a_segmentation(ground(false))).expect("one handle"),
             parameters,
-            RunnableCallingLoopConfig::default(),
+            CallingLoopConfig::default(),
             CandidateSelectionConfig::default(),
             MergeParameters::DEFAULT,
         )

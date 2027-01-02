@@ -142,8 +142,6 @@ pub mod window_coverage;
 pub use ref_seq::{ContigTable, EvictableRefSeq, RawRefSeq, RefSeq, RefSeqError, WindowedRefSeq};
 #[cfg(test)]
 pub use ref_seq::{InMemoryRefSeq, ResidentRefSeq};
-#[cfg(test)]
-pub use types::GenotypeFrequency;
 pub use types::{
     BaseQual, Bp, ContigId, DomainError, ErrorRate, InbreedingF, MapQual, MismatchFraction, Ploidy,
 };

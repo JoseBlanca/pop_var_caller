@@ -161,9 +161,6 @@ pub enum RepeatCatalogError {
     /// The reader asked about tracts the file does not hold (spec §4.1, §4.3).
     #[error("catalog is not permissive enough: {0}")]
     CriteriaTooPermissive(#[from] CriteriaRefusal),
-    /// Different scoring weights are a different set of tracts, not a subset (spec §4.2).
-    #[error("catalog was scored with {built:?}, reader asked for {wanted:?}")]
-    ScoringWeightsDiffer { built: ScanParams, wanted: ScanParams },
     /// Built by a different version of the detector.
     #[error("catalog was written by tool version {built}, this is {running}")]
     ToolVersionDiffers { built: String, running: String },

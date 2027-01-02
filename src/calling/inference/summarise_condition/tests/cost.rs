@@ -201,7 +201,7 @@ fn no_buffer_moves_or_grows_on_a_contaminated_locus_either() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
     let after_more = scratch.buffer_fingerprints();
@@ -258,7 +258,7 @@ fn a_wider_locus_than_the_worker_has_met_does_grow_the_scratch() {
         &evidence,
         &parameters,
         narrow,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
     let after_narrow = scratch.buffer_fingerprints();
@@ -267,7 +267,7 @@ fn a_wider_locus_than_the_worker_has_met_does_grow_the_scratch() {
         &evidence,
         &parameters,
         wide,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
     let after_wide = scratch.buffer_fingerprints();

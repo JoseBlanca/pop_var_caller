@@ -61,8 +61,8 @@ use pop_var_caller::calling::{
     SampleGenotypeCall, SsrSampleEvidence,
 };
 use pop_var_caller::cohort_observation::CohortObservation;
-use pop_var_caller::genetic_groups::GroupMembership;
 use pop_var_caller::cohort_observation::MinAltReads;
+use pop_var_caller::genetic_groups::GroupMembership;
 use pop_var_caller::locus_generation::{
     LocusKind, ReadWitness, SampleLocusObservations, SequenceObservation, SsrDetail,
 };
@@ -314,13 +314,12 @@ fn call_in_groups(
     let run = Run::of(per_sample.len(), calibration);
     let parameters = run.parameters().with_group_membership(membership);
     let arm = SummariseConditionLoop::new(StutterSubstitutionEmission, MarginalizedDirichletPrior);
-    let config = calling.validate().expect("the shipped configuration");
     let mut scratch: CallingScratch<StutterSubstitutionScratch> = CallingScratch::default();
     arm.call_locus(
         &evidence,
         &parameters,
         selection.alleles().clone(),
-        &config,
+        &calling,
         &mut scratch,
     )
 }
@@ -566,9 +565,7 @@ fn the_locus_carries_the_weakest_warrant_of_the_parameters_that_reached_it() {
         diploid(),
     );
     let arm = SummariseConditionLoop::new(StutterSubstitutionEmission, MarginalizedDirichletPrior);
-    let config = CallingLoopConfig::DEFAULT
-        .validate()
-        .expect("the shipped configuration");
+    let config = CallingLoopConfig::DEFAULT;
     let mut scratch: CallingScratch<StutterSubstitutionScratch> = CallingScratch::default();
     let fitted = arm.call_locus(
         &evidence,
@@ -819,7 +816,11 @@ fn a_three_allele_site_is_called_by_the_exact_posterior_with_the_minor_alleles_t
     .enumerate()
     {
         assert_eq!(genotype_of(&exact, sample), genotype, "sample {sample}");
-        assert_eq!(genotype_of(&looped, sample), genotype, "sample {sample}, loop");
+        assert_eq!(
+            genotype_of(&looped, sample),
+            genotype,
+            "sample {sample}, loop"
+        );
     }
     let copies = exact.cohort_expected_copies().copies();
     assert_eq!(copies.len(), 3, "one entry an allele");
@@ -893,13 +894,11 @@ fn a_cohort_split_into_two_groups_is_called_by_the_exact_posterior_with_the_grou
         "ten diploid samples hold twenty copies: {copies:?}"
     );
 
-    let quality = |inference: &LocusInference, sample: usize| {
-        match &inference.per_sample[sample] {
-            SampleGenotypeCall::Called {
-                genotype_quality, ..
-            } => genotype_quality.get(),
-            SampleGenotypeCall::Missing => panic!("sample {sample} was set aside"),
-        }
+    let quality = |inference: &LocusInference, sample: usize| match &inference.per_sample[sample] {
+        SampleGenotypeCall::Called {
+            genotype_quality, ..
+        } => genotype_quality.get(),
+        SampleGenotypeCall::Missing => panic!("sample {sample} was set aside"),
     };
     let pooled = call(&per_sample);
     assert!(
@@ -1227,9 +1226,7 @@ fn call_tract(
         diploid(),
     );
     let arm = SummariseConditionLoop::new(StutterSubstitutionEmission, MarginalizedDirichletPrior);
-    let config = CallingLoopConfig::DEFAULT
-        .validate()
-        .expect("the shipped configuration");
+    let config = CallingLoopConfig::DEFAULT;
     let mut scratch: CallingScratch<StutterSubstitutionScratch> = CallingScratch::default();
     arm.call_locus(
         &evidence,
@@ -1287,9 +1284,7 @@ fn call_contaminated_tract(
         diploid(),
     );
     let arm = SummariseConditionLoop::new(StutterSubstitutionEmission, MarginalizedDirichletPrior);
-    let config = CallingLoopConfig::DEFAULT
-        .validate()
-        .expect("the shipped configuration");
+    let config = CallingLoopConfig::DEFAULT;
     let mut scratch: CallingScratch<StutterSubstitutionScratch> = CallingScratch::default();
     arm.call_locus(
         &evidence,

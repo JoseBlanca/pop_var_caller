@@ -955,7 +955,11 @@ mod review_2026_12_25 {
             let mut fresh = ExactPosteriorScratch::default();
             compute(&mut fresh, second);
             for row in 0..3 {
-                assert_eq!(reused.posterior(row), fresh.posterior(row), "{first:?} then {second:?}");
+                assert_eq!(
+                    reused.posterior(row),
+                    fresh.posterior(row),
+                    "{first:?} then {second:?}"
+                );
             }
         }
     }

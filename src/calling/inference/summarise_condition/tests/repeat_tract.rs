@@ -53,7 +53,7 @@ fn call_tract_over(
         &evidence,
         &parameters,
         alleles.clone(),
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         scratch,
     )
 }
@@ -128,9 +128,7 @@ fn call_tract_at_threshold(
     let config = CallingLoopConfig {
         convergence_threshold,
         ..CallingLoopConfig::DEFAULT
-    }
-    .validate()
-    .expect("a threshold inside the configured range");
+    };
     shipped_arm().call_locus(&evidence, &parameters, tract_alleles(), &config, scratch)
 }
 
@@ -280,7 +278,7 @@ fn a_one_run_bundle_is_called_as_the_segment_over_its_bases() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut worker_scratch(),
     );
 
@@ -683,7 +681,7 @@ fn a_snp_after_a_tract_on_one_worker_carries_no_tract_record() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -1187,7 +1185,7 @@ fn call_contaminated_tract_under(
         &evidence,
         &parameters,
         tract_alleles(),
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         scratch,
     )
 }

@@ -714,12 +714,7 @@ fn run_in_one_group(logs: &[Vec<LogProb>], fs: &[f64], alpha: &[f64]) -> MinorAl
     scratch
 }
 
-
-fn largest_difference_from_the_expansion(
-    counts: &[Vec<u32>],
-    fs: &[f64],
-    alpha: &[f64],
-) -> f64 {
+fn largest_difference_from_the_expansion(counts: &[Vec<u32>], fs: &[f64], alpha: &[f64]) -> f64 {
     let logs: Vec<Vec<LogProb>> = counts.iter().map(|c| log_likelihoods(c)).collect();
     let got = run_in_one_group(&logs, fs, alpha);
     let want = exact_by_expansion(&logs, fs, alpha);
@@ -741,7 +736,13 @@ fn largest_difference_from_the_expansion(
 /// one of these by 3 to 400 in 10,000.
 #[test]
 fn inbred_samples_at_three_alleles_follow_the_integral_over_both_frequencies() {
-    let deep = vec![vec![6, 0, 0], vec![3, 3, 0], vec![0, 4, 2], vec![5, 0, 1], vec![2, 0, 2]];
+    let deep = vec![
+        vec![6, 0, 0],
+        vec![3, 3, 0],
+        vec![0, 4, 2],
+        vec![5, 0, 1],
+        vec![2, 0, 2],
+    ];
     let two_carriers = vec![vec![3, 0, 0], vec![0, 2, 2], vec![0, 2, 2]];
     for (counts, alpha) in [
         (&deep, vec![1.0, 0.5, 0.3]),
@@ -763,10 +764,18 @@ fn inbred_samples_at_three_alleles_follow_the_integral_over_both_frequencies() {
 /// 10,000).
 #[test]
 fn four_alleles_follow_the_integral_over_every_frequency() {
-    let common = vec![vec![4, 0, 0, 0], vec![2, 2, 0, 0], vec![0, 0, 3, 1], vec![3, 0, 0, 2]];
+    let common = vec![
+        vec![4, 0, 0, 0],
+        vec![2, 2, 0, 0],
+        vec![0, 0, 3, 1],
+        vec![3, 0, 0, 2],
+    ];
     let worst = largest_difference_from_the_expansion(&common, &[0.5; 4], &[3.0, 2.0, 2.0, 1.0]);
     assert!(worst < 2e-4, "common alleles: largest difference {worst}");
     let ranked_late = vec![vec![3, 0, 0, 0], vec![0, 0, 2, 2], vec![0, 0, 2, 2]];
     let worst = largest_difference_from_the_expansion(&ranked_late, &[0.0, 0.9, 0.3], &seed(4));
-    assert!(worst < 2e-3, "two carriers of two rare alleles: largest difference {worst}");
+    assert!(
+        worst < 2e-3,
+        "two carriers of two rare alleles: largest difference {worst}"
+    );
 }

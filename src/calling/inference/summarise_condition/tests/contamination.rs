@@ -45,7 +45,7 @@ fn a_contaminated_run_takes_alternative_copies_off_the_cohort() {
         &evidence,
         &clean,
         alleles.clone(),
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -56,7 +56,7 @@ fn a_contaminated_run_takes_alternative_copies_off_the_cohort() {
         &evidence,
         &dirty,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -110,7 +110,7 @@ fn a_contaminated_locus_answers_the_same_numbers_it_answered_before() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -250,7 +250,7 @@ fn a_contaminated_locus_builds_its_emissions_once_and_assembles_them_once_a_pass
     // counter's own reset is load-bearing here too.
     let mut scratch = worker_scratch();
     let mut passes_seen = Vec::new();
-    for config in [capped_at(2), RunnableCallingLoopConfig::default()] {
+    for config in [capped_at(2), CallingLoopConfig::default()] {
         let inference = shipped_arm().call_locus(
             &evidence,
             &parameters,
@@ -781,7 +781,7 @@ fn a_cohort_of_one_is_called_on_the_plain_formula_whatever_its_fraction_would_ha
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -898,7 +898,7 @@ fn a_batch_with_no_callable_sample_here_is_a_row_of_zeros_rather_than_a_refusal(
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -950,14 +950,14 @@ fn an_uncontaminated_locus_after_a_contaminated_one_is_called_as_though_it_were_
         &evidence,
         &dirty,
         alleles.clone(),
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut reused,
     );
     let after = shipped_arm().call_locus(
         &evidence,
         &clean,
         alleles.clone(),
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut reused,
     );
     assert_eq!(
@@ -971,7 +971,7 @@ fn an_uncontaminated_locus_after_a_contaminated_one_is_called_as_though_it_were_
         &evidence,
         &clean,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut fresh,
     );
     assert_eq!(
@@ -1021,7 +1021,7 @@ fn a_sample_the_candidate_step_ruled_uncallable_gets_no_row_and_no_vote() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -1082,7 +1082,7 @@ fn a_locus_where_every_sample_was_ruled_uncallable_is_refused() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 }

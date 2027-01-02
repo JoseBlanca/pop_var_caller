@@ -386,7 +386,10 @@ mod tests {
             let cost = 12.0 / information_g + 32.0 / information_h - 44.0 / merged;
             let break_even = cost / (12.0 * 32.0 / 44.0) / hudson;
             assert!((pair.fst - fst).abs() < 1e-9, "{pair:?} against {fst}");
-            assert!((pair.break_even - break_even).abs() < 1e-12, "{pair:?} against {break_even}");
+            assert!(
+                (pair.break_even - break_even).abs() < 1e-12,
+                "{pair:?} against {break_even}"
+            );
 
             // Group 0 unread: its ten samples' likelihoods are flat.
             let mut table = MarkerLikelihoods::new(40);
@@ -400,14 +403,21 @@ mod tests {
             let cost = 10.0 * 0.25 + 30.0 * 0.25 / 60.0 - 40.0 * 0.25 / 60.0;
             let break_even = cost / (10.0 * 30.0 / 40.0) / hudson;
             assert!((pair.fst - fst).abs() < 1e-9, "{pair:?} against {fst}");
-            assert!((pair.break_even - break_even).abs() < 1e-9, "{pair:?} against {break_even}");
+            assert!(
+                (pair.break_even - break_even).abs() < 1e-9,
+                "{pair:?} against {break_even}"
+            );
         }
 
         /// **How far over its break-even a pair is, at a break-even of zero**: infinitely far
         /// where its F_ST is positive, not at all where it is zero or below.
         #[test]
         fn a_break_even_of_zero_never_divides() {
-            let pair = |fst: f64, break_even: f64| GroupPair { groups: [0, 1], fst, break_even };
+            let pair = |fst: f64, break_even: f64| GroupPair {
+                groups: [0, 1],
+                fst,
+                break_even,
+            };
             assert_eq!(pair(0.1, 0.0).over_break_even(), f64::INFINITY);
             assert_eq!(pair(0.0, 0.0).over_break_even(), 0.0);
             assert_eq!(pair(-0.1, 0.0).over_break_even(), 0.0);

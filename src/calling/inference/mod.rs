@@ -24,9 +24,6 @@
 //! the spec described were therefore examined and removed
 //! (`doc/devel/ng/research/tract_genotype_accuracy_2026-09-03.md` §6.5).
 //!
-//! [`LocusGenotyper::call_locus`] takes a [`RunnableCallingLoopConfig`], which has one constructor and it is
-//! [`CallingLoopConfig::validate`], so a value out of range cannot reach the loop at all.
-//!
 //! ## What is deliberately not configured here
 //!
 //! **The allele cap.** How many alleles a locus may be called over belongs to candidate
@@ -64,20 +61,6 @@ use crate::calling::{
 /// distribution of [`LocusInference::passes`] across a real panel (spec §12, question 4).
 pub const DEFAULT_CONVERGENCE_THRESHOLD: f64 = 1e-3;
 
-/// The largest convergence threshold that is a stopping rule rather than an immediate exit.
-///
-/// **A threshold of 1 stops every locus after one pass and calls it settled.** The quantity
-/// compared against it is a per-allele change already divided by the cohort's chromosomes, so
-/// it lies within `[0, 1]` and cannot exceed 1 — which makes any threshold at or above 1
-/// satisfied unconditionally, by a loop that has done nothing.
-///
-/// **Inherited with the value it bounds.** Production validates the same field within
-/// `(0, 0.1]` for this reason, and its own constant says so in as many words; spec §6 gives
-/// the division's purpose as keeping the threshold *"and its validation range"* meaningful
-/// across the scale. `0.1` is loose but not degenerate — a hundred times the default, which
-/// is headroom for a run that wants to stop early without reaching the degenerate case.
-pub const CONVERGENCE_THRESHOLD_RANGE_MAX: f64 = 0.1;
-
 /// Give up on the frequency loop after this many passes, emit the locus with
 /// [`LocusInference::converged`] false, and carry on.
 ///
@@ -109,10 +92,8 @@ const fn non_zero_default(default_value: u32) -> NonZeroU32 {
 /// **Nothing here is a code path**: each switch is a value one implementation reads, so the
 /// shipped behaviour and a measured alternative cannot drift apart.
 ///
-/// **This type is what a run builds; it is not what the loop takes.** The loop takes a
-/// [`RunnableCallingLoopConfig`], which [`Self::validate`] is the only way to make — so a
-/// value out of range is refused once, where it is built, rather than depending on every
-/// call site to remember a check.
+/// **No option or file sets these**: every run takes [`Self::DEFAULT`], and only tests build
+/// another, so nothing checks a value's range.
 ///
 /// The two frequency-loop constants are inherited from production and neither has been
 /// measured against this caller's range; both are marked soft where they are defined.
@@ -120,8 +101,7 @@ const fn non_zero_default(default_value: u32) -> NonZeroU32 {
 pub struct CallingLoopConfig {
     /// Stop when the largest change in the cohort's expected allele copies **over the
     /// cohort's chromosomes** falls below this — see [`DEFAULT_CONVERGENCE_THRESHOLD`] for
-    /// why the division is load-bearing, and [`CONVERGENCE_THRESHOLD_RANGE_MAX`] for why
-    /// there is a ceiling.
+    /// why the division is load-bearing. At 1 or above it would stop every locus after one pass.
     ///
     /// Defaults to [`DEFAULT_CONVERGENCE_THRESHOLD`] (`1e-3`).
     pub convergence_threshold: f64,
@@ -166,99 +146,12 @@ impl CallingLoopConfig {
         exact_posterior_at_two_allele_sites: true,
         minor_alleles_together_at_multi_allele_sites: true,
     };
-
-    /// Check this configuration once, and hand back the token the loop takes.
-    ///
-    /// **The refusals are the point of the step, so they are not skippable.**
-    /// [`LocusGenotyper::call_locus`] takes a [`RunnableCallingLoopConfig`] and this is its
-    /// only constructor, so a configuration this caller will not honour cannot reach a loop
-    /// at all — rather than depending on a caller remembering to ask.
-    ///
-    /// **What it refuses is a value outside its range** — a convergence threshold that is not
-    /// a fraction on the frequency scale. Fewer of these than there
-    /// were: a pass cap of zero is no longer refused here because it is no longer
-    /// *expressible*, held instead by [`NonZeroU32`].
-    ///
-    /// # Errors
-    ///
-    /// [`CallingLoopConfigError`], which names which setting and what it was.
-    pub fn validate(self) -> Result<RunnableCallingLoopConfig, CallingLoopConfigError> {
-        if !(self.convergence_threshold.is_finite()
-            && self.convergence_threshold > 0.0
-            && self.convergence_threshold <= CONVERGENCE_THRESHOLD_RANGE_MAX)
-        {
-            return Err(CallingLoopConfigError::ConvergenceThresholdOutOfRange {
-                threshold: self.convergence_threshold,
-            });
-        }
-        Ok(RunnableCallingLoopConfig(self))
-    }
 }
 
 impl Default for CallingLoopConfig {
     fn default() -> Self {
         Self::DEFAULT
     }
-}
-
-/// A configuration this caller has agreed to run.
-///
-/// **It carries no state of its own — it is the same configuration with a promise attached**,
-/// and the promise is that [`CallingLoopConfig::validate`] accepted it. That constructor is
-/// the only one, so a loop handed one of these cannot be running a value out of range, and no
-/// implementation has to remember to check.
-///
-/// The wrapped settings are read straight through, so loop code writes
-/// `config.convergence_threshold` as it would on the plain configuration.
-#[derive(Copy, Clone, PartialEq, Debug)]
-pub struct RunnableCallingLoopConfig(CallingLoopConfig);
-
-impl RunnableCallingLoopConfig {
-    #[cfg(test)]
-    /// The settings, unwrapped.
-    #[inline]
-    #[must_use]
-    pub fn settings(&self) -> CallingLoopConfig {
-        self.0
-    }
-}
-
-impl std::ops::Deref for RunnableCallingLoopConfig {
-    type Target = CallingLoopConfig;
-
-    #[inline]
-    fn deref(&self) -> &CallingLoopConfig {
-        &self.0
-    }
-}
-
-impl Default for RunnableCallingLoopConfig {
-    /// What ships, which needs no fallible path: that it validates is pinned by
-    /// `the_shipped_configuration_is_one_this_caller_will_run`.
-    fn default() -> Self {
-        Self(CallingLoopConfig::DEFAULT)
-    }
-}
-
-/// A calling-loop configuration this caller will not run.
-///
-/// **A configuration is a run's request, not a caller bug**, which is why these are returned
-/// rather than asserted — everything else in `calling/` panics, because everything else it
-/// refuses is a wiring mistake (`doc/devel/ng/spec/calling_em_loop.md` §8).
-///
-/// `PartialEq` but not `Eq`: every variant carries the offending `f64` verbatim,
-/// including the not-a-number that may be why it was refused.
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
-#[non_exhaustive]
-pub enum CallingLoopConfigError {
-    /// `convergence_threshold` is not a fraction on the allele-frequency scale.
-    #[error(
-        "`convergence_threshold` is a fraction on the allele-frequency scale and must be \
-         finite and within (0, {CONVERGENCE_THRESHOLD_RANGE_MAX}], not {threshold}; the \
-         loop's movement is already divided by the cohort's chromosomes, so a threshold of 1 \
-         stops every locus after one pass and flags it as settled"
-    )]
-    ConvergenceThresholdOutOfRange { threshold: f64 },
 }
 
 /// **One locus, the whole cohort, in and calls out** — the one boundary every way of handling
@@ -292,15 +185,13 @@ pub trait LocusGenotyper<SsrEmissionScratch> {
     /// sample order indexes them all, and the evidence's path must match the allele table's
     /// kind. [`LocusEvidence::assert_matches_locus_and_run`] and
     /// [`CallingScratch::prepare_for_locus`] are where those are checked, and an
-    /// implementation calls both rather than trusting its caller. **The configuration needs
-    /// no such call**: it arrives already checked, because
-    /// [`CallingLoopConfig::validate`] is the only way to make the type this takes.
+    /// implementation calls both rather than trusting its caller.
     fn call_locus(
         &self,
         evidence: &LocusEvidence<'_>,
         parameters: &FrozenParameters<'_>,
         candidates: CandidateAlleles,
-        config: &RunnableCallingLoopConfig,
+        config: &CallingLoopConfig,
         scratch: &mut CallingScratch<SsrEmissionScratch>,
     ) -> LocusInference;
 
@@ -324,18 +215,11 @@ mod tests {
     use crate::parameter_estimation::Provenance;
     use crate::types::{AlleleId, ContigId, GenomeRegion, Genotype, Phred, Position};
 
-    /// What ships runs, and every value it ships with is the constant that names it.
-    ///
-    /// **This is the test that would fail if a default and its validation drifted apart**,
-    /// which is the failure mode a validated configuration with a `Default` impl always has:
-    /// the shipped configuration is the one nobody passes explicitly, so it is the one a
-    /// range check is least likely to be tried against.
+    /// The settings every run takes.
     #[test]
-    fn the_shipped_configuration_is_one_this_caller_will_run() {
+    fn the_shipped_configuration_is_the_stated_one() {
         let config = CallingLoopConfig::default();
-        assert!(config.validate().is_ok());
         assert_eq!(config, CallingLoopConfig::DEFAULT);
-        assert_eq!(*RunnableCallingLoopConfig::default(), config);
 
         // **Compared against the numbers, not against the constants they came from.**
         // `assert_eq!(field, DEFAULT_X)` is an identity — `Default` read `DEFAULT_X` a
@@ -344,63 +228,6 @@ mod tests {
         // deliberate move should have to edit a test that states the old value.
         assert_eq!(config.convergence_threshold, 1e-3);
         assert_eq!(config.max_passes.get(), 50);
-    }
-
-    /// The convergence threshold's range check refuses every value outside its range.
-    ///
-    /// **The not-a-number cases are the ones a comparison-only check misses.** `NaN` fails
-    /// every ordinary comparison, so a check written as `threshold <= 0.0` lets it through
-    /// and the loop's stopping test can then never be satisfied — the locus runs to its pass
-    /// cap and is emitted unconverged, with nothing saying why.
-    ///
-    /// **And the upper bound is not decoration.** The loop's movement is a per-allele change
-    /// already divided by the cohort's chromosomes, so it cannot exceed 1: at a threshold of
-    /// 1 every locus in the run stops after one pass and is emitted flagged as settled, which
-    /// is a whole run of confident wrong claims with nothing failing.
-    #[test]
-    fn a_value_outside_its_range_is_refused_by_the_check_it_belongs_to() {
-        for threshold in [0.0, -1e-3, f64::NAN, f64::INFINITY, 1.0, 0.5, 1e9] {
-            let config = CallingLoopConfig {
-                convergence_threshold: threshold,
-                ..CallingLoopConfig::default()
-            };
-            assert!(
-                matches!(
-                    config.validate(),
-                    Err(CallingLoopConfigError::ConvergenceThresholdOutOfRange { .. })
-                ),
-                "a threshold of {threshold} was accepted"
-            );
-        }
-        // The ceiling itself is legal — it is loose, not degenerate.
-        let at_the_ceiling = CallingLoopConfig {
-            convergence_threshold: CONVERGENCE_THRESHOLD_RANGE_MAX,
-            ..CallingLoopConfig::default()
-        };
-        assert!(at_the_ceiling.validate().is_ok());
-    }
-
-    /// The number a refusal carries is the number that was refused, and it reaches the
-    /// sentence a run logs.
-    ///
-    /// **Nothing checked this before.** Every test reaching an `f64`-carrying variant matched
-    /// it with `{ .. }`, which reads no payload, so an implementation answering every refusal
-    /// with `ConvergenceThresholdOutOfRange { threshold: 0.0 }` passed the whole suite — and
-    /// a refusal naming the wrong number sends an operator to the wrong field. `thiserror`
-    /// checks that the format string compiles, not that the field it names is the offending
-    /// one.
-    #[test]
-    fn a_refused_value_travels_in_the_error_and_into_its_message() {
-        let over_the_ceiling = CallingLoopConfig {
-            convergence_threshold: 0.25,
-            ..CallingLoopConfig::default()
-        };
-        let refusal = over_the_ceiling.validate().expect_err("above the ceiling");
-        assert_eq!(
-            refusal,
-            CallingLoopConfigError::ConvergenceThresholdOutOfRange { threshold: 0.25 }
-        );
-        assert!(refusal.to_string().contains("0.25"), "{refusal}");
     }
 
     /// A site quality standing in for one the worker computed — this stand-in looks at no
@@ -424,7 +251,7 @@ mod tests {
             evidence: &LocusEvidence<'_>,
             parameters: &FrozenParameters<'_>,
             candidates: CandidateAlleles,
-            _config: &RunnableCallingLoopConfig,
+            _config: &CallingLoopConfig,
             scratch: &mut CallingScratch<S>,
         ) -> LocusInference {
             evidence.assert_matches_locus_and_run(&candidates, parameters);
@@ -508,17 +335,11 @@ mod tests {
         };
         let evidence = LocusEvidence::generic(region, &per_sample);
         let mut scratch = CallingScratch::<()>::default();
-        let config = CallingLoopConfig::default()
-            .validate()
-            .expect("the shipped configuration runs");
+        let config = CallingLoopConfig::default();
 
         let called = arm.call_locus(&evidence, &parameters, alleles, &config, &mut scratch);
         assert_eq!(called.region, region);
         assert_eq!(called.per_sample.len(), 1);
         assert_eq!(called.cohort_expected_copies().copies(), [2.0, 0.0]);
-
-        // The token reads straight through to the settings the loop needs.
-        assert_eq!(config.max_passes.get(), DEFAULT_MAX_PASSES);
-        assert_eq!(config.settings(), CallingLoopConfig::DEFAULT);
     }
 }

@@ -80,18 +80,6 @@ pub struct Heterozygote {
 }
 
 impl Heterozygote {
-    /// The lower-numbered allele.
-    #[must_use]
-    pub fn lower(self) -> u16 {
-        self.lower
-    }
-
-    /// The higher-numbered allele.
-    #[must_use]
-    pub fn upper(self) -> u16 {
-        self.upper
-    }
-
     /// The two alleles in the order a copy-0-first `GT` writes them: the upper first when
     /// `upper_on_copy_0`.
     #[must_use]
