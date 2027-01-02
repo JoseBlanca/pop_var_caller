@@ -893,7 +893,7 @@ should mostly agree — and reports the difference rather than chasing it.
 - **The spill round-trips**: encode → decode equality on entries with absent pairs, `NaN`
   preserved by bits.
 - **The ends of the range run**: one tomato accession; six over the two 100 kb intervals
-  ([`scripts/ng_fit_stage_end_to_end.sh`](../../../../scripts/ng_fit_stage_end_to_end.sh)'s
+  (`50d5d9f3:scripts/ng_fit_stage_end_to_end.sh`'s
   ground); HG002. Each reports records dropped, samples rejected, and π.
 
 ## 11. The allele term's dispersion — adopted 2026-10-21

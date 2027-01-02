@@ -364,10 +364,10 @@ today's `generate-census`.
   move changed nothing.
 - **Everything that spells the old shape.** `cli.rs:88-107` (file since removed)
   and its subcommand docs; `SUBCOMMAND` in both command modules;
-  [`scripts/ng_fit_stage_end_to_end.sh:5-9`](../../../../scripts/ng_fit_stage_end_to_end.sh), which
+  `50d5d9f3:scripts/ng_fit_stage_end_to_end.sh` (lines 5 to 9), which
   calls `generate-census`, passes `--census`, and diffs census files; check
-  `scripts/ng_census_route_cost.sh` and `scripts/ng_census_agreement_mutations.sh`;
-  `PROJECT_STATUS.md`'s pipeline line; and `examples/ng_census_route_cost.rs`, which writes census
+  `50d5d9f3:scripts/ng_census_route_cost.sh` and `50d5d9f3:scripts/ng_census_agreement_mutations.sh`;
+  `PROJECT_STATUS.md`'s pipeline line; and `d4bb3dff:examples/ng_census_route_cost.rs`, which writes census
   files through `write_psp(path, Some(census))`.
 
 ---

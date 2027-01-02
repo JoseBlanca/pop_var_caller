@@ -552,6 +552,7 @@ pub const READ_CHECK_SHARE: f64 = 0.05;
 /// # Panics
 ///
 /// If `fits` does not hold one entry per sample, or the records' positions descend.
+#[cfg(test)]
 #[must_use]
 pub fn refine_window(
     records: &[SiteRecord],
@@ -1049,7 +1050,7 @@ struct SampleRounds {
 ///
 /// # Panics
 ///
-/// As [`refine_window`].
+/// If `fits` does not hold one entry per sample, or the records' positions descend.
 #[must_use]
 pub fn refine_window_in_rounds(
     records: &[SiteRecord],
@@ -1078,8 +1079,8 @@ pub fn refine_window_in_rounds(
 ///
 /// # Panics
 ///
-/// As [`refine_window`]; and if `last_blocks` is neither empty nor one entry per sample, or names a
-/// record that is not a site of the window's left margin.
+/// As [`refine_window_in_rounds`]; and if `last_blocks` is neither empty nor one entry per sample,
+/// or names a record that is not a site of the window's left margin.
 #[allow(clippy::too_many_arguments)] // the window, the run's settings, and what came before
 #[must_use]
 pub fn refine_window_joined(

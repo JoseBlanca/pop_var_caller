@@ -68,6 +68,7 @@ impl SampleFit {
 
     /// Whether the fitting windows have held [`FIT_RECORDS`] of the sample's informative records,
     /// so the parameters no longer move.
+    #[cfg(test)]
     #[must_use]
     pub fn is_frozen(&self) -> bool {
         self.frozen

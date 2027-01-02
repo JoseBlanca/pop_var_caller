@@ -84,8 +84,6 @@
 //! but in [`crate::types`], with the rest of ng's shared vocabulary.
 
 #[cfg(test)]
-mod freq_loop_probe;
-#[cfg(test)]
 mod genotype_table_parity;
 #[cfg(test)]
 mod loop_parity;

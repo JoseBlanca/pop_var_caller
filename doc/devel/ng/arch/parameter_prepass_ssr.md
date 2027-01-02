@@ -995,8 +995,8 @@ Every row read before it was written.
 Unit tests beside each file; the acceptance tests are the spec's §10 and
 [`../spec/parameter_prepass.md`](../spec/parameter_prepass.md) §10.
 
-**The harness is the evidence that does not come from the model**, and it already exists:
-[`ng_str_stutter_harness.rs`](../../../../examples/ng_str_stutter_harness.rs), written up in
+**The harness is the evidence that does not come from the model**, and it was a program of its own,
+`50d5d9f3:examples/ng_str_stutter_harness.rs` (deleted 2027-01-02), written up in
 [`../research/parameter_estimator_experiments_2026-08-06.md`](../research/parameter_estimator_experiments_2026-08-06.md)
 §6. **Any change to `genotype_likelihoods` or to the entry key re-runs its three algebraic gates
 first** — the rule sums to one over the entry space, no bucket is charged a negative number of

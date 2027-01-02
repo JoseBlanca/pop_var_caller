@@ -812,7 +812,7 @@ curves.
 ## 3. What will bite
 
 - **Output must be bit-identical across runs and thread counts.** The oracle
-  (`scripts/promote_ng_oracle.sh`) pins checksums. The prototype differs by up to 2×10⁻¹⁰ between two
+  (`50d5d9f3:scripts/promote_ng_oracle.sh`) pins checksums. The prototype differs by up to 2×10⁻¹⁰ between two
   runs, most likely from sums taken in thread order (`cost_2026-10-14.md`, "uncertain"). One such sum
   is outside `penalised_fit.rs`: `SamplePairs::log_likelihood` sums with rayon's `.sum()`
   (`composite_fit.rs:1583-1590`), called at every grid point of F's table (`penalised_fit.rs:1081`).
@@ -897,7 +897,7 @@ curves.
 5. **Cost on kimura, measured:** the fit alone within one hour and the run's peak memory reported, at
    2,169 samples.
 6. **The oracle moves, and the move is explained** before its checksums are re-recorded
-   (`scripts/promote_ng_oracle.sh`; the fitted file and the calls made with it).
+   (`50d5d9f3:scripts/promote_ng_oracle.sh`; the fitted file and the calls made with it).
 7. **Calling does not get worse** on HG002 against its repeat-tract truth and on the GIAB trio.
 
 ---

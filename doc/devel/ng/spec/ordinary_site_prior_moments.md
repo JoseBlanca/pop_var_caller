@@ -244,7 +244,7 @@ products of the population's spread of frequencies and `F`. Two populations can 
 single-genome census is drawn from **the identical distribution** while their diversities stand in
 the ratio `1 − F`: at `F = 0.8`, one at 7.58 differences per kilobase and one at 1.52, both showing
 a genome heterozygous at 0.00151515 of positions and homozygous non-reference at 0.00857576
-(report §3.4, `examples/ng_prior_moment_one_sample_inbreeding.rs`). No estimator can prefer one
+(report §3.4, `50d5d9f3:examples/ng_prior_moment_one_sample_inbreeding.rs`). No estimator can prefer one
 over the other.
 
 **This is not a new defect.** Handed a genome from the selfing population, the fit that ships today

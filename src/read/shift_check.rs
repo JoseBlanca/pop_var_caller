@@ -1151,33 +1151,6 @@ mod tests {
         }
     }
 
-    /// The tables in `doc/devel/reports/implementations/shiftcheck_ends_2026-12-05.md`, §2:
-    /// `cargo test --lib read::shift_check::tests::span_tables -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "prints a measurement table"]
-    fn span_tables() {
-        let spans = [1usize, 2, 3, 4, 5, 6, 7, 8, 10, 12];
-        println!("true SNP capped, of 4000 reads in random sequence, by offset from the read end");
-        for offset in [0usize, 1, 2, 3, 5, 8, 75] {
-            let row: Vec<String> = spans
-                .iter()
-                .map(|&s| format!("s{s}={}", true_snps_capped_in_random_sequence(offset, s)))
-                .collect();
-            println!("offset {offset:2}: {}", row.join(" "));
-        }
-        println!("read end a copy off in an array, reads with a base capped");
-        for over in [0usize, 1, 2, 4, 8, 16] {
-            let row: Vec<String> = spans
-                .iter()
-                .map(|&s| {
-                    let (c, n) = shifted_read_ends_capped(over, s, 2000);
-                    format!("s{s}={c}/{n}")
-                })
-                .collect();
-            println!("over {over:2}: {}", row.join(" "));
-        }
-    }
-
     /// [`cap_bases_explained_within`] as it stood until 2026-12-23, its cheap test run shift by
     /// shift with the mismatches inside: what the faster order has to reproduce, bit for bit.
     #[allow(clippy::too_many_arguments)]

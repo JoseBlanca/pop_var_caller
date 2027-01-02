@@ -958,86 +958,40 @@ mod tests {
         #[test]
         fn dosages_and_the_counts_of_markers_are_the_ones_worked_by_hand() {
             let mut table = MarkerLikelihoods::new(4);
-            table.push(0.3, &[[1.0; 3], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 0.5]]);
+            table.push(
+                0.3,
+                &[[1.0; 3], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 0.5]],
+            );
             let mut dosages = [0.0; 4];
             table.dosages(0, &mut dosages);
-            let want = [0.6, 1.0, 0.42 / 0.91, (0.42 + 2.0 * 0.5 * 0.09) / (0.49 + 0.42 + 0.5 * 0.09)];
+            let want = [
+                0.6,
+                1.0,
+                0.42 / 0.91,
+                (0.42 + 2.0 * 0.5 * 0.09) / (0.49 + 0.42 + 0.5 * 0.09),
+            ];
             for (got, want) in dosages.iter().zip(want) {
                 assert!((got - want).abs() < 1e-12, "{dosages:?} against {want}");
             }
             assert_eq!(table.markers_with_reads(), [0, 1, 1, 1]);
-            table.push(0.3, &[[1.0, 0.5004, 0.0], [1.0, 0.25, 0.0], [1.0, 0.5, 0.0], [0.2, 0.2, 0.2]]);
+            table.push(
+                0.3,
+                &[
+                    [1.0, 0.5004, 0.0],
+                    [1.0, 0.25, 0.0],
+                    [1.0, 0.5, 0.0],
+                    [0.2, 0.2, 0.2],
+                ],
+            );
             assert_eq!(table.markers_informative_about_inbreeding(), [0, 2, 1, 1]);
         }
     }
 }
 
 #[cfg(test)]
-mod separation_probe {
+mod sample_order {
     use super::tests::drawn_cohort;
     use super::*;
-
-    #[test]
-    #[ignore = "a measurement, printed"]
-    fn pair_fst_against_break_even() {
-        for &(sizes, depth) in &[
-            (&[16_usize, 16, 16][..], 3.0),
-            (&[16, 16, 16][..], 10.0),
-            (&[50, 50, 50][..], 3.0),
-            (&[5, 5, 5][..], 3.0),
-        ] {
-            for fst in [0.0, 0.01, 0.02, 0.05, 0.10, 0.25] {
-                let (table, truth) = drawn_cohort(sizes, fst, depth, 5000, 21);
-                let start: Vec<Option<usize>> = truth.iter().map(|&g| Some(g)).collect();
-                let fit = admixture::fit_admixture(&table, &start, sizes.len(), 500, 1e-6);
-                let pairs = separation::group_pairs(&table, &fit.shares, &fit.frequencies, 3);
-                let full = fit_genetic_groups(&table, &GroupFitConfig::default());
-                println!(
-                    "sizes {sizes:?} depth {depth} fst {fst}: {} | fitted groups {} merged {}",
-                    pairs
-                        .iter()
-                        .map(|p| format!("{:.3}/{:.3}", p.fst, p.break_even))
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                    full.group_count(),
-                    full.merged
-                );
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod margin_probe {
-    use super::tests::drawn_cohort;
-    use super::*;
-
-    #[test]
-    #[ignore = "a measurement, printed"]
-    fn groups_invented_without_structure() {
-        for &n in &[10_usize, 15, 20, 30, 48] {
-            for margin in [1.5, 1.0] {
-                let config = GroupFitConfig {
-                    noise_margin: margin,
-                    ..GroupFitConfig::default()
-                };
-                let (mut axes_found, mut kept) = (0, 0);
-                for seed in 0..20 {
-                    let (table, _) = drawn_cohort(&[n], 0.0, 3.0, 2000, 100 + seed);
-                    let fit = fit_genetic_groups(&table, &config);
-                    if fit.axes.as_ref().is_some_and(|a| a.kept() > 0) {
-                        axes_found += 1;
-                    }
-                    if fit.group_count() > 1 {
-                        kept += 1;
-                    }
-                }
-                println!(
-                    "n {n} margin {margin}: axes in {axes_found}/20, groups kept in {kept}/20"
-                );
-            }
-        }
-    }
 
     /// The fit of `table` with its samples listed in `order`.
     fn fitted_in_order(table: &MarkerLikelihoods, order: &[usize]) -> GroupFit {

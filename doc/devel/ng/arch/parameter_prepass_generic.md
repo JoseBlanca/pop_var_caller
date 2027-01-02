@@ -1610,7 +1610,7 @@ Every row read before it was written.
   below the cap, so the subsampling rule is the one depth mechanism with no measurement
   behind it. It fires only on samples above ~124×, which is HG002 and not tomato.
   **Settled by:** adding the draw to
-  [`ng_multilib_key_harness.rs`](../../../../examples/ng_multilib_key_harness.rs) and running
+  `50d5d9f3:examples/ng_multilib_key_harness.rs` and running
   a mean depth of 300 against the exact answer.
 
 ## 9. Test & bench shape
@@ -1657,11 +1657,11 @@ fraction of the genome.
   tomato equivalent is free: plot each sample's fitted heterozygosity against its mean depth across
   the cohort, where a biological quantity has no business correlating with library yield.
 
-**Two harnesses carry evidence that does not come from the model either**, and both live in
-`examples/` with their measurements written up in
+**Two harnesses carry evidence that does not come from the model either**, and both were
+programs in `examples/`, deleted since, with their measurements written up in
 [`../research/parameter_estimator_experiments_2026-08-06.md`](../research/parameter_estimator_experiments_2026-08-06.md):
 
-- [`ng_multilib_key_harness.rs`](../../../../examples/ng_multilib_key_harness.rs) — the
+- `50d5d9f3:examples/ng_multilib_key_harness.rs` — the
   multi-library score's bias, computed **exactly** by weighting each cell with its probability under
   a known truth, so bias is separated from sampling noise by construction. Three algebraic
   assertions gate it, none needing a fit: the rule sums to one over the cell space, no cell is

@@ -416,7 +416,7 @@ this bias is largest, so the exposure is real whichever of the two a caller is h
 
 ### 4.3 The sweep, run — and two million positions is a contamination budget, not an estimates budget
 
-**Measured 2026-08-12** (`examples/ng_joint_fit_harness.rs`, fifty samples, three reads a site, a
+**Measured 2026-08-12** (`50d5d9f3:examples/ng_joint_fit_harness.rs`, fifty samples, three reads a site, a
 fresh draw at each budget, three starting points, best taken). Errors against the drawn truth:
 
 | positions | segregating | clean error rate | noisy error rate | noisy-locus share | `Hexp` |
