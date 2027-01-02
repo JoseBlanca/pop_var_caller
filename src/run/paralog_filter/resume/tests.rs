@@ -245,6 +245,11 @@ fn a_manifest_silent_about_the_duplicated_segments_is_refused() {
     let loaded = |change: &dyn Fn(&mut serde_json::Value)| {
         let mut manifest = whole.clone();
         change(&mut manifest);
+        // As a build that wrote it so would have: with the right checksum, where it is readable.
+        if let Ok(mut readable) = serde_json::from_value::<Manifest>(manifest.clone()) {
+            readable.manifest_checksum = None;
+            manifest["manifest_checksum"] = readable.checksum().into();
+        }
         std::fs::write(&path, manifest.to_string()).expect("rewritten");
         load(directory.path())
     };
@@ -337,4 +342,108 @@ fn a_manifest_says_whether_the_core_floor_was_set_on_its_own() {
         );
     }
     assert_eq!(read_back(&given, &[]), given);
+}
+
+/// A resume point of two samples, one with a histogram, and the texts of its manifest and of its
+/// histograms.
+fn a_saved_resume_point(directory: &Path) -> (SpillFile, String, String) {
+    let spill = a_finished_spill(directory);
+    let inbreeding = vec![InbreedingF::try_new(0.5).expect("a fraction"); 2];
+    save(
+        &spill,
+        &[
+            SampleHistogram::Fitted(CoverageByGcHistogram {
+                window_bp: 1_000,
+                gc_bins: 2,
+                depth_bin_width: 1.0 / 3.0,
+                depth_bins: 1,
+                windows_folded: 5,
+                windows_under_the_floor: 1,
+                depth_summed: 40,
+                depth_rises: 2,
+                counts: vec![1, 0, 3, 1],
+            }),
+            SampleHistogram::NoWindowFinalised,
+        ],
+        &inbreeding,
+        WhatTheOperatorAskedFor {
+            target_fdr: TargetFdr::try_new(0.01).expect("a target"),
+            tag_instead_of_dropping: false,
+            window_bases: 50_000,
+            carriers_are_left_out: true,
+        },
+        &the_metadata(&inbreeding),
+        Ploidy::try_new(2).expect("two copies"),
+        None,
+    )
+    .expect("saved");
+    let read = |name: &str| std::fs::read_to_string(directory.join(name)).expect("written");
+    (spill, read(RESUME_FILE_NAME), read(HISTOGRAMS_FILE_NAME))
+}
+
+/// **A manifest or a histograms' file damaged in any way is refused, or still says what it said**:
+/// one digit of an inbreeding coefficient or of a histogram's cell gave other calls without a word
+/// (2027-01-02), and a wrong number of entries an abort.
+#[test]
+fn a_damaged_resume_point_is_refused_or_says_the_same() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let (_spill, manifest, histograms) = a_saved_resume_point(directory.path());
+    let all_of_it = |point: ResumePoint| {
+        (
+            point.spill.entries_written(),
+            point.histograms,
+            point
+                .inbreeding
+                .iter()
+                .map(|f| f.get().to_bits())
+                .collect::<Vec<_>>(),
+            (point.asked_for, point.metadata),
+            (point.ploidy, point.walked),
+        )
+    };
+    let whole = all_of_it(load(directory.path()).expect("whole"));
+    let mut damage = crate::damaged_text::Damage::seeded(20_270_102);
+    for (name, text) in [
+        (RESUME_FILE_NAME, &manifest),
+        (HISTOGRAMS_FILE_NAME, &histograms),
+    ] {
+        let path = directory.path().join(name);
+        let mut refused = 0;
+        for _ in 0..2_000 {
+            let damaged = damage.of(text);
+            std::fs::write(&path, &damaged).expect("rewritten");
+            match load(directory.path()) {
+                Ok(point) => assert!(all_of_it(point) == whole, "{name}:\n{damaged}"),
+                Err(_) => refused += 1,
+            }
+        }
+        assert!(refused > 1_500, "{name}: {refused}");
+        std::fs::write(&path, text).expect("put back");
+    }
+}
+
+/// **A resume point of layout 2, which had no checksums, is still read**, and one of today's
+/// layout that has lost one is not.
+#[test]
+fn a_resume_point_without_checksums_is_read_only_in_the_layout_that_had_none() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let (_spill, manifest, _) = a_saved_resume_point(directory.path());
+    let path = directory.path().join(RESUME_FILE_NAME);
+    for checksum in ["manifest_checksum", "histograms_checksum"] {
+        let mut without: serde_json::Value = serde_json::from_str(&manifest).expect("JSON");
+        let fields = without.as_object_mut().expect("an object");
+        assert!(fields.remove(checksum).is_some());
+        std::fs::write(&path, without.to_string()).expect("rewritten");
+        assert!(matches!(
+            load(directory.path()),
+            Err(ResumeError::Altered { .. })
+        ));
+    }
+    let mut layout_2: serde_json::Value = serde_json::from_str(&manifest).expect("JSON");
+    layout_2["resume_format"] = 2.into();
+    let fields = layout_2.as_object_mut().expect("an object");
+    fields.remove("manifest_checksum");
+    fields.remove("histograms_checksum");
+    std::fs::write(&path, layout_2.to_string()).expect("rewritten");
+    assert!(load(directory.path()).is_ok());
 }

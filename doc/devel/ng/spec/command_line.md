@@ -731,7 +731,8 @@ warns and goes on, and if a later step then fails it has nothing to resume from.
 When calling ends, the run forces its spill to the disk and keeps beside it what the
 hidden-duplication filter's passes take besides it — each sample's coverage histogram
 (`coverage-histograms.tsv`, every cell, the bin width by its bit pattern) and a manifest
-(`resume.json`: the spill's entry count and layout number, both files' sizes, the ploidy, each
+(`resume.json`: the spill's entry count and layout number, both files' sizes, the checksums of
+the histograms and of the manifest itself, the ploidy, each
 sample's inbreeding by bit pattern, what was asked of the filter, the header's metadata and the
 refinement decision),
 the manifest written last so that its presence means the point is complete. `resume-calling`
@@ -739,8 +740,10 @@ reads them back and runs passes two and three through the function a run calls, 
 the run would have written; it may change only what the writing does — refinement's window budget
 and smallest window, the path agreement, the threads, the output and the log. A spill whose
 layout number differs from the build's is refused. So is a spill or a histograms' file of
-another size than the manifest gives, before anything is scored; bytes changed inside the spill fail
-its checksums while it is read, and no VCF is left. The VCF's header states the stopped run's
+another size than the manifest gives, and a manifest or a histograms' file whose contents do not
+match their checksum, before anything is scored; bytes changed inside the spill fail
+its checksums while it is read, and no VCF is left. A directory written before 2027-01-02 has no
+checksums, and is resumed without that check. The VCF's header states the stopped run's
 command line and log, the runs that called. What a resumed run cannot report is calling's own
 report, which the stopped run logged.
 
