@@ -51,23 +51,17 @@ fn main() {
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     // **The `PVC_*` switches of the environment are settings of the run too**: recorded in the
-    // log beside the options, and judged here, before anything is read, so that a mistyped value
-    // stops the run now and not where its switch is first read.
+    // log beside the options, and judged here, before anything is read, so that a mistyped
+    // value stops the run now and not where its switch is first read, and a name that is no switch
+    // does not pass for one.
     let switches = environment_switches::set_in_the_environment();
     let mut settings = settings_of(&matches);
     settings.extend(environment_switches::as_settings(&switches));
     run_output::install(cli.quiet, settings);
-    match environment_switches::check(&switches) {
-        Ok(warnings) => {
-            for warning in warnings {
-                tracing::warn!("{warning}");
-            }
-        }
-        Err(refusal) => {
-            tracing::error!("{refusal}");
-            run_output::close_log(1);
-            process::exit(1);
-        }
+    if let Err(refusal) = environment_switches::check(&switches) {
+        tracing::error!("{refusal}");
+        run_output::close_log(1);
+        process::exit(1);
     }
     // **A panic is recorded in the log before the process stops**: a release build aborts on a
     // panic, so nothing after it runs. Rust's own message still goes to the terminal.

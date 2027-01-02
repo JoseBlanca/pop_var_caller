@@ -778,6 +778,8 @@ merge — and not a second cut through the genome. Which axis is worth building 
   file is. They are research switches read from the environment (`PVC_*`,
   `src/cli/environment_switches.rs`), with defaults that move: two moved in the week of
   2026-12-22 with no new format number.
+  (A command checks these variables before it reads anything, and refuses a value a
+  switch does not take and, since 2027-01-02, a `PVC_…` name that is not one of its switches.)
 
   Thirteen entries in `[writer.parameters]`, each beginning `read-preparation-` (twelve in the
   files written on 2026-12-24 before `rewritten-ends-regain-quality` was added that day). **Each

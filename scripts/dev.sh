@@ -164,7 +164,7 @@ fi
 # the fix is the same one.
 #
 # **`PVC_*` is forwarded too, added 2026-12-13.** pvc reads its measurement
-# switches from the environment (`PVC_READ_STRAY`, `PVC_POP_STRUCTURE`, ...),
+# switches from the environment (`PVC_READ_STRAY`, `PVC_MIN_MAPQ`, ...),
 # and the benchmark suite runs pvc inside this container, so
 # `PVC_READ_STRAY=off benchmarks/suite/run_suite.sh` would
 # otherwise measure the default and label it as the switch.
@@ -187,8 +187,8 @@ done < <(compgen -e)
 # lies outside the one directory mounted. Where git has no answer the variable
 # is left unset and the build records `unknown`.
 #
-# Not under the `PVC_` prefix: pvc reports every `PVC_*` variable set when it
-# runs as a switch of the run, and this one is read by the build alone.
+# Not under the `PVC_` prefix: pvc refuses every `PVC_*` variable that is
+# not one of its switches, and this one is read by the build alone.
 SOURCE_COMMIT_ENV=()
 if source_commit="$(sh "$PROJECT_DIR/scripts/source_commit.sh")"; then
     SOURCE_COMMIT_ENV=(-e "POP_VAR_CALLER_SOURCE_COMMIT=$source_commit")

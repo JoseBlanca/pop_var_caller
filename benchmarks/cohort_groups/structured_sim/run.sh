@@ -10,8 +10,9 @@
 #   catalog                      repeat catalog
 #   psps <depth>                 one psp per sample
 #   fit <depth> <cohort> <arm>   estimate-parameters on a cohort (all | ten | one:<sample>), every
-#                                sample in one sequencing batch. arm: off | on (PVC_POP_STRUCTURE),
-#                                and offc | onc the same with PVC_CONTAMINANT_INBREEDING=batch
+#                                sample in one sequencing batch. arm: a name for the run. (The
+#                                arms on, offc and onc of branch `pop-structure` set two switches
+#                                that pvc does not have and refuses)
 #   call <depth> <cohort> <arm>  call-from-psps with that arm's parameters
 # Every pvc run uses at most 4 threads; generate-psps and the read simulation run JOBS samples at a
 # time (default 4), one thread each. Copied from branch `pop-structure` (benchmarks/pop_structure_sim);
@@ -98,9 +99,7 @@ case $stage in
     # The joint fit is the same in every arm; a later arm starts from the off arm's answer, which
     # reaches the same fit (to its stopping rule) in a few passes.
     [ $arm != off ] && [ -s "$D/params_off.toml" ] && batch+=(--start-from "$D/params_off.toml")
-    structure=off; [[ $arm == on* ]] && structure=on
-    contaminant=none; [[ $arm == *c ]] && contaminant=batch
-    PVC_POP_STRUCTURE=$structure PVC_CONTAMINANT_INBREEDING=$contaminant ${TIMED[@]+"${TIMED[@]}"} "$PVC" estimate-parameters --reference "$REF" \
+    ${TIMED[@]+"${TIMED[@]}"} "$PVC" estimate-parameters --reference "$REF" \
       --catalog "$CAT" "${args[@]}" ${batch[@]+"${batch[@]}"} --threads 4 --output "$D/params_$arm.toml" \
       --log "$D/fit_$arm.log" --force --quiet 2> "$D/fit_$arm.time" ;;
   call)

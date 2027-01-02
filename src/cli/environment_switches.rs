@@ -12,10 +12,11 @@
 //!   Other switches took a value they could not read as *off* (`PVC_READ_STRAY_SITE=x`) or as the
 //!   default (`PVC_SHIFT_REACH=6o`), and said nothing. [`check`] refuses both before anything is
 //!   read.
-//! - **A name no switch reads was ignored.** `PVC_SHIFT_REACHH=60`, or a switch that exists only on
-//!   another branch, ran the defaults under a label saying otherwise. [`check`] returns a warning
-//!   for each. A warning and not a refusal, because scripts keep variables of their own under the
-//!   same prefix.
+//! - **A name no switch reads was ignored.** A mistyped name, a switch removed since the script
+//!   that sets it was written, or one that exists only on another branch, ran the defaults under a
+//!   label saying otherwise. [`check`] refuses it (owner, 2027-01-02; it was a warning before). The
+//!   project's scripts keep a few variables of their own under the same prefix, and those pass
+//!   ([`KEPT_BY_SCRIPTS`]).
 //!
 //! **The table restates what each switch takes; it does not replace the switch's own reading.**
 //! Each is still read where it acts. A test holds the table's names against the sources, so a
@@ -192,7 +193,7 @@ const SWITCHES: &[(&str, Takes)] = &[
 
 /// **Variables under the same prefix that the project's own scripts keep for themselves**: the
 /// binary to run, where a benchmark lives. Set in the environment of the pvc those scripts start,
-/// they are not switches and are not warned about.
+/// they are not switches and are not refused.
 const KEPT_BY_SCRIPTS: &[&str] = &["PVC_BIN", "PVC_EVAL_PYTHON", "PVC_GIAB_BENCH_DIR"];
 
 /// `PVC_INDEL_READ_END` as its own parser reads it.
@@ -326,27 +327,26 @@ pub fn as_settings(set: &[(String, String)]) -> Vec<Setting> {
 
 /// **Judge the variables before the command reads anything.**
 ///
-/// Returns one warning for each `PVC_…` name that no switch of this pvc has. `NG_…` names are
-/// recorded and not judged.
+/// `NG_…` names are recorded and not judged.
 ///
 /// # Errors
 ///
-/// The first variable whose value its switch does not take, with what the switch does take.
-pub fn check(set: &[(String, String)]) -> Result<Vec<String>, String> {
-    let mut warnings = Vec::new();
+/// The first variable that no switch of this pvc reads, by its name; or whose value its switch does
+/// not take, with what the switch does take.
+pub fn check(set: &[(String, String)]) -> Result<(), String> {
     for (name, value) in set {
         if !name.starts_with("PVC_") || KEPT_BY_SCRIPTS.contains(&name.as_str()) {
             continue;
         }
         let Some((_, takes)) = SWITCHES.iter().find(|(known, _)| known == name) else {
-            warnings.push(format!(
-                "the environment sets {name}={value}, and this pvc has no switch of that name, so \
-                 it changes nothing in this run; a mistyped name, or a switch of another build{}",
+            return Err(format!(
+                "the environment sets {name}={value}, and {name} is not a switch of this pvc{}. It \
+                 may be mistyped, removed since, or a switch of another build. The run would have \
+                 ignored it: unset it to run without it",
                 nearest_name(name)
                     .map(|near| format!(" (did you mean {near}?)"))
                     .unwrap_or_default()
             ));
-            continue;
         };
         if takes.takes(value) {
             continue;
@@ -359,7 +359,7 @@ pub fn check(set: &[(String, String)]) -> Result<Vec<String>, String> {
             ),
         });
     }
-    Ok(warnings)
+    Ok(())
 }
 
 /// The switch whose name is one edit from `name` (a letter changed, dropped or added), where
@@ -512,34 +512,36 @@ mod tests {
                 "anything: recorded, judged where it is read",
             ),
         ]);
-        assert_eq!(check(&taken), Ok(Vec::new()));
+        assert_eq!(check(&taken), Ok(()));
     }
 
-    /// **A `PVC_…` name no switch has is warned about, with the switch it is one letter from**; a
-    /// script's own variable is not.
+    /// **A `PVC_…` name no switch has is refused, by name**, with the switch it is one letter from
+    /// where there is one; a script's own variable is not.
     #[test]
-    fn a_name_no_switch_has_is_warned_about() {
+    fn a_name_no_switch_has_is_refused() {
         // Built from two pieces so that the scan below does not read it as a switch of pvc's.
-        let mistyped = format!("{}_SHIFT_REACHH", "PVC");
+        let mistyped = format!("{}_MIN_MAPQQ", "PVC");
+        let refused = check(&set(&[("PVC_BIN", "target/release/pvc"), (&mistyped, "5")]))
+            .expect_err("a mistyped name is refused");
+        assert!(
+            refused.contains("PVC_MIN_MAPQQ=5")
+                && refused.contains("PVC_MIN_MAPQQ is not a switch of this pvc")
+                && refused.contains("did you mean PVC_MIN_MAPQ?"),
+            "{refused}"
+        );
+
         let of_another_build = format!("{}_CLIP_INDEL", "PVC");
-        let warnings = check(&set(&[
-            (&mistyped, "60"),
-            (&of_another_build, "on"),
-            ("PVC_BIN", "target/release/pvc"),
-        ]))
-        .expect("a name is not a refusal");
-        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        let refused = check(&set(&[(&of_another_build, "on")]))
+            .expect_err("a switch of another build is refused");
         assert!(
-            warnings[0].contains("PVC_SHIFT_REACHH=60")
-                && warnings[0].contains("did you mean PVC_SHIFT_REACH?"),
-            "{}",
-            warnings[0]
+            refused.contains("PVC_CLIP_INDEL is not a switch of this pvc")
+                && !refused.contains("did you mean"),
+            "{refused}"
         );
-        assert!(
-            warnings[1].contains("no switch of that name") && !warnings[1].contains("did you mean"),
-            "{}",
-            warnings[1]
-        );
+
+        for name in KEPT_BY_SCRIPTS {
+            assert_eq!(check(&set(&[(name, "anything")])), Ok(()), "{name}");
+        }
     }
 
     /// **The table refuses what the switch's own reader stops on, and takes what that reader
@@ -569,7 +571,7 @@ mod tests {
             ("PVC_MIN_MAPQ", "+5"),
             ("PVC_MIN_MAPQ", "007"),
         ]);
-        assert_eq!(check(&taken), Ok(Vec::new()));
+        assert_eq!(check(&taken), Ok(()));
     }
 
     /// **Each variable set becomes a line of the log**, named so that it cannot be taken for an
@@ -623,7 +625,7 @@ mod tests {
     }
 
     /// **The table and the code name the same switches.** A switch read somewhere under `src/`
-    /// with no row here would be warned about as unknown while it acts; a row for a switch the
+    /// with no row here would be refused as unknown; a row for a switch the
     /// code no longer reads would let a dead name pass in silence.
     #[test]
     fn the_table_names_the_switches_the_code_reads() {
