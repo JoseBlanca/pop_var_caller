@@ -18,15 +18,15 @@
 //! On HG002's tandem-repeat benchmark at 30x, at pvc's false heterozygous SNPs where the truth
 //! has no variant, 31 in 100 of the reads showing the variant base fit the reference better with
 //! part of the read moved by up to 60 bases; at true heterozygous SNPs, 4 in 100 of the variant
-//! reads do. (60 bases was the reach then. It is 500 now, [`DEFAULT_REACH`], which also reaches
+//! reads do. (60 bases was the reach then. It is 500 now, [`SHIFT_REACH`], which also reaches
 //! the copies of the long units.)
 //!
 //! # What is computed
 //!
-//! For a read with at least one mismatch it asks: is there a shift `d` (1 to [`max_shift`] bases
+//! For a read with at least one mismatch it asks: is there a shift `d` (1 to [`SHIFT_REACH`] bases
 //! either way) and a split point such that the part of the read on one side of the split, moved
 //! `d` bases along the reference, matches better? The moved part must span at least
-//! [`min_shifted_span`] aligned bases, so that a chance match of a base or two near a read's end
+//! [`MIN_SHIFTED_SPAN`] aligned bases, so that a chance match of a base or two near a read's end
 //! does not pass for a shift. "Better" is a log-likelihood ratio in Phred: each
 //! mismatch the shift removes adds its base quality plus `10 log10 3` (it no longer needs one
 //! particular misread), each mismatch it creates subtracts the same. The shifted alignment then
@@ -42,18 +42,11 @@
 //! and no indel is invented.
 use crate::bam::alignment_input::CigarOp;
 
-/// **Not the reach in force**, which is [`max_shift`] and 500 by default ([`DEFAULT_REACH`]).
-/// This is the reach the check was built and first measured with: one copy of a unit up to 60
-/// bases, which covers the short and medium minisatellites. It is kept for the measurements made
-/// at it ([`MIN_SHIFTED_SPAN`]'s text) and the tests that repeat them; `PVC_SHIFT_REACH=60` with
-/// `PVC_SHIFT_MIN_SPAN=8` runs the caller at it.
-pub const MAX_SHIFT: i64 = 60;
-
-/// **500 bases**: how far along the reference a part of a read may be moved by default.
+/// **500 bases**: how far along the reference a part of a read may be moved.
 ///
 /// A read of a haplotype with a long insertion or deletion in an array of a long unit is often
 /// written by the aligner without the gap, and its bases past the gap then look like SNPs; 60
-/// bases does not reach the copy that explains them. Measured on HG002 and HG06807 at 30x over
+/// bases, the reach until 2026-12-23, does not reach the copy that explains them. Measured on HG002 and HG06807 at 30x over
 /// the genome against a reach of 60 (dv-gap's `doc/devel/reports/day_2026-12-23_repsnp.md`): false
 /// SNP records −250 and −1,066, missed −111 and +70, indels unchanged. On five chromosomes at 10x
 /// and 3x the false SNPs removed are three to six times the true ones lost. The true SNPs lost
@@ -61,12 +54,24 @@ pub const MAX_SHIFT: i64 = 60;
 /// one does; pair length, the sample's other reads, depth and clipped reads were each measured
 /// and do not tell the two apart (`day_2026-12-23_pairlen.md`, `day_2026-12-23_shiftevent.md`).
 /// Collecting reads takes about 15% longer. Not measured on a cohort.
-pub const DEFAULT_REACH: i64 = 500;
+pub const SHIFT_REACH: i64 = 500;
 
-/// **Ten bases**: the fewest aligned bases of a moved part at [`DEFAULT_REACH`]. A part of `n`
-/// bases matches some shift within reach by chance with probability about `2 · reach · 4^-n`, so
-/// the floor rises with the reach: 1 in 1,000 at ten bases and 500, against 2 in 1,000 at eight
-/// and 60 ([`MIN_SHIFTED_SPAN`]). The genome measurement above was made with ten.
+/// **Ten bases**: the fewest aligned bases the moved part of a read may have. The genome
+/// measurement above was made with it.
+///
+/// Without a floor the check could move a read's last (or first) base alone. Any base matches the
+/// reference at a given shift one time in four, so one of the shifts within reach nearly always
+/// explains a mismatch there: in sequence with no repeat at all, at a reach of 60, a true SNP on a
+/// read's end base was capped to quality 20 in 457 reads of 4,000. A part of `n` bases matches one
+/// shifted copy by chance with probability `4^-n`, so some shift within reach explains it with
+/// probability about `2 · reach · 4^-n`, and the floor has to rise with the reach: 1 in 1,000 at
+/// ten bases and 500, against 2 in 1,000 at the eight bases and 60 of before 2026-12-23. Inside a
+/// tandem array the floor costs little, because the moved part can run back through the array,
+/// which fits the shifted reference, however few bases the read reaches past the copy that
+/// differs; it costs only where the differing copy is within a few bases of the array's start. In
+/// simulation at a reach of 60, reads ending a copy off in an array were still caught 88 times in
+/// 100 as often with a floor of ten as with none
+/// (`doc/devel/reports/implementations/shiftcheck_ends_2026-12-05.md` has the tables).
 ///
 /// **Aligned bases, whatever their quality, and that is a known gap in the arithmetic.** A base
 /// below [`MIN_COUNTED_QUALITY`] is not scored, so it fits every shift, and ten of them are a
@@ -79,14 +84,14 @@ pub const DEFAULT_REACH: i64 = 500;
 /// nothing else in the caller charges, so the rule was left as it is until that artefact has a
 /// term of its own (`doc/devel/reports/reviews/shift_check_and_group_posterior_abort_2026-12-23.md`,
 /// finding 4).
-pub const DEFAULT_MIN_SHIFTED_SPAN: usize = 10;
+pub const MIN_SHIFTED_SPAN: usize = 10;
 
 /// Base qualities below this count neither as a mismatch removed nor as one created: such a
 /// base is already charged as near-noise downstream.
 const MIN_COUNTED_QUALITY: u8 = 10;
 
 /// The cheap pre-test's neighbourhood: aligned bases either side of a mismatch. It has nothing
-/// to do with how far a part is moved ([`max_shift`]) and did not change when that went from 60
+/// to do with how far a part is moved ([`SHIFT_REACH`]) and did not change when that went from 60
 /// to 500: it asks whether the 17 bases around a mismatch fit the shifted reference.
 const LOCAL_REACH: usize = 8;
 
@@ -113,133 +118,6 @@ const SPREAD_PHRED: f64 = 4.771_212_547_196_624;
 /// 40 remove the most false SNPs but lose 100 to 200 true ones; 80 loses few but removes about
 /// half as many false ones; 60 has the fewest SNP errors at both depths.
 pub const SHIFT_PRIOR_PHRED: f64 = 60.0;
-
-/// The prior in force: [`SHIFT_PRIOR_PHRED`], unless `PVC_SHIFT_PRIOR_PHRED` names another Phred
-/// value, or `off` to skip the check. **A research switch, not an interface**: it exists so the
-/// check can be measured against the same build without it, or with another prior. Read once.
-///
-/// # Panics
-/// On a value that names no setting: a mistyped switch must not run as the default, and before
-/// 2026-12-23 a mistyped prior ran with the check off.
-#[must_use]
-pub fn shift_prior_phred() -> Option<f64> {
-    static PRIOR: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
-    *PRIOR.get_or_init(|| {
-        let value = std::env::var("PVC_SHIFT_PRIOR_PHRED").ok();
-        shift_prior_of(value.as_deref()).unwrap_or_else(|message| panic!("{message}"))
-    })
-}
-
-/// What a value of `PVC_SHIFT_PRIOR_PHRED` asks for, `None` for unset: the prior in Phred, or
-/// `None` to skip the check.
-///
-/// # Errors
-/// A value that is neither `off` nor a finite number of 0 or more.
-fn shift_prior_of(value: Option<&str>) -> Result<Option<f64>, String> {
-    match value {
-        None | Some("") => Ok(Some(SHIFT_PRIOR_PHRED)),
-        Some("off") => Ok(None),
-        Some(text) => match text.parse::<f64>() {
-            Ok(prior) if prior.is_finite() && prior >= 0.0 => Ok(Some(prior)),
-            _ => Err(format!(
-                "PVC_SHIFT_PRIOR_PHRED={text} names no setting: off, or a Phred value of 0 or more"
-            )),
-        },
-    }
-}
-
-/// The largest reach `PVC_SHIFT_REACH` may name: the check's time grows in proportion to it.
-const LARGEST_REACH: i64 = 2000;
-
-/// The largest shortest moved part `PVC_SHIFT_MIN_SPAN` may name.
-const LARGEST_MIN_SHIFTED_SPAN: i64 = 50;
-
-/// The reach in force: [`DEFAULT_REACH`], unless `PVC_SHIFT_REACH` names another number of bases
-/// (1 to 2,000). **A research switch, not an interface**: it exists to measure one reach against
-/// another on the same build. Read once.
-///
-/// # Panics
-/// On a value that is not a whole number in that range: a mistyped switch must not run as the
-/// default.
-#[must_use]
-pub fn max_shift() -> i64 {
-    static REACH: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
-    *REACH.get_or_init(|| {
-        let value = std::env::var("PVC_SHIFT_REACH").ok();
-        whole_number_switch(
-            "PVC_SHIFT_REACH",
-            value.as_deref(),
-            LARGEST_REACH,
-            DEFAULT_REACH,
-        )
-        .unwrap_or_else(|message| panic!("{message}"))
-    })
-}
-
-/// The fewest aligned bases of a moved part in force: [`DEFAULT_MIN_SHIFTED_SPAN`], unless
-/// `PVC_SHIFT_MIN_SPAN` names another (1 to 50). A research switch like [`max_shift`]: a
-/// longer reach tries more shifts, so a short part matches one of them by chance more often
-/// (about `2 · reach · 4^-span`), and the floor has to rise with the reach.
-///
-/// # Panics
-/// On a value that is not a whole number in that range.
-#[must_use]
-pub fn min_shifted_span() -> usize {
-    static SPAN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *SPAN.get_or_init(|| {
-        let value = std::env::var("PVC_SHIFT_MIN_SPAN").ok();
-        whole_number_switch(
-            "PVC_SHIFT_MIN_SPAN",
-            value.as_deref(),
-            LARGEST_MIN_SHIFTED_SPAN,
-            DEFAULT_MIN_SHIFTED_SPAN as i64,
-        )
-        .unwrap_or_else(|message| panic!("{message}")) as usize
-    })
-}
-
-/// What a value of the switch `name` asks for, `None` for unset: a whole number from 1 to
-/// `largest`, `default` where unset.
-///
-/// # Errors
-/// A value that is not a whole number in that range.
-fn whole_number_switch(
-    name: &str,
-    value: Option<&str>,
-    largest: i64,
-    default: i64,
-) -> Result<i64, String> {
-    match value {
-        None | Some("") => Ok(default),
-        Some(text) => match text.parse::<i64>() {
-            Ok(number) if (1..=largest).contains(&number) => Ok(number),
-            _ => Err(format!(
-                "{name}={text} names no setting: a whole number from 1 to {largest}"
-            )),
-        },
-    }
-}
-
-/// **Not the floor in force**, which is [`min_shifted_span`] and ten by default
-/// ([`DEFAULT_MIN_SHIFTED_SPAN`]). **Eight bases** is the fewest aligned bases the moved part of
-/// a read may have at a reach of [`MAX_SHIFT`], 60 bases; what follows is how eight was chosen
-/// there, and it is the reasoning the ten of the 500-base reach repeats.
-///
-/// Without a floor the check could move a read's last (or first) base alone. Any base matches the
-/// reference at a given shift one time in four, so among the 120 shifts within [`MAX_SHIFT`] one
-/// nearly always explains a mismatch there, and in sequence with no repeat at all a true SNP on a
-/// read's end base was capped to quality 20 in 457 reads of 4,000. A part of `n` bases matches
-/// one shifted copy by chance with probability `4^-n`, so some shift within reach explains it
-/// with probability about `2 · MAX_SHIFT · 4^-n`: 3 in 100 at six bases, 2 in 1,000 at eight, 1
-/// in 10,000 at ten. Inside a tandem array the floor costs little, because the moved part can run
-/// back through the array, which fits the shifted reference, however few bases the read reaches
-/// past the copy that differs; it costs only where the differing copy is within a few bases of
-/// the array's start. Eight is where the two sides meet: in simulation, true SNPs on a read's end
-/// base are capped 6 times in 4,000 (none at ten), and reads ending a copy off in an array are
-/// still caught 94 times in 100 as often as with no floor (88 at ten). On HG002, at 10x and 30x,
-/// six, eight and ten gave the same SNP and indel errors within two calls.
-/// `doc/devel/reports/implementations/shiftcheck_ends_2026-12-05.md` has the tables.
-pub const MIN_SHIFTED_SPAN: usize = 8;
 
 /// One base of the read that is aligned to the reference.
 #[derive(Debug, Clone, Copy)]
@@ -299,42 +177,16 @@ pub struct BestShift {
     pub to: usize,
 }
 
-/// Cap the quality of the bases a shifted alignment would explain, in place. `window` is the
-/// reference from 1-based `window_start`; it must cover the read's aligned span widened by
-/// the reach in force ([`max_shift`]) on each side where the contig allows. Returns the best
-/// shift when one was applied; the bases lowered and what their qualities were are then in
-/// `scratch` ([`ShiftScratch::lowered`]).
-#[allow(clippy::too_many_arguments)] // the read, the reference window it is checked against, the prior, scratch
+/// Cap the quality of the bases a shifted alignment would explain, in place. Shifts of 1 to
+/// `reach` bases either way are tried, of a part of at least `min_span` aligned bases. `window` is
+/// the reference from 1-based `window_start`; it must cover the read's aligned span widened by
+/// `reach` on each side where the contig allows. Returns the best shift when one was applied; the
+/// bases lowered and what their qualities were are then in `scratch` ([`ShiftScratch::lowered`]).
+///
+/// A run uses [`SHIFT_PRIOR_PHRED`], [`MIN_SHIFTED_SPAN`] and [`SHIFT_REACH`]; the tests also
+/// repeat the measurements made with others.
+#[allow(clippy::too_many_arguments)] // the read, the reference window it is checked against, prior, floor, reach, scratch
 pub fn cap_shift_explained_bases(
-    cigar: &[CigarOp],
-    read_pos: u64,
-    seq: &[u8],
-    qual: &mut [u8],
-    window: &[u8],
-    window_start: u64,
-    prior_phred: f64,
-    min_span: usize,
-    scratch: &mut ShiftScratch,
-) -> Option<BestShift> {
-    cap_bases_explained_within(
-        cigar,
-        read_pos,
-        seq,
-        qual,
-        window,
-        window_start,
-        prior_phred,
-        min_span,
-        max_shift(),
-        scratch,
-    )
-}
-
-/// [`cap_shift_explained_bases`] with the reach given: shifts of 1 to `reach` bases either way
-/// are tried. `window` must cover the read's aligned span widened by `reach` on each side where
-/// the contig allows.
-#[allow(clippy::too_many_arguments)] // as above, plus the reach
-pub fn cap_bases_explained_within(
     cigar: &[CigarOp],
     read_pos: u64,
     seq: &[u8],
@@ -716,6 +568,11 @@ fn set_bits(bits: &[u64]) -> impl Iterator<Item = usize> + '_ {
 mod tests {
     use super::*;
 
+    /// The reach and the floor the check was built and first measured with, until 2026-12-23. The
+    /// tests that state what was measured then repeat it with them.
+    const FIRST_REACH: i64 = 60;
+    const FIRST_MIN_SHIFTED_SPAN: usize = 8;
+
     /// A reference of unique flank, a tandem array of five 10-base copies whose third copy
     /// differs from the others at one base, and unique flank again.
     fn array_reference() -> Vec<u8> {
@@ -740,7 +597,7 @@ mod tests {
         let mut qual = vec![35u8; read_seq.len()];
         let cigar = [CigarOp::Match(read_seq.len() as u32)];
         let mut scratch = ShiftScratch::default();
-        let best = cap_bases_explained_within(
+        let best = cap_shift_explained_bases(
             &cigar,
             read_pos_1,
             read_seq,
@@ -748,8 +605,8 @@ mod tests {
             reference,
             1,
             prior,
-            MIN_SHIFTED_SPAN,
-            MAX_SHIFT,
+            FIRST_MIN_SHIFTED_SPAN,
+            FIRST_REACH,
             &mut scratch,
         );
         (qual, best)
@@ -770,7 +627,7 @@ mod tests {
     fn chr15_qualities_after(reach: i64, min_span: usize) -> (Vec<u8>, Option<BestShift>) {
         let mut qual = vec![35u8; CHR15_READ.len()];
         let cigar = [CigarOp::Match(CHR15_READ.len() as u32)];
-        let best = cap_bases_explained_within(
+        let best = cap_shift_explained_bases(
             &cigar,
             CHR15_READ_START,
             CHR15_READ,
@@ -795,10 +652,10 @@ mod tests {
         // A copy a whole number of units along, past 60 bases, explains the three bases, so they
         // are capped near zero. (The copy three units along explains these three; the one five
         // units along explains the read's later bases too, and is the best.)
-        let (qual, best) = chr15_qualities_after(500, 10);
+        let (qual, best) = chr15_qualities_after(SHIFT_REACH, MIN_SHIFTED_SPAN);
         let best = best.expect("a shift within 500 bases explains the read's end");
         assert!(
-            best.shift > MAX_SHIFT && best.shift % 27 == 0,
+            best.shift > FIRST_REACH && best.shift % 27 == 0,
             "shift {}",
             best.shift
         );
@@ -808,7 +665,7 @@ mod tests {
         // The part of the read before the array is not touched.
         assert!(qual[..80].iter().all(|&q| q == 35));
         // Within 60 bases no copy explains all three.
-        let (qual, _) = chr15_qualities_after(MAX_SHIFT, MIN_SHIFTED_SPAN);
+        let (qual, _) = chr15_qualities_after(FIRST_REACH, FIRST_MIN_SHIFTED_SPAN);
         assert!(
             false_snps.iter().any(|&p| chr15_quality_at(&qual, p) >= 20),
             "the 60-base reach already explained the read"
@@ -867,7 +724,7 @@ mod tests {
         let cigar = [CigarOp::Match(read.len() as u32)];
         let mut scratch = ShiftScratch::default();
         let check = |read: &[u8], qual: &mut [u8], scratch: &mut ShiftScratch| {
-            cap_bases_explained_within(
+            cap_shift_explained_bases(
                 &cigar,
                 21,
                 read,
@@ -875,8 +732,8 @@ mod tests {
                 &r,
                 1,
                 40.0,
-                MIN_SHIFTED_SPAN,
-                MAX_SHIFT,
+                FIRST_MIN_SHIFTED_SPAN,
+                FIRST_REACH,
                 scratch,
             )
         };
@@ -944,7 +801,7 @@ mod tests {
     }
 
     /// Run the check on a read aligned without gaps from 0-based `start` of `reference`, at the
-    /// 60-base reach ([`MAX_SHIFT`]) with `min_span`; how many of the bases `at` were capped.
+    /// 60-base reach ([`FIRST_REACH`]) with `min_span`; how many of the bases `at` were capped.
     fn capped_among(
         reference: &[u8],
         start: usize,
@@ -952,12 +809,11 @@ mod tests {
         min_span: usize,
         at: &[usize],
     ) -> usize {
-        capped_among_within(reference, start, read, MAX_SHIFT, min_span, at)
+        capped_among_within(reference, start, read, FIRST_REACH, min_span, at)
     }
 
     /// [`capped_among`] at a reach of `reach`, the window that reach either side of the read as
-    /// the caller hands it over. The reach is named, not read from `PVC_SHIFT_REACH`, so a
-    /// switch left set in the environment does not change what a test checks.
+    /// the caller hands it over.
     fn capped_among_within(
         reference: &[u8],
         start: usize,
@@ -970,7 +826,7 @@ mod tests {
         let mut scratch = ShiftScratch::default();
         let wstart = start.saturating_sub(reach as usize);
         let wend = (start + read.len() + reach as usize).min(reference.len());
-        cap_bases_explained_within(
+        cap_shift_explained_bases(
             &[CigarOp::Match(read.len() as u32)],
             (start + 1) as u64,
             read,
@@ -989,7 +845,7 @@ mod tests {
     /// one of its ends (alternately the first and the last): how many SNP bases are capped at
     /// the 60-base reach.
     fn true_snps_capped_in_random_sequence(offset: usize, min_span: usize) -> usize {
-        true_snps_capped_within(MAX_SHIFT, offset, min_span)
+        true_snps_capped_within(FIRST_REACH, offset, min_span)
     }
 
     /// [`true_snps_capped_in_random_sequence`] at a reach of `reach`.
@@ -1012,16 +868,16 @@ mod tests {
     fn at_the_default_reach_a_true_snp_on_a_read_end_is_capped_about_once_in_a_thousand() {
         // 2 · 500 · 4^-10 is 1 in 1,000: 4 of 4,000 reads. Measured 3, 2 and 5.
         for offset in [0, 1, 3] {
-            let capped = true_snps_capped_within(DEFAULT_REACH, offset, DEFAULT_MIN_SHIFTED_SPAN);
+            let capped = true_snps_capped_within(SHIFT_REACH, offset, MIN_SHIFTED_SPAN);
             assert!(capped <= 12, "offset {offset}: {capped} of 4000 capped");
         }
         assert_eq!(
-            true_snps_capped_within(DEFAULT_REACH, 75, DEFAULT_MIN_SHIFTED_SPAN),
+            true_snps_capped_within(SHIFT_REACH, 75, MIN_SHIFTED_SPAN),
             0
         );
         // The eight bases of the 60-base reach are too few at 500: 2 · 500 · 4^-8 is 15 in
         // 1,000. Measured 55 of 4,000, which is why the floor rose with the reach.
-        let with_eight = true_snps_capped_within(DEFAULT_REACH, 0, MIN_SHIFTED_SPAN);
+        let with_eight = true_snps_capped_within(SHIFT_REACH, 0, FIRST_MIN_SHIFTED_SPAN);
         assert!(with_eight > 25, "{with_eight} of 4000 capped");
     }
 
@@ -1030,9 +886,9 @@ mod tests {
         // The reads of `read_ends_a_copy_off_in_arrays_…`, at the pair the caller ships with:
         // the longer reach and the higher floor together lose few of them.
         for over in [2, 8] {
-            let (any_span, n) = shifted_read_ends_capped_within(MAX_SHIFT, over, 1, 500);
+            let (any_span, n) = shifted_read_ends_capped_within(FIRST_REACH, over, 1, 500);
             let (at_defaults, _) =
-                shifted_read_ends_capped_within(DEFAULT_REACH, over, DEFAULT_MIN_SHIFTED_SPAN, 500);
+                shifted_read_ends_capped_within(SHIFT_REACH, over, MIN_SHIFTED_SPAN, 500);
             assert!(any_span * 10 >= n * 8, "over {over}: {any_span} of {n}");
             assert!(
                 at_defaults * 10 >= any_span * 8,
@@ -1047,13 +903,16 @@ mod tests {
         // explains (one shift in four puts the same base there) and, its neighbours fitting the
         // pre-test, it was capped in 457 of 4,000 reads; on the second base 134.
         assert!(true_snps_capped_in_random_sequence(0, 1) > 300);
-        // A part of MIN_SHIFTED_SPAN bases matches a copy within reach by chance with
-        // probability about 2·MAX_SHIFT·4^-span.
+        // A part of FIRST_MIN_SHIFTED_SPAN bases matches a copy within reach by chance with
+        // probability about 2·FIRST_REACH·4^-span.
         for offset in [0, 1, 2, 3] {
-            let capped = true_snps_capped_in_random_sequence(offset, MIN_SHIFTED_SPAN);
+            let capped = true_snps_capped_in_random_sequence(offset, FIRST_MIN_SHIFTED_SPAN);
             assert!(capped <= 12, "offset {offset}: {capped} of 4000 capped");
         }
-        assert_eq!(true_snps_capped_in_random_sequence(75, MIN_SHIFTED_SPAN), 0);
+        assert_eq!(
+            true_snps_capped_in_random_sequence(75, FIRST_MIN_SHIFTED_SPAN),
+            0
+        );
     }
 
     /// An array of `copies` copies of a random `period`-base unit, one copy (not the first)
@@ -1091,15 +950,21 @@ mod tests {
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
         let (reference, hap, odd) = array_missing_a_copy(&mut rng, 10, 6);
         assert!(
-            odd - 200 >= MIN_SHIFTED_SPAN,
+            odd - 200 >= FIRST_MIN_SHIFTED_SPAN,
             "the odd base lies past the array's first bases"
         );
         let start = odd + 1 - 120;
         let read = &hap[start..=odd];
         let all: Vec<usize> = (0..read.len()).collect();
-        assert!(capped_among(&reference, start, read, MIN_SHIFTED_SPAN, &all) > 0);
+        assert!(capped_among(&reference, start, read, FIRST_MIN_SHIFTED_SPAN, &all) > 0);
         assert_eq!(
-            capped_among(&reference, start, read, MIN_SHIFTED_SPAN, &[read.len() - 1]),
+            capped_among(
+                &reference,
+                start,
+                read,
+                FIRST_MIN_SHIFTED_SPAN,
+                &[read.len() - 1]
+            ),
             1
         );
     }
@@ -1108,7 +973,7 @@ mod tests {
     /// without the gap, each ending `over` bases past the odd base: how many of `trials` have
     /// a base capped at the 60-base reach.
     fn shifted_read_ends_capped(over: usize, min_span: usize, trials: usize) -> (usize, usize) {
-        shifted_read_ends_capped_within(MAX_SHIFT, over, min_span, trials)
+        shifted_read_ends_capped_within(FIRST_REACH, over, min_span, trials)
     }
 
     /// [`shifted_read_ends_capped`] at a reach of `reach`.
@@ -1142,7 +1007,7 @@ mod tests {
     fn read_ends_a_copy_off_in_arrays_are_capped_nearly_as_often_as_with_any_span() {
         for over in [0, 1, 2, 4] {
             let (any_span, n) = shifted_read_ends_capped(over, 1, 500);
-            let (spanned, _) = shifted_read_ends_capped(over, MIN_SHIFTED_SPAN, 500);
+            let (spanned, _) = shifted_read_ends_capped(over, FIRST_MIN_SHIFTED_SPAN, 500);
             assert!(any_span > n * 8 / 10, "over {over}: {any_span} of {n}");
             assert!(
                 spanned * 100 >= any_span * 90,
@@ -1151,7 +1016,7 @@ mod tests {
         }
     }
 
-    /// [`cap_bases_explained_within`] as it stood until 2026-12-23, its cheap test run shift by
+    /// [`cap_shift_explained_bases`] as it stood until 2026-12-23, its cheap test run shift by
     /// shift with the mismatches inside: what the faster order has to reproduce, bit for bit.
     #[allow(clippy::too_many_arguments)]
     fn cap_bases_shift_by_shift(
@@ -1373,7 +1238,7 @@ mod tests {
                 let window = &reference[window_start..window_end];
                 let mut scratch = ShiftScratch::default();
                 let mut now = qual.clone();
-                let best_now = cap_bases_explained_within(
+                let best_now = cap_shift_explained_bases(
                     &cigar,
                     (start + 1) as u64,
                     &read,
@@ -1409,89 +1274,9 @@ mod tests {
         assert!(reads_capped > 1000, "{reads_capped} reads capped");
     }
 
-    #[test]
-    fn a_mistyped_switch_is_an_error_not_the_default() {
-        // Unset, or set to nothing: the defaults.
-        assert_eq!(shift_prior_of(None), Ok(Some(SHIFT_PRIOR_PHRED)));
-        assert_eq!(shift_prior_of(Some("")), Ok(Some(SHIFT_PRIOR_PHRED)));
-        assert_eq!(shift_prior_of(Some("off")), Ok(None));
-        assert_eq!(shift_prior_of(Some("69")), Ok(Some(69.0)));
-        // `6O`, with the letter O, ran with the check off; so did `OFF`, by the same route.
-        for mistyped in ["6O", "OFF", "-1", "inf", "NaN"] {
-            let message = shift_prior_of(Some(mistyped)).expect_err(mistyped);
-            assert!(message.contains(mistyped), "{message}");
-        }
-        let reach = |value| whole_number_switch("PVC_SHIFT_REACH", value, LARGEST_REACH, 500);
-        assert_eq!(reach(None), Ok(500));
-        assert_eq!(reach(Some("60")), Ok(60));
-        assert_eq!(reach(Some("2000")), Ok(2000));
-        // Each of these ran at the default reach.
-        for mistyped in ["5000", "0", "-60", "60.0", "sixty"] {
-            let message = reach(Some(mistyped)).expect_err(mistyped);
-            assert!(message.contains("PVC_SHIFT_REACH"), "{message}");
-        }
-    }
-
     // Tests added by the review of the tests of 2026-12-25: each fails under one deliberate
     // wrong change to the check that no test noticed
     // (`doc/devel/reports/reviews/tests_of_the_new_code_2026-12-25.md`).
-
-    /// **The largest number a switch may name is taken, and the next one is refused**, as is
-    /// the smallest, 1.
-    #[test]
-    fn a_switch_takes_the_largest_number_it_may_name_and_not_the_next() {
-        let reach = |value| whole_number_switch("PVC_SHIFT_REACH", Some(value), LARGEST_REACH, 500);
-        assert_eq!(reach("1"), Ok(1));
-        assert_eq!(reach("2000"), Ok(LARGEST_REACH));
-        assert!(reach("2001").is_err());
-        let span = |value| {
-            whole_number_switch(
-                "PVC_SHIFT_MIN_SPAN",
-                Some(value),
-                LARGEST_MIN_SHIFTED_SPAN,
-                10,
-            )
-        };
-        assert_eq!(span("50"), Ok(LARGEST_MIN_SHIFTED_SPAN));
-        assert!(span("51").is_err());
-    }
-
-    /// **With neither switch set the check runs at [`DEFAULT_REACH`] and
-    /// [`DEFAULT_MIN_SHIFTED_SPAN`]**, and the entry the caller uses tries shifts that far: the
-    /// chr15 read, whose end fits only 81 bases or more along, is explained through it.
-    ///
-    /// Each half is skipped in a process that sets the switch it is about: the switches are read
-    /// once a process, so a test cannot set them.
-    #[test]
-    fn with_no_switch_set_the_check_runs_at_its_default_reach_and_span() {
-        let reach_is_set = std::env::var("PVC_SHIFT_REACH").is_ok_and(|value| !value.is_empty());
-        let span_is_set = std::env::var("PVC_SHIFT_MIN_SPAN").is_ok_and(|value| !value.is_empty());
-        if !reach_is_set {
-            assert_eq!(max_shift(), DEFAULT_REACH);
-        }
-        if !span_is_set {
-            assert_eq!(min_shifted_span(), DEFAULT_MIN_SHIFTED_SPAN);
-        }
-        if max_shift() >= 135 {
-            let mut qual = vec![35u8; CHR15_READ.len()];
-            let best = cap_shift_explained_bases(
-                &[CigarOp::Match(CHR15_READ.len() as u32)],
-                CHR15_READ_START,
-                CHR15_READ,
-                &mut qual,
-                CHR15_ARRAY,
-                CHR15_ARRAY_START,
-                SHIFT_PRIOR_PHRED,
-                10,
-                &mut ShiftScratch::default(),
-            )
-            .expect("a shift within the reach in force explains the read's end");
-            assert!(best.shift > MAX_SHIFT, "shift {}", best.shift);
-            for position in [91_270_816u64, 91_270_820, 91_270_826] {
-                assert!(chr15_quality_at(&qual, position) <= 2, "base at {position}");
-            }
-        }
-    }
 
     /// A reference that begins with a tandem array of four 10-base copies, the first of which
     /// differs from the others at its first base, and the 20-base read of a chromosome without
@@ -1527,7 +1312,7 @@ mod tests {
         let (reference, read) = a_read_a_copy_off_at_the_first_base_of_the_reference();
         let checked_at = |quality: u8| {
             let mut qual = vec![quality; read.len()];
-            let best = cap_bases_explained_within(
+            let best = cap_shift_explained_bases(
                 &[CigarOp::Match(read.len() as u32)],
                 1,
                 &read,
@@ -1535,8 +1320,8 @@ mod tests {
                 &reference,
                 1,
                 0.0,
-                MIN_SHIFTED_SPAN,
-                MAX_SHIFT,
+                FIRST_MIN_SHIFTED_SPAN,
+                FIRST_REACH,
                 &mut ShiftScratch::default(),
             );
             (qual[0], best.is_some())
@@ -1584,7 +1369,7 @@ mod tests {
         let (reference, read) = a_read_a_copy_off_at_the_first_base_of_the_reference();
         let mut qual = vec![35u8; read.len()];
         let mut scratch = ShiftScratch::default();
-        cap_bases_explained_within(
+        cap_shift_explained_bases(
             &[CigarOp::Match(read.len() as u32)],
             1,
             &read,
@@ -1592,8 +1377,8 @@ mod tests {
             &reference,
             1,
             20.0,
-            MIN_SHIFTED_SPAN,
-            MAX_SHIFT,
+            FIRST_MIN_SHIFTED_SPAN,
+            FIRST_REACH,
             &mut scratch,
         )
         .expect("the first base is lowered");

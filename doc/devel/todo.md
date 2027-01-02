@@ -459,11 +459,11 @@ removing a worktree loses no commit.
   fix one by one. The rest of (18) is settled: the parameters file's rows are now matched by lookup
   (d48409fa; 0.46 s → 0.007 s a call at 1,000 samples of five lanes), and the mixture's second
   generic row costs under 5 in 100 of calling (16 tomato samples, 100 kb: 1.37–1.43 s with it,
-  1.37 s with `PVC_READ_STRAY_SITE=off`), so it is left as it is; (19) the deep threshold of 15 reads, and the hybrid check spec §5.2 describes but
+  1.37 s with the switch `PVC_READ_STRAY_SITE=off`, since removed), so it is left as it is; (19) the deep threshold of 15 reads, and the hybrid check spec §5.2 describes but
   nothing builds.
 - **the parameters file's `[misplacement]` note** (23) still says the section is read only under
-  `PVC_READ_STRAY=on` and leaves out the `pooled_over_fingerprinted` warrant
-  (`parameters_file/to_toml.rs`). The note is part of the file's bytes: correcting it moves three
+  `PVC_READ_STRAY=on` (
+  `parameters_file/to_toml.rs`). The note is part of the file's bytes: correcting it moves three
   cross-platform checksums, so it waits for the next change that moves them anyway.
 - **smaller, settled 2026-12-20:** (16) a command that runs no first pass reads every row the
   parameters file holds, including those an earlier first pass wrote: now stated in
@@ -678,9 +678,10 @@ removing a worktree loses no commit.
   the owner: **the large-cohort recipe in
   `doc/user/recipes.md` step 4 is out of date** since the estimating lock (proposed text and a
   command-line option for the inbreeding-segments mode in the review, section 3; **rewritten
-  2026-12-24: `estimate-parameters` estimates the segments, the calling jobs take no option**); whether an
-  unknown `PVC_*` name warns (now) or refuses. Unmeasured on the psp route: thousands of real
-  samples, 300 reads a position. Harness scripts must drop `PVC_FIXA=ref-only`.
+  2026-12-24: `estimate-parameters` estimates the segments, the calling jobs take no option**); ~~whether an
+  unknown `PVC_*` name warns or refuses~~: it is refused since 2027-01-02 (owner; topic 21). Unmeasured on the psp route: thousands of real
+  samples, 300 reads a position. Harness scripts must drop `PVC_FIXA`: the switch is gone
+  and pvc refuses it.
 - **review of 2026-12-23, shift check and the cohort abort** (merged bddb4976; review
   `doc/devel/reports/reviews/shift_check_and_group_posterior_abort_2026-12-23.md`). Fixed: the stop
   "posterior has no mass" in `call-from-psps` on a cohort in genetic groups (a sample with shares in
@@ -697,7 +698,8 @@ removing a worktree loses no commit.
   same day, topic 4). A psp
   written before 2026-12-23 carries the shift check's reach of 60 and does not say so. Also: the
   shift check's first test is twice as
-  fast with the same output (f9dbca03), its 15% on read collection to be re-measured; counting only
+  fast with the same output (f9dbca03), its 15% on read collection to be re-measured
+  (with a profile: the switch that turned it off is gone); counting only
   bases of quality 10 or more towards the moved part was measured and rejected (branch
   `review-shift-scored-bases`); a base, mostly G, read where a read's qualities have collapsed is
   over-trusted (HG002 chr22:44594658), a matter for base-quality recalibration; two psp files from
@@ -717,12 +719,12 @@ removing a worktree loses no commit.
   9 at 3x on five chromosomes of HG002 and HG06807, for 6 new false indel alleles in HG06807 at
   30x; SNPs unchanged but for 6 fewer errors in one run. Not measured on the genome or a cohort.
   Seen and not followed up: reads seem to pass through the read-level rule more than once while
-  reads are collected (22.6 million judgements for 8.3 million reads, HG002 chr21). Still open, from **before adopting `PVC_INDEL_READ_END=reads` or `PVC_CLIP_MISMATCH`** (25; review
-  `day_ports_indel_read_end_and_clips_2026-12-20.md`, tests A1–A3 and B1 there): a clip at the far
-  end of a repeat is not spared by the gap inside it; an end whose clip matches the reference is
+  reads are collected (22.6 million judgements for 8.3 million reads, HG002 chr21). From **before adopting `PVC_INDEL_READ_END=reads`** (25; review
+  `day_ports_indel_read_end_and_clips_2026-12-20.md`, tests A1–A3 there; fixed 2026-12-23, see
+  `read_level_indel_rule_2026-12-23.md`): an end whose clip matches the reference is
   rewritten to an indel; right ends do not slide through a repeat; the queue of judged reads has no
   cap (about 27,000 reads at 10,000 reads a position); a rewritten read keeps its old misplacement
-  weight; clipped bases weigh 1 against about ½ for aligned ones at 2–3 reads.
+  weight. `PVC_CLIP_MISMATCH`, whose two defects were listed here, was removed on 2027-01-02.
 - **review by running, second part, 2026-12-25** (branch `review-behaviour2`, not merged; review
   `doc/devel/reports/reviews/behaviour_groups_options_size_2026-12-25.md`): genetic groups, the
   optional paths, size and ploidy other than 2, on rick. Fixed: `resume-calling` removed the
@@ -1061,8 +1063,8 @@ unless given; all are on `main` but 10, which is on branch `sim-dup-introg`):
 
 - **`--inbreeding` option** (open): today accepts any value; the owner's design is "0 (module off) or
   evaluate". Change the option once topic 4 lands.
-- **Overlapping mates that disagree** (open): the better mate is kept at 0.8 of its quality; the
-  measurement suggests a better rule ([`mate_overlap_2026-12-07.md`](reports/mate_overlap_2026-12-07.md)).
+- **Overlapping mates that disagree** (done 2026-12-20, 24fb193f; the 0.8 factor is gone from the code
+  since 2027-01-02): the better mate was kept at 0.8 of its quality; the measurement suggested a better rule ([`mate_overlap_2026-12-07.md`](reports/mate_overlap_2026-12-07.md)).
 - **The STR path still counts overlapping mates twice** (open): about 1 read in 100 at 30x.
 - **Simulation benchmark for sample-only duplications and introgressions** (open): branch
   `sim-dup-introg`, not merged; decide whether it joins the benchmark suite.

@@ -1194,7 +1194,7 @@ pub(crate) mod tests_support {
     }
 
     /// **A read group's misplacement sites with every corner the encoding has**: a tier with a
-    /// cutoff and one without, a read count at its widest, a fingerprinted class, an error too
+    /// cutoff and one without, a read count at its widest, the last class, an error too
     /// small for anything but the exact bits to survive, and a site of several classes.
     pub(crate) fn corner_sites() -> SampledSites {
         SampledSites {

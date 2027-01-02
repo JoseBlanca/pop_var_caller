@@ -183,7 +183,7 @@ pub(super) fn report_lines(section: &Misplacement) -> Vec<String> {
                 .filter(|class| class.warrant != "stated")
                 .map(|class| {
                     format!(
-                        "{}{}{}:{:.1}",
+                        "{}{}:{:.1}",
                         if usize::from(class.mapq_part) == crate::parameter_estimation::misplacement_table::TOP_MAPQ_PART {
                             "top".to_owned()
                         } else {
@@ -194,7 +194,6 @@ pub(super) fn report_lines(section: &Misplacement) -> Vec<String> {
                             "elsewhere" => "/e",
                             _ => "/u",
                         },
-                        if class.fingerprint { "/f" } else { "" },
                         -10.0 * crate::float::log10(class.chance.max(1e-30))
                     )
                 })

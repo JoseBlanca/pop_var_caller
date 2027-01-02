@@ -556,8 +556,8 @@ pub const MAX_HEADER_BODY_BYTES: u64 = (16 * 1024 * 1024) - HEADER_FRAMING_BYTES
 /// would have seen no pair carry anything, so it is refused.
 ///
 /// **1.8 since 2026-12-20** (branch `day-merge`), when two overlapping mates of one read pair
-/// became one read at the positions both cover (`locus_generation_pileup.md` §5;
-/// `MateOverlapRule::FragmentPosterior`). The layout is unchanged; what an observation's
+/// became one read at the positions both cover (`locus_generation_pileup.md` §5).
+/// The layout is unchanged; what an observation's
 /// read counts and summed errors hold is not: a 1.7 psp counts such a fragment as two reads, one
 /// at the mates' summed quality and one at Phred 0, and calling it beside 1.8 psps would mix the
 /// two countings in one cohort, so it is refused.

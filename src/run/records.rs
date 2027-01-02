@@ -368,47 +368,11 @@ pub(crate) enum OneBaseReread {
 /// argument, not fitted.
 const ON_THE_CUT_SIDE_OF_FOUR: f64 = 3.0;
 
-/// Whether the low-base-quality penalty is kept off loci with an indel allele: **yes, since
-/// 2026-12-20** (`calling_quality.md` §6.6; measured in
-/// `doc/devel/reports/day_2026-12-19_indels.md` §7). `PVC_LBQ_SNPS_ONLY=off` charges every locus
-/// as before, for a comparison run. Read once a process.
-///
-/// # Panics
-/// On a value other than `on` or `off`: a mistyped restoring value must not run as the default.
-fn low_base_quality_for_snps_only_from_environment() -> bool {
-    static SWITCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *SWITCH.get_or_init(|| {
-        let value = std::env::var("PVC_LBQ_SNPS_ONLY").ok();
-        low_base_quality_for_snps_only_under(value.as_deref())
-            .unwrap_or_else(|message| panic!("{message}"))
-    })
-}
-
-/// What a value of `PVC_LBQ_SNPS_ONLY` asks for, `None` for unset: the penalty for SNP loci only,
-/// unless `off`.
-///
-/// # Errors
-/// A value that is neither `on` nor `off` (review 2026-12-20, finding 11).
-fn low_base_quality_for_snps_only_under(value: Option<&str>) -> Result<bool, String> {
-    match value {
-        None | Some("" | "on") => Ok(true),
-        Some("off") => Ok(false),
-        Some(other) => Err(format!(
-            "PVC_LBQ_SNPS_ONLY={other} names no setting: on or off"
-        )),
-    }
-}
-
 /// Whether a locus with these written alleles, the reference first, is spared the low-base-quality
-/// penalty when the penalty is for SNPs only: any allele of another length than the reference is
-/// an indel allele, and the whole locus is spared with it.
-fn low_base_quality_spares_this_locus<'a>(
-    snps_only: bool,
-    mut alleles: impl Iterator<Item = &'a [u8]>,
-) -> bool {
-    if !snps_only {
-        return false;
-    }
+/// penalty, which is for SNPs only (since 2026-12-20, `calling_quality.md` §6.6; measured in
+/// `doc/devel/reports/day_2026-12-19_indels.md` §7): any allele of another length than the
+/// reference is an indel allele, and the whole locus is spared with it.
+fn low_base_quality_spares_this_locus<'a>(mut alleles: impl Iterator<Item = &'a [u8]>) -> bool {
     let Some(reference) = alleles.next() else {
         return false;
     };
@@ -1126,7 +1090,6 @@ pub fn evidence_for_output(
     let (corrected_site_quality, artifact_penalties) = match locus.artifact_test_counts() {
         Some(counts) => {
             let low_base_quality_weight = if low_base_quality_spares_this_locus(
-                low_base_quality_for_snps_only_from_environment(),
                 alleles_the_record_writes(locus.alleles().iter(), &locus.per_sample).into_iter(),
             ) {
                 0.0
@@ -1137,14 +1100,6 @@ pub fn evidence_for_output(
                 locus.uncorrected_site_quality(),
                 &counts,
                 low_base_quality_weight,
-            );
-            crate::calling::quality::artifact_correction::dump_artifact_odds(
-                observation.region.contig.get() as usize,
-                observation.region.start.get(),
-                locus.uncorrected_site_quality(),
-                &counts,
-                low_base_quality_weight,
-                quality,
             );
             (quality, Some(penalties))
         }

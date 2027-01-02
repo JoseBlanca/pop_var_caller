@@ -142,15 +142,12 @@ pub struct PileupGeneratorConfig {
     /// this many bases longer or shorter than the reference has the soft-clipped bases of the
     /// reads that stop inside it counted; `None` turns the rule off.
     ///
-    /// **On by default on this branch, and the environment can turn it off**:
-    /// `PVC_EXP_PARTIAL=0` makes the default `None`, so the measurement's off arm needs no
-    /// other build. Any other value, or none, leaves it at 10 bases, the rule's
-    /// `DEFAULT_MIN_INDEL_LEN`.
+    /// On by default, at 10 bases, the rule's `DEFAULT_MIN_INDEL_LEN`. No option of the command
+    /// line changes it.
     pub clipped_partials_min_indel_len: Option<u32>,
-    /// **The clipped-substitution rule** (module `pileup::clipped_snp_evidence`), `None` for
-    /// the rule off. The environment chooses the default (`PVC_SOFTCLIP`, read by
-    /// `ClippedSnpRule::from_env`), so the measurement's off arm needs no other build.
-    pub(crate) clipped_snp_rule: Option<super::clipped_snp_evidence::ClippedSnpRule>,
+    /// **Whether the clipped-substitution rule runs** (module `pileup::clipped_snp_evidence`).
+    /// On in every run; the tests that compare a walk with and without it turn it off.
+    pub(crate) clipped_snp_evidence: bool,
 }
 
 impl Default for PileupGeneratorConfig {
@@ -165,19 +162,10 @@ impl Default for PileupGeneratorConfig {
             // to production's — the one `DEFAULT_*` the verbatim copy forked, because
             // it is declared inside `chain_id_allocator.rs`.
             max_active_reads: DEFAULT_MAX_ACTIVE_READS,
-            clipped_partials_min_indel_len: clipped_partials_default(),
-            clipped_snp_rule: super::clipped_snp_evidence::ClippedSnpRule::from_env(),
+            clipped_partials_min_indel_len: Some(super::partial_rescore::DEFAULT_MIN_INDEL_LEN),
+            clipped_snp_evidence: true,
         }
     }
-}
-
-/// The clip rule's default: on at
-/// [`DEFAULT_MIN_INDEL_LEN`](super::partial_rescore::DEFAULT_MIN_INDEL_LEN), off when
-/// `PVC_EXP_PARTIAL` is `0`. Read on every call, so a test that never sets the variable sees
-/// the rule on.
-fn clipped_partials_default() -> Option<u32> {
-    let off = std::env::var_os("PVC_EXP_PARTIAL").is_some_and(|value| value == "0");
-    (!off).then_some(super::partial_rescore::DEFAULT_MIN_INDEL_LEN)
 }
 
 impl PileupGeneratorConfig {
@@ -249,9 +237,7 @@ impl PileupGeneratorConfig {
             mate_lookup_window: self.mate_lookup_window,
             max_active_reads: self.max_active_reads,
             clipped_partials_min_indel_len: self.clipped_partials_min_indel_len,
-            clipped_snp_rule: self.clipped_snp_rule,
-            // A research switch, read from the environment and not a knob of this config.
-            mate_overlap: super::MateOverlapRule::from_env(),
+            clipped_snp_evidence: self.clipped_snp_evidence,
         }
     }
 }
@@ -1905,7 +1891,7 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             region,
             halo: self.config.max_record_span,
             lead_in: if self.config.clipped_partials_min_indel_len.is_some()
-                || self.config.clipped_snp_rule.is_some()
+                || self.config.clipped_snp_evidence
             {
                 super::partial_rescore::CLIP_REACH_LIMIT
             } else {
@@ -2548,11 +2534,7 @@ mod tests {
             mate_lookup_window: 44,
             max_active_reads: 55,
             clipped_partials_min_indel_len: Some(66),
-            clipped_snp_rule: Some(super::super::clipped_snp_evidence::ClippedSnpRule {
-                needs_reference_read: true,
-                min_matching_bases: 77,
-                five_prime_only: false,
-            }),
+            clipped_snp_evidence: false,
         };
         let walker_config = config.to_walker_config();
         assert_eq!(walker_config.max_reads_per_position, 11);
@@ -2560,12 +2542,7 @@ mod tests {
         assert_eq!(walker_config.mate_lookup_window, 44);
         assert_eq!(walker_config.max_active_reads, 55);
         assert_eq!(walker_config.clipped_partials_min_indel_len, Some(66));
-        assert_eq!(
-            walker_config
-                .clipped_snp_rule
-                .map(|rule| rule.min_matching_bases),
-            Some(77)
-        );
+        assert!(!walker_config.clipped_snp_evidence);
     }
 
     /// A fresh generator has counted nothing — the baseline every later delta is
@@ -2838,7 +2815,7 @@ mod tests {
             // Both clip rules on or both off: either one widens the stream on the left.
             let config = PileupGeneratorConfig {
                 clipped_partials_min_indel_len: rule,
-                clipped_snp_rule: rule.map(|_| Default::default()),
+                clipped_snp_evidence: rule.is_some(),
                 ..PileupGeneratorConfig::default()
             };
             let mut generator =

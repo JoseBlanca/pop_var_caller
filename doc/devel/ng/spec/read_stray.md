@@ -582,10 +582,15 @@ earlier bumps.
 fit can measure: at 3x, a class of ten MAPQ values already holds only a few hundred reads per read
 group over 10 Mb.
 
-### 3.5 The other copy's fingerprint: a third key of the read class
+### 3.5 The other copy's fingerprint as a third key of the read class: measured and removed
 
-> **PROPOSED 2026-12-15, awaiting the owner's approval.** Nothing here is built. The measurements
-> are from `tmp/rs/probe/probe.py`, `probe2.py` and `probe3.py`, run on rick
+> **Not part of pvc.** A read class is MAPQ band × mate placement, and nothing more. This section is
+> the proposal of 2026-12-15, kept for its measurements. A prototype was built behind the research
+> switches `PVC_FINGERPRINT_OWN`, `PVC_FINGERPRINT_FLOOR` and `PVC_FINGERPRINT_SET_ASIDE`. Over the
+> HG002 genome at 30 reads a position, every variant of it lost two to five times as many true SNPs
+> as it removed false ones ([`../impl_plan/read_stray_fingerprint.md`](../impl_plan/read_stray_fingerprint.md)),
+> so it was rejected, and its code was removed on 2027-01-02 (it is in commit 50d5d9f3). The
+> measurements below are from `tmp/rs/probe/probe.py`, `probe2.py` and `probe3.py`, run on rick
 > (`~/read-stray-work/rs2/probe/`).
 
 **The idea.** A read from another copy of the sequence carries that copy's sequence over its whole
@@ -729,8 +734,9 @@ filter is still needed once the table has the key is measured, and is a separate
 
 ## 4. Reference bases at homozygous variants
 
-**Decision: on**, counted as `PVC_MISPLACE_REF_AT_HOM=on` counts it today (`misplacement.rs:536-570`),
-inside `d_r`. Measured on HG002 at 30x (phase-1 report §4):
+**Decision: on**, inside `d_r` (`reference_at_homozygous_variants`, `src/read/misplacement.rs`).
+Measured against leaving them out, which was removed with its switch on 2027-01-02 (the code is in
+commit 50d5d9f3), on HG002 at 30x (phase-1 report §4):
 
 - it turns 210 of the 1,483 homozygous-alternative sites called heterozygous to `1/1`;
 - it costs 11 true heterozygotes;
@@ -830,7 +836,6 @@ batch-based fit runs (§10 Q4).
 | `s`, foreign share from the floor | read group | §5.2: `estimate-parameters` for deep samples, with `E[1 − p]` from the census; taken per read group wherever present, batches or not (§5.1) | absent | `E[1 − p]` at one sample |
 | `B`, the fragment-length bound | read group | recalibration's first pass: the 99.9th percentile of proper pairs' fragment lengths | 1,500 bases | yes |
 | `π_d`, copies the aligner could not see | sample | as today | `1 × 10⁻⁴` | yes |
-| the sample's own variants, for the fingerprint (§3.5, proposed) | sample | `call-from-psps`'s first pass: non-reference posterior 1/2 or more | the position counts as the sample's own: no fingerprint | — |
 
 **The parameters file gains** a `[misplacement]` section: per read group, the table by class with
 each entry's warrant and read count; the floor; the foreign share and which estimator filled it.
@@ -864,11 +869,6 @@ Same shape as the other sections (`parameters_file.md` §3.3).
 - **Thousands of samples.** Everything is per read group and fitted from that read group's reads,
   so cost grows linearly. The fit is small: the prototype, in Python, fitted 2.7 million reads at
   110,000 sites within the few minutes each run took (not timed separately).
-- **The fingerprint (§3.5, proposed) needs two read pairs of strays at a site.** At about 3x that
-  rarely happens, so the fingerprinted classes stay thin, pool, and are absent: a shallow sample is
-  treated as today. In a cohort each sample's fingerprints come from its own read pairs; pooling
-  pairs across carriers of the same copy, which would give ten carriers at 3x the reach of one
-  sample at 30x, is not proposed (`hidden_paralog_filter.md` §12 notes the same).
 - **300 reads a position.** The deep-sample fit applies. The risk is the one this caller already
   carries (`read_likelihoods.md` §3.8): a misfitted rate multiplied over 300 reads. HG002 at 300x is
   the test.
@@ -904,7 +904,6 @@ Same shape as the other sections (`parameters_file.md` §3.3).
 | structured simulation, no batches | 3x, 10x, 30x | the 5 contaminated libraries' false heterozygotes | clean libraries' calls; their `s` (absent or 0) |
 | tomato, within genetic groups | about 3x | tables fitted; each read group's table repeats across halves of its settled sites | calls inside heterozygous stretches |
 | refine_sim F2 | 1x, 2x | nothing: no foreign share fitted on hybrids | — |
-| the fingerprint (§3.5, proposed): HG002 63 Mb and the four HG003 mixes on the laptop, then HG002 whole genome at 30x on rick against the runs of 2026-12-14 | 30x | the ordinary classes' rates fall towards the truth's; the 2,188 sites of §3.5; false SNPs | the foreign share at each mix; heterozygotes lost; the share of strays fingerprinted, which sets the gain |
 
 ## 10. Decisions on the questions the first draft left open
 
@@ -950,5 +949,3 @@ Settled 2026-12-13; the owner delegated them. Each names the measurement that wo
 | writing a section into `--parameters` | `with_autozygosity`, `write_replacing` (`autozygosity.rs`) | the same for `[misplacement]` |
 | contamination fit | `src/parameter_estimation/joint/contamination.rs`, `fit.rs:2178` | unchanged; `s` fills the other branch |
 | prototypes | `tmp/rs/em_fit.py`, `em_extract.py`, `tomato_*.py` | the EM and the floor rule, to port |
-| shared-difference lists (§3.5, proposed) | `src/locus_generation/pileup/shared_differences.rs`, `SequenceObservation::shared_differences` | also for the reference sequence; each read's mask over its observation's list, stored with its class |
-| the sample's own variants (§3.5, proposed) | the first pass's two-allele SNP likelihoods (`TwoAlleleSiteLikelihoods`) | kept per sample for the fingerprint decision |

@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use super::super::clipped_snp_evidence::ClippedSnpRule;
 use super::super::tests::{MockFasta, snp_read};
 use super::super::{CigarOp, MateRole, PreparedRead, WalkerConfig};
 use super::*;
@@ -121,17 +120,9 @@ fn reference_reads() -> Vec<PreparedRead> {
     ]
 }
 
-fn rule() -> ClippedSnpRule {
-    ClippedSnpRule {
-        needs_reference_read: false,
-        min_matching_bases: 3,
-        five_prime_only: true,
-    }
-}
-
-fn config(rule: Option<ClippedSnpRule>) -> WalkerConfig {
+fn config(clipped_snp_evidence: bool) -> WalkerConfig {
     WalkerConfig {
-        clipped_snp_rule: rule,
+        clipped_snp_evidence,
         ..WalkerConfig::default()
     }
 }
@@ -171,11 +162,8 @@ fn a_five_prime_clip_completes_a_second_variant_read() {
     let mut reads = reference_reads();
     reads.push(aligned("a1", 460, true));
     reads.push(left_clipped("clip", 2, 3, 30));
-    assert_eq!(
-        variant_reads(&walk(reads.clone(), &config(Some(rule())))),
-        (2, 2)
-    );
-    assert_eq!(variant_reads(&walk(reads, &config(None))), (1, 1));
+    assert_eq!(variant_reads(&walk(reads.clone(), &config(true))), (2, 2));
+    assert_eq!(variant_reads(&walk(reads, &config(false))), (1, 1));
 }
 
 /// **A clipped read never creates evidence alone**: with no aligned read showing the
@@ -184,7 +172,7 @@ fn a_five_prime_clip_completes_a_second_variant_read() {
 fn a_clip_without_an_aligned_variant_read_adds_nothing() {
     let mut reads = reference_reads();
     reads.push(left_clipped("clip", 2, 3, 30));
-    assert_eq!(variant_reads(&walk(reads, &config(Some(rule())))), (0, 0));
+    assert_eq!(variant_reads(&walk(reads, &config(true))), (0, 0));
 }
 
 /// **Clipped reads cannot outweigh aligned evidence**: one aligned variant read and three
@@ -196,23 +184,16 @@ fn clipped_reads_are_capped_at_the_aligned_count() {
     for name in ["c1", "c2", "c3"] {
         reads.push(left_clipped(name, 2, 3, 30));
     }
-    assert_eq!(
-        variant_reads(&walk(reads.clone(), &config(Some(rule())))),
-        (2, 2)
-    );
+    assert_eq!(variant_reads(&walk(reads.clone(), &config(true))), (2, 2));
     reads.push(aligned("a2", 470, true));
-    assert_eq!(variant_reads(&walk(reads, &config(Some(rule())))), (4, 4));
+    assert_eq!(variant_reads(&walk(reads, &config(true))), (4, 4));
 }
 
-/// **The clip must otherwise match the reference, over enough bases.** A second mismatch in the
-/// clip, too few matching bases, or a clipped base below Phred 20 each leave the read out.
+/// **The clip must otherwise match the reference, in one base or more.** A second mismatch in the
+/// clip, a clip holding the substitution alone, or a clipped base below Phred 20 each leave the
+/// read out; one matching base beside the substitution is enough.
 #[test]
 fn a_clip_that_does_not_pass_the_tests_is_left_out() {
-    let base = || {
-        let mut reads = reference_reads();
-        reads.push(aligned("a1", 460, true));
-        reads
-    };
     // Another mismatch, one base after the substitution.
     let mut mismatched = left_clipped("clip", 3, 2, 30);
     let at = 3;
@@ -221,84 +202,52 @@ fn a_clip_that_does_not_pass_the_tests_is_left_out() {
     } else {
         b'A'
     };
-    // Two matching bases where three are asked for.
-    let short = left_clipped("clip", 1, 2, 30);
-    let low_quality = left_clipped("clip", 2, 3, 19);
-    for (case, clipped) in [
-        ("mismatch", mismatched),
-        ("short", short),
-        ("low", low_quality),
-    ] {
-        let mut reads = base();
-        reads.push(clipped);
-        assert_eq!(
-            variant_reads(&walk(reads, &config(Some(rule())))),
+    for (case, clipped, expected) in [
+        ("mismatch", mismatched, (1, 1)),
+        (
+            "the substitution alone",
+            left_clipped("clip", 1, 0, 30),
             (1, 1),
-            "{case}"
-        );
-    }
-    // The same short clip passes a floor of two.
-    let mut reads = base();
-    reads.push(left_clipped("clip", 1, 2, 30));
-    let floor_two = ClippedSnpRule {
-        min_matching_bases: 2,
-        ..rule()
-    };
-    assert_eq!(
-        variant_reads(&walk(reads, &config(Some(floor_two)))),
-        (2, 2)
-    );
-}
-
-/// **Only the 5′ end, unless both are asked for.** A right clip is the 5′ end of a reverse read
-/// and the 3′ end of a forward one.
-#[test]
-fn a_three_prime_clip_counts_only_when_both_ends_are_used() {
-    let both = ClippedSnpRule {
-        five_prime_only: false,
-        ..rule()
-    };
-    for (reverse, rule, counted) in [
-        (true, rule(), true),
-        (false, rule(), false),
-        (false, both, true),
+        ),
+        ("low", left_clipped("clip", 2, 3, 19), (1, 1)),
+        ("one matching base", left_clipped("clip", 1, 1, 30), (2, 2)),
     ] {
         let mut reads = reference_reads();
         reads.push(aligned("a1", 460, true));
-        reads.push(right_clipped("clip", 2, 3, reverse));
-        let expected = if counted { (2, 2) } else { (1, 1) };
+        reads.push(clipped);
         assert_eq!(
-            variant_reads(&walk(reads, &config(Some(rule)))),
+            variant_reads(&walk(reads, &config(true))),
             expected,
-            "reverse {reverse}, five-prime only {}",
-            rule.five_prime_only
+            "{case}"
         );
     }
 }
 
-/// **The heterozygote-only form needs an aligned reference read.** Without one the clipped read
-/// is not counted; with one it is.
+/// **A clip at either end of the read counts.** A right clip is the 5′ end of a reverse read and
+/// the 3′ end of a forward one.
 #[test]
-fn the_heterozygote_only_form_needs_a_reference_read() {
-    let het = ClippedSnpRule {
-        needs_reference_read: true,
-        ..rule()
-    };
+fn a_right_clip_counts_on_either_strand() {
+    for reverse in [true, false] {
+        let mut reads = reference_reads();
+        reads.push(aligned("a1", 460, true));
+        reads.push(right_clipped("clip", 2, 3, reverse));
+        assert_eq!(
+            variant_reads(&walk(reads, &config(true))),
+            (2, 2),
+            "reverse {reverse}"
+        );
+    }
+}
+
+/// **A clipped read counts only beside an aligned reference read.** Without one it is not counted;
+/// with one it is.
+#[test]
+fn a_clipped_read_counts_only_beside_an_aligned_reference_read() {
     let reads = vec![aligned("a1", 460, true), left_clipped("clip", 2, 3, 30)];
-    assert_eq!(
-        variant_reads(&walk(reads.clone(), &config(Some(het)))),
-        (1, 1)
-    );
-    assert_eq!(
-        variant_reads(&walk(reads.clone(), &config(Some(rule())))),
-        (2, 2)
-    );
+    assert_eq!(variant_reads(&walk(reads.clone(), &config(true))), (1, 1));
     let mut with_reference = reads;
     with_reference.extend(reference_reads());
-    assert_eq!(
-        variant_reads(&walk(with_reference, &config(Some(het)))),
-        (2, 2)
-    );
+    assert_eq!(variant_reads(&walk(with_reference, &config(true))), (2, 2));
 }
 
 /// **One read of a fragment**: a clipped read whose mate is already in the locus is not
@@ -311,7 +260,7 @@ fn a_clipped_read_whose_mate_is_in_the_locus_is_not_counted() {
     clipped.mate_role = MateRole::SecondOfPair;
     let mut reads = reference_reads();
     reads.extend([aligned("a1", 450, true), mate, clipped.clone()]);
-    assert_eq!(variant_reads(&walk(reads, &config(Some(rule())))), (2, 2));
+    assert_eq!(variant_reads(&walk(reads, &config(true))), (2, 2));
 
     clipped.qname = Arc::from("solo");
     clipped.mate_role = MateRole::Solo;
@@ -319,7 +268,7 @@ fn a_clipped_read_whose_mate_is_in_the_locus_is_not_counted() {
     mate.mate_role = MateRole::Solo;
     let mut reads = reference_reads();
     reads.extend([aligned("a1", 450, true), mate, clipped]);
-    assert_eq!(variant_reads(&walk(reads, &config(Some(rule())))), (3, 3));
+    assert_eq!(variant_reads(&walk(reads, &config(true))), (3, 3));
 }
 
 /// **The output stays in coordinate order and every locus is handed over once**, with the rule
@@ -329,8 +278,8 @@ fn the_held_locus_keeps_coordinate_order() {
     let mut reads = reference_reads();
     reads.push(aligned("a1", 460, true));
     reads.push(left_clipped("clip", 2, 3, 30));
-    let on = walk(reads.clone(), &config(Some(rule())));
-    let off = walk(reads, &config(None));
+    let on = walk(reads.clone(), &config(true));
+    let off = walk(reads, &config(false));
     let starts = |loci: &[Locus]| {
         loci.iter()
             .map(|l| l.region.start.get())
@@ -352,7 +301,7 @@ fn a_clipped_read_takes_its_tables_error() {
         clipped.mq_log_err = -20.0;
         clipped.quality_errors = table;
         reads.push(clipped);
-        let loci = walk(reads, &config(Some(rule())));
+        let loci = walk(reads, &config(true));
         loci.iter()
             .filter(|locus| locus.region.start.get() == u64::from(SNP))
             .flat_map(|locus| locus.observations.iter())

@@ -35,7 +35,7 @@ piece goes in the code and in what order.
 | the read's error without MAPQ | `minted_ln_read_error` (`src/locus_generation/pileup/open_record.rs:4030-4036`) and the floor in `MisplacementLookahead::release` (`misplacement.rs:497-500`) | `max(base error, MAPQ error)`, floored by the misplacement weight |
 | an observation's reads by class | `AlleleSupportStats` (`open_record.rs:251-271`), `SequenceObservation` (`src/locus_generation/mod.rs:555+`), `MisplacementSums`/`MisplacementTally` (`src/types.rs:585-760`), the psp record (`src/psp/record.rs`) | one `mapq_sum`, `mapq_sum_sq` and `MisplacementSums` per observation |
 | `m_r` from the class and the table | `assemble_genotype_log_likelihood_row` and `score_partials` (`src/calling/likelihood/generic.rs:903-1096`, `:1174+`) | groups from `MisplacementSums::groups` |
-| the mapping-quality contrast off where a table is fitted | `fill_mismapped_shares` (`src/calling/likelihood/mapping_contrast.rs:134`) | on everywhere, unless `PVC_FIXA=off` |
+| the mapping-quality contrast off where a table is fitted | `fill_mismapped_shares` (`src/calling/likelihood/mapping_contrast.rs:134`) | on everywhere when this was written; since built, off where a table is fitted |
 | the fit | the first pass gains a per-class tally of each sample's reads at every two-allele SNP site; the EM is a new module `src/parameter_estimation/misplacement_table.rs` | — |
 | the table in the parameters file | a `[misplacement]` section written into `--parameters` as `with_autozygosity` writes `[autozygosity]` (`autozygosity.rs:249`, `:525`); parameters format 13 → 14 | — |
 | the table at calling | `RunParameters` → `FrozenParameters` → `ReadGroupParameters` (`src/calling/likelihood/mod.rs:2242`), as contamination travels (`summarise_condition.rs:2359`, `:2421`) | — |
@@ -99,7 +99,8 @@ Each milestone ends with its tests passing and a pause for the owner. Tests run 
 - `ln_odds` split into the stated MAPQ term and `d_r` (π_d with the other differences, and the
   reference at homozygous variants), combined as `1 − (1 − a)(1 − d)`.
 - The walk: error from the base alone; `d_r` without the MAPQ term; the floor from `d_r` alone.
-- `PVC_MISPLACE_REF_AT_HOM` on under the new mode (spec §4), its `off` kept for the measurements.
+- `PVC_MISPLACE_REF_AT_HOM` on under the new mode (spec §4), its `off` kept for the measurements
+  (the switch was removed on 2027-01-02).
 - `PVC_READ_STRAY=off` keeps all of today's walk.
 - *Built 2026-12-13:* **the new mode is off by default until milestone E.** Until calling forms
   `a_r` from the class, the new walk leaves MAPQ out of the likelihood altogether, so every

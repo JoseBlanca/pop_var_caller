@@ -159,16 +159,11 @@ impl MapqClass {
     }
 }
 
-/// **A read's class**: its MAPQ class, its mate placement, and whether it carries the other
-/// copy's fingerprint (`read_stray.md` §2, §3.5).
+/// **A read's class**: its MAPQ class and its mate placement (`read_stray.md` §2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ReadClass {
     pub mapq: MapqClass,
     pub mate: MatePlacement,
-    /// Whether the read's pair shares, with another pair showing the same sequence at the locus,
-    /// a nearby difference from the reference at a position where the sample has no variant: the
-    /// trace of another copy of the sequence (§3.5). Set only by the walk's fingerprint step.
-    pub fingerprint: bool,
 }
 
 impl ReadClass {
@@ -178,7 +173,6 @@ impl ReadClass {
         ReadClass {
             mapq: MapqClass::of(mapq, shape.top_mapq),
             mate: mate.placement(shape.fragment_bound),
-            fingerprint: false,
         }
     }
 }
@@ -215,9 +209,8 @@ impl ReadGroupShape {
 ///
 /// The MAPQ part is the band `b` for [`MapqClass::Band`] (0 to 25: MAPQ 254 is in band 25) and 26
 /// for [`MapqClass::Top`]; the code is `3 · part + placement` ([`MatePlacement::index`]), so 0 to
-/// 80, and codes sort by MAPQ class first. A fingerprinted class (§3.5) adds
-/// [`Self::FINGERPRINT_OFFSET`], so 81 to 161: every code a psp written without fingerprints holds
-/// keeps its meaning.
+/// 80, and codes sort by MAPQ class first. Codes 81 to 161 stood for reads marked as another
+/// copy's (§3.5), which no psp of a default run holds; a psp that does is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ReadClassCode(pub u8);
 
@@ -225,14 +218,8 @@ impl ReadClassCode {
     /// The MAPQ part [`MapqClass::Top`] takes.
     const TOP_PART: u8 = 26;
 
-    /// How many codes an unfingerprinted class takes: 0 to `UNFINGERPRINTED − 1`.
-    pub const UNFINGERPRINTED: usize = (Self::TOP_PART as usize + 1) * MatePlacement::COUNT;
-
-    /// What a fingerprinted class adds to its unfingerprinted code.
-    pub const FINGERPRINT_OFFSET: u8 = Self::UNFINGERPRINTED as u8;
-
     /// How many codes there are: 0 to `COUNT − 1`.
-    pub const COUNT: usize = 2 * Self::UNFINGERPRINTED;
+    pub const COUNT: usize = (Self::TOP_PART as usize + 1) * MatePlacement::COUNT;
 
     /// The code of a read group's top class with the mate in place, the class whose stated value
     /// is kept (`read_stray.md` §3.2): what a read prepared without a shape gets at MAPQ 60.
@@ -249,54 +236,27 @@ impl ReadClassCode {
             MapqClass::Band(band) => band.min(Self::TOP_PART - 1),
             MapqClass::Top => Self::TOP_PART,
         };
-        let offset = if class.fingerprint {
-            Self::FINGERPRINT_OFFSET
-        } else {
-            0
-        };
-        ReadClassCode(offset + part * 3 + class.mate.index() as u8)
+        ReadClassCode(part * 3 + class.mate.index() as u8)
     }
 
-    /// The class this code stands for; `None` for a byte no class encodes (162 and above).
+    /// The class this code stands for; `None` for a byte no class encodes (81 and above).
     #[must_use]
     pub fn class(self) -> Option<ReadClass> {
         if usize::from(self.0) >= Self::COUNT {
             return None;
         }
-        let fingerprint = self.0 >= Self::FINGERPRINT_OFFSET;
-        let plain = self.0 % Self::FINGERPRINT_OFFSET;
-        let part = plain / 3;
+        let part = self.0 / 3;
         let mapq = if part == Self::TOP_PART {
             MapqClass::Top
         } else {
             MapqClass::Band(part)
         };
-        let mate = match plain % 3 {
+        let mate = match self.0 % 3 {
             0 => MatePlacement::InPlace,
             1 => MatePlacement::Elsewhere,
             _ => MatePlacement::Unpaired,
         };
-        Some(ReadClass {
-            mapq,
-            mate,
-            fingerprint,
-        })
-    }
-
-    /// Whether the code is of a fingerprinted class (§3.5).
-    #[must_use]
-    pub fn is_fingerprinted(self) -> bool {
-        self.0 >= Self::FINGERPRINT_OFFSET
-    }
-
-    /// The same class with the fingerprint set. A code already fingerprinted is returned as it is.
-    #[must_use]
-    pub fn with_fingerprint(self) -> Self {
-        if self.is_fingerprinted() {
-            self
-        } else {
-            ReadClassCode(self.0 + Self::FINGERPRINT_OFFSET)
-        }
+        Some(ReadClass { mapq, mate })
     }
 
     /// The code of a read at `mapq` with `mate` in a read group of `shape`.
@@ -766,7 +726,6 @@ mod tests {
             ReadClass {
                 mapq: MapqClass::Band(3),
                 mate: MatePlacement::InPlace,
-                fingerprint: false,
             }
         );
         assert_eq!(
@@ -774,7 +733,6 @@ mod tests {
             ReadClass {
                 mapq: MapqClass::Top,
                 mate: MatePlacement::Elsewhere,
-                fingerprint: false,
             }
         );
     }
@@ -825,53 +783,31 @@ mod tests {
     #[test]
     fn every_class_has_one_code_and_the_code_gives_the_class_back() {
         let mut seen = std::collections::HashSet::new();
-        for fingerprint in [false, true] {
-            for part in 0..=26u8 {
-                for mate in [
-                    MatePlacement::InPlace,
-                    MatePlacement::Elsewhere,
-                    MatePlacement::Unpaired,
-                ] {
-                    let mapq = if part == 26 {
-                        MapqClass::Top
-                    } else {
-                        MapqClass::Band(part)
-                    };
-                    let class = ReadClass {
-                        mapq,
-                        mate,
-                        fingerprint,
-                    };
-                    let code = ReadClassCode::of(class);
-                    assert!(usize::from(code.0) < ReadClassCode::COUNT);
-                    // The unfingerprinted codes are those every psp written before held.
-                    assert_eq!(
-                        usize::from(code.0) < ReadClassCode::UNFINGERPRINTED,
-                        !fingerprint
-                    );
-                    assert_eq!(code.is_fingerprinted(), fingerprint);
-                    assert!(seen.insert(code));
-                    assert_eq!(code.class(), Some(class));
-                    if !fingerprint {
-                        assert_eq!(
-                            code.with_fingerprint().class(),
-                            Some(ReadClass {
-                                fingerprint: true,
-                                ..class
-                            })
-                        );
-                    }
-                }
+        for part in 0..=26u8 {
+            for mate in [
+                MatePlacement::InPlace,
+                MatePlacement::Elsewhere,
+                MatePlacement::Unpaired,
+            ] {
+                let mapq = if part == 26 {
+                    MapqClass::Top
+                } else {
+                    MapqClass::Band(part)
+                };
+                let class = ReadClass { mapq, mate };
+                let code = ReadClassCode::of(class);
+                assert!(usize::from(code.0) < ReadClassCode::COUNT);
+                assert!(seen.insert(code));
+                assert_eq!(code.class(), Some(class));
             }
         }
         assert_eq!(seen.len(), ReadClassCode::COUNT);
-        assert_eq!(ReadClassCode(162).class(), None);
+        assert_eq!(ReadClassCode(81).class(), None);
         assert_eq!(
             ReadClassCode::of_read(60, MateGeometry::Unpaired, ReadGroupShape::FALLBACK),
             ReadClassCode::of(ReadClass {
                 mapq: MapqClass::Top,
                 mate: MatePlacement::Unpaired,
-                fingerprint: false,
             })
         );
         assert_eq!(
@@ -879,7 +815,6 @@ mod tests {
             Some(ReadClass {
                 mapq: MapqClass::Top,
                 mate: MatePlacement::InPlace,
-                fingerprint: false,
             })
         );
         // MAPQ 254 below a top of 255 would be band 25, the last before the top's part.
