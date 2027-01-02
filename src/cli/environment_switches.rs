@@ -1,6 +1,6 @@
 //! **The `PVC_*` environment switches, checked and recorded when a command starts.**
 //!
-//! pvc reads about fifty environment variables named `PVC_…`: switches for comparison runs, each
+//! pvc reads some environment variables named `PVC_…`: switches for comparison runs, each
 //! read where it acts, the first time that code runs. Three things followed from that, and this
 //! module is what answers them (review `psp_route_2026-12-23.md`):
 //!
@@ -45,8 +45,6 @@ enum Takes {
         ends_included: bool,
         words: &'static [&'static str],
     },
-    /// One number, or four separated by commas.
-    OneRateOrFour,
     /// What the switch's own parser takes.
     ReadBy(fn(&str) -> Result<(), String>),
     /// Anything: a path, or a switch that only asks whether it is set.
@@ -58,11 +56,6 @@ const ON_OR_OFF_OR_DIGIT: Takes = Takes::Words(&["on", "1", "off", "0"]);
 
 /// **Every `PVC_*` variable this pvc reads, and what each takes.** In name order.
 const SWITCHES: &[(&str, Takes)] = &[
-    ("PVC_ALLELE_BALANCE_PENALTY", ON_OR_OFF),
-    ("PVC_ARTIFACT_DUMP", Takes::Anything),
-    ("PVC_ARTIFACT_ODDS", ON_OR_OFF),
-    ("PVC_ARTIFACT_PENALTIES", ON_OR_OFF),
-    ("PVC_ARTIFACT_PRIOR", Takes::OneRateOrFour),
     (
         "PVC_AUTOZYGOSITY_CLUSTERS",
         Takes::Words(&["", "on", "off"]),
@@ -110,7 +103,6 @@ const SWITCHES: &[(&str, Takes)] = &[
     ("PVC_INDEL_READ_END", Takes::ReadBy(indel_read_end)),
     ("PVC_INDEL_READ_END_LOG", Takes::Anything),
     ("PVC_JOINT_FIT_TRACE", Takes::Anything),
-    ("PVC_LBQ_SNPS_ONLY", Takes::Words(&["", "on", "off"])),
     (
         "PVC_MATE_OVERLAP",
         Takes::Words(&["", "sum", "fragment", "fragment-posterior"]),
@@ -128,7 +120,6 @@ const SWITCHES: &[(&str, Takes)] = &[
     ("PVC_MISPLACEMENT_SITES", Takes::Anything),
     ("PVC_MISPLACE_REF_AT_HOM", ON_OR_OFF_OR_DIGIT),
     ("PVC_PARITY_CASES", Takes::Anything),
-    ("PVC_PENALTY_CONTAMINATION_SCALE", ON_OR_OFF),
     ("PVC_READ_STRAY", Takes::Words(&["", "on", "off"])),
     (
         "PVC_READ_STRAY_FOREIGN_Q",
@@ -234,13 +225,6 @@ impl Takes {
                         }
                     })
             }
-            Takes::OneRateOrFour => {
-                let rates: Vec<Option<f64>> = value
-                    .split(',')
-                    .map(|rate| rate.trim().parse::<f64>().ok())
-                    .collect();
-                matches!(rates.len(), 1 | 4) && rates.iter().all(Option::is_some)
-            }
             Takes::ReadBy(parse) => parse(value).is_ok(),
             Takes::Anything => true,
         }
@@ -289,7 +273,6 @@ impl Takes {
                     format!("{range}, or {}", listed(words))
                 }
             }
-            Takes::OneRateOrFour => "one number, or four separated by commas".to_owned(),
             Takes::ReadBy(_) | Takes::Anything => String::new(),
         }
     }
@@ -423,8 +406,7 @@ mod tests {
             ),
             ("PVC_MIN_MAPQ", "300", "a whole number from 0 to 255"),
             ("PVC_FIXA", "ref-only", "`on`, `1`, `off`, `0`"),
-            ("PVC_ARTIFACT_PRIOR", "0.1,0.2", "one number, or four"),
-            ("PVC_LBQ_SNPS_ONLY", "yes", "nothing, `on`, `off`"),
+            ("PVC_READ_STRAY", "yes", "nothing, `on`, `off`"),
             ("PVC_INDEL_READ_END", "reed", "names no setting"),
             ("PVC_EXP_PARTIAL", "off", "`0`, `1`"),
         ] {
@@ -480,8 +462,6 @@ mod tests {
             ("PVC_INDEL_READ_END", "reads-only"),
             ("PVC_INDEL_READ_END", "off"),
             ("PVC_INDEL_READ_END_LOG", "each"),
-            ("PVC_LBQ_SNPS_ONLY", "on"),
-            ("PVC_LBQ_SNPS_ONLY", "off"),
             ("PVC_MIN_MAPQ", "5"),
             ("PVC_MATE_OVERLAP", "fragment-posterior"),
             ("PVC_MATE_OVERLAP", "fragment"),
@@ -501,12 +481,10 @@ mod tests {
             ("PVC_READ_STRAY_FOREIGN_Q", "0"),
             ("PVC_FOREIGN_GATE", "0.5"),
             ("PVC_FOREIGN_SHARE", "nocall"),
-            ("PVC_ARTIFACT_PRIOR", "0.01"),
-            ("PVC_ARTIFACT_PRIOR", "0.01, 0.02,0.03,0.04"),
             ("PVC_AUTOZYGOSITY_PRIOR", "not_inbred"),
             ("PVC_SOFTCLIP", "capped"),
             ("PVC_SOFTCLIP_ENDS", "five"),
-            ("PVC_ARTIFACT_DUMP", "/some/where.tsv"),
+            ("PVC_JOINT_FIT_TRACE", "/some/where.tsv"),
             (
                 "NG_TRACT_DISCOVERY",
                 "anything: recorded, judged where it is read",

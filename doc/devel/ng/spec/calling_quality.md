@@ -684,7 +684,8 @@ for misread substitutions. At loci where any written allele differs in length fr
 it removed more true calls than false ones: on chr16 and chr19 to 22 at 30×, sparing those loci
 finds 23 missed indels on HG002 for no false one and 95 on HG06807 for 7, and the same at 10×
 (`doc/devel/reports/day_2026-12-19_indels.md` §7). Two deep human samples; not measured on a
-cohort. `PVC_LBQ_SNPS_ONLY=off` charges every locus as before, for a comparison run.
+cohort. The switch that charged every locus, for that comparison, was removed on 2027-01-02
+(its code is in 50d5d9f3).
 
 ### 6.7 The read-position half could not fire until 2026-11-01
 
