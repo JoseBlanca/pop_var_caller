@@ -108,6 +108,7 @@ pub(super) mod fixtures {
                 misplacement: crate::types::MisplacementSums::NONE,
                 classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
+                singled_out: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: Box::from(observed_bases),

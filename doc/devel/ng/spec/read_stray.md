@@ -564,6 +564,16 @@ after the walk, `a_r` is formed at calling from the class, and `m_r` with it. Wh
 absent, `a_r` is the stated value at the class's mean MAPQ. Most observations hold one class. The
 split is stored sparsely, so an observation pays only for the classes it has.
 
+**A read followed across several records keeps its own class** *(2027-01-02, psp format 1.9)*. Where
+a sample has several records inside one site, the merge follows each read from one to the next, and
+the read needs one class. Until then it took the class of the first record where all the reads
+sharing its bases had the same one, and failing that the commonest. On 63 tomato samples over 1 Mb
+that gave 478,012 of the 7,798,000 reads followed, 6 in 100, a class that was not theirs.
+Each observation now also lists which of its reads are not of its commonest class
+(`SequenceObservation::singled_out`), so the read takes its own. Two overlapping mates are one read,
+and where their classes differ it takes the one with the lower MAPQ. Where the table is absent,
+`a_r` is taken at the mean MAPQ of the reads of that class, at the record with the fewest of them.
+
 **The walk writes the read error and `d_r` without MAPQ.** The error is summed into each
 observation's `q_sum` as the psp is written, so it cannot wait for the table. Likewise `d_r`'s
 misplacement weight no longer carries the MAPQ term, and the error floor of §3.1 is taken from

@@ -112,6 +112,11 @@ pub fn thin_to_read_cap(
             } else {
                 let named = observation.chain_ids.len();
                 observation.chain_ids.retain(|id| splitmix64(*id) < cutoff);
+                if !observation.singled_out.is_empty() {
+                    let mut kept = std::mem::take(&mut observation.singled_out).into_vec();
+                    kept.retain(|entry| splitmix64(entry.read) < cutoff);
+                    observation.singled_out = kept.into_boxed_slice();
+                }
                 observation.chain_ids.len() as f64 / named as f64
             };
             scale(observation, fraction, read_stray);
@@ -168,6 +173,7 @@ mod tests {
             misplacement: crate::types::MisplacementSums::NONE,
             classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
+            singled_out: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: bases.into(),

@@ -72,7 +72,8 @@
 //! that reduces to `(base, read_group)`.
 
 use crate::locus_generation::{
-    LocusKind, ReadWitness, SampleLocusObservations, SequenceObservation, read_placed_left,
+    LocusKind, ReadWitness, SampleLocusObservations, SequenceObservation, SinglingOut,
+    read_placed_left,
 };
 use crate::ref_seq::RefSeq;
 use crate::types::ChainId;
@@ -149,6 +150,8 @@ struct PlainObservation {
     /// This lane used to fill it only for a read whose base differed, matching the general
     /// path's old rule.
     chain_ids: Vec<ChainId>,
+    /// The reads that stand out from these sums.
+    singling_out: SinglingOut,
 }
 
 /// The buffers the fast lane reuses column to column, so an ordinary column allocates only
@@ -446,6 +449,7 @@ pub(super) fn try_ordinary_column(
                     misplacement: crate::types::MisplacementTally::default(),
                     classes: crate::read::read_class::ReadClassTally::default(),
                     chain_ids: Vec::new(),
+                    singling_out: SinglingOut::default(),
                 });
                 scratch.observations.len() - 1
             }
@@ -464,6 +468,9 @@ pub(super) fn try_ordinary_column(
         observation
             .classes
             .add(read.class, 1, mapq, &read_misplacement);
+        observation
+            .singling_out
+            .add(read.chain_id, read.ln_placed, read.class);
         if dense {
             // PANIC-FREE: `read_id` is between the first and last of an ascending buffer, and
             // the table was resized to that span.
@@ -527,7 +534,15 @@ pub(super) fn try_ordinary_column(
         .observations
         .iter_mut()
         .map(|o| {
+            let misplacement = o.misplacement.rounded();
+            let classes = o.classes.rounded();
             SequenceObservation {
+                singled_out: o.singling_out.finish(
+                    o.num_obs,
+                    &o.chain_ids,
+                    classes.commonest(),
+                    misplacement,
+                ),
                 shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
@@ -541,8 +556,8 @@ pub(super) fn try_ordinary_column(
                 q_sum: SummedLogError::from_nats(o.q_sum),
                 mapq_sum: o.mapq_sum,
                 mapq_sum_sq: o.mapq_sum_sq,
-                misplacement: o.misplacement.rounded(),
-                classes: o.classes.rounded(),
+                misplacement,
+                classes,
                 placed_left: o.placed_left,
                 num_low_quality: o.low_quality,
                 chain_ids: std::mem::take(&mut o.chain_ids),

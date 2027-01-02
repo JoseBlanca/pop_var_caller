@@ -229,6 +229,7 @@ mod tests {
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             shared_differences: Box::default(),
+            singled_out: Box::default(),
         }
     }
 

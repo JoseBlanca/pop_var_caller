@@ -567,9 +567,13 @@ pub const MAX_HEADER_BODY_BYTES: u64 = (16 * 1024 * 1024) - HEADER_FRAMING_BYTES
 /// (`run::read_preparation_provenance`). No record changed, and a 1.8 psp without them is read
 /// and reported as not recording them, so no number was needed to refuse it.
 ///
-/// **1.9 since 2027-01-02** (branch `read-own-chance`), when each record body lost
-/// `observation-shared-difference-masks`, which no rule had read since the share-of-pairs rule was
-/// removed. A 1.8 psp is refused.
+/// **1.9 since 2027-01-02** (branch `read-own-chance`), when each record body gained
+/// `observation-singled-out-reads`: the reads of an observation with a chance above one in a
+/// thousand of having come from another copy, each with its own chance, and the reads of another
+/// class than the rest. Calling a 1.8 psp would give every read of a joined record the average of
+/// the reads sharing its bases, where this pvc gives each its own, so a 1.8 psp is refused. The
+/// same version dropped `observation-shared-difference-masks`, which no rule had read since the
+/// share-of-pairs rule was removed.
 pub const FORMAT_VERSION: (u16, u16) = (1, 9);
 
 /// The largest integer a TOML value can carry: TOML's integer is signed 64-bit.
@@ -800,8 +804,8 @@ impl Header {
                  read-backed phase needs, type their repeats without their flank window, carry no \
                  shared differences, charge their reads without a base-quality recalibration, \
                  fold a read's misplacement into its error, carry no read classes, count two \
-                 overlapping mates of a read pair as two reads, or lay their records out \
-                 differently",
+                 overlapping mates of a read pair as two reads, or do not say which of a \
+                 position's reads may have come from another copy",
                 FORMAT_VERSION.0, FORMAT_VERSION.1, FORMAT_VERSION.0
             )));
         }
@@ -2357,8 +2361,8 @@ mod tests {
         }
     }
 
-    /// **A psp of the minor before this one is refused, and told why and what to do.** A 1.8 psp's
-    /// record bodies have another layout (format 1.9).
+    /// **A psp of the minor before this one is refused, and told why and what to do.** A 1.8 psp
+    /// does not say which of an observation's reads may have come from elsewhere (format 1.9).
     #[test]
     fn a_psp_of_the_minor_before_is_refused_and_told_to_be_written_again() {
         let written = a_written_header();
@@ -3265,7 +3269,7 @@ mod tests {
     #[test]
     fn exactly_two_of_the_records_fields_are_lists() {
         let fields = crate::psp::record::record_fields();
-        assert_eq!(fields.len(), 37);
+        assert_eq!(fields.len(), 38);
         let lists: Vec<&str> = fields
             .iter()
             .filter(|field| field.shape() == FieldShape::List)

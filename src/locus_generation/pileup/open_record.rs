@@ -28,7 +28,7 @@ use super::decompose::ReadEvent;
 use super::errors::WalkerError;
 use super::witnessed_ref::{WitnessedRefPositions, WitnessedRefRuns};
 use crate::locus_generation::{
-    LocusKind, LocusLen, ReadWitness, SampleLocusObservations, SequenceObservation,
+    LocusKind, LocusLen, ReadWitness, SampleLocusObservations, SequenceObservation, SinglingOut,
     read_placed_left,
 };
 
@@ -546,6 +546,8 @@ pub(super) struct KeyedObservation {
     /// per position, over the whole genome rather than at the positions where something
     /// varies. It is a departure from production.
     pub chain_ids: Vec<ChainId>,
+    /// The reads that stand out from `support`'s and `classes`' sums.
+    pub singling_out: SinglingOut,
 }
 
 /// One in-flight allele bucket inside an `OpenPileupRecord`.
@@ -1042,6 +1044,7 @@ impl OpenPileupRecord {
                         support: AlleleSupportStats::default(),
                         classes: crate::read::read_class::ReadClassTally::default(),
                         chain_ids: Vec::new(),
+                        singling_out: SinglingOut::default(),
                     });
                     // Pushed in the same step as the observation it describes, so the two
                     // stay index-for-index.
@@ -1062,6 +1065,14 @@ impl OpenPileupRecord {
             // change: what a read's id is now used for is to say that it *was here*, and a
             // read that agreed with the reference was here just as much as one that did not.
             observation.chain_ids.push(state.chain_id);
+            let placed = &state.contribution.misplacement;
+            observation.singling_out.add(
+                state.chain_id,
+                placed.likely_misplaced_ln_placed
+                    + placed.doubtful_ln_placed
+                    + placed.other_ln_placed,
+                state.class,
+            );
         }
         for observation in &mut observations {
             observation.chain_ids.sort_unstable();
@@ -1580,7 +1591,7 @@ impl OpenPileupRecord {
 
         let observations = keyed
             .into_iter()
-            .map(|observation| {
+            .map(|mut observation| {
                 // Exhaustively destructured on the way out, in the direction that can lose
                 // information: a field added to ng's stats stops this compiling instead of
                 // being silently dropped at the boundary.
@@ -1602,9 +1613,22 @@ impl OpenPileupRecord {
                     classes.reads(),
                     classes.mapq_sum(),
                 );
+                let misplacement = misplacement.rounded();
+                // Only a read that crossed the record is followed into the next one.
+                let singled_out = if observation.key.read_witness == ReadWitness::Complete {
+                    observation.singling_out.finish(
+                        num_obs,
+                        &observation.chain_ids,
+                        classes.commonest(),
+                        misplacement,
+                    )
+                } else {
+                    Box::default()
+                };
                 SequenceObservation {
                     classes,
                     shared_differences: Box::default(),
+                    singled_out,
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
                     bases: observation.key.bases.into_boxed_slice(),
@@ -1615,7 +1639,7 @@ impl OpenPileupRecord {
                     q_sum: crate::types::SummedLogError::from_nats(q_sum),
                     mapq_sum,
                     mapq_sum_sq,
-                    misplacement: misplacement.rounded(),
+                    misplacement,
                     placed_left,
                     num_low_quality: low_quality,
                     chain_ids: observation.chain_ids,

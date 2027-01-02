@@ -18,11 +18,14 @@
 //! `doc/devel/ng/arch/locus_generation.md` (types & interfaces).
 
 pub mod pileup;
+mod singled_out;
 pub mod ssr;
 mod witness;
 
+pub use singled_out::SingledOutRead;
 /// The witness vocabulary, re-exported so no consumer's import path names the file it
 /// lives in (arch *Module home*).
+pub(crate) use singled_out::{SinglingOut, only_doubtful_chance};
 pub use witness::{LocusLen, ReadWitness, WitnessedLocusPositions};
 
 use crate::read::filtering::ReadFilterCounts;
@@ -646,6 +649,15 @@ pub struct SequenceObservation {
     /// Empty on the STR path, which does not phase and does not need to: an STR locus is one
     /// record, so [`ReadWitness`] already says whether a read spanned it.
     pub chain_ids: Vec<ChainId>,
+    /// **The reads that the pooled numbers do not describe** ([`SingledOutRead`]; psp 1.9), in
+    /// increasing [`read`](SingledOutRead::read): those with a chance above one in a thousand of
+    /// having been placed here from another copy, each with that chance, and those of a class
+    /// other than the commonest, each with its class. Read where the cohort merge follows a read
+    /// across several records ([`Self::ln_placed_of`], [`Self::class_of`]).
+    ///
+    /// Empty wherever [`Self::lists_singled_out_reads`] is false: on the STR path, on a partial
+    /// witness, and on an observation of one read, whose sums are that read's own.
+    pub singled_out: Box<[SingledOutRead]>,
     /// **The flank bases these reads' deletion took beside an STR segment** — part of the
     /// identity, since the same spelling of the repeat with and without a flank base missing
     /// is two sequences. [`FlankDeletion::NONE`] everywhere but on an STR segment's complete
@@ -2000,6 +2012,7 @@ mod tests {
             misplacement: crate::types::MisplacementSums::NONE,
             classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
+            singled_out: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: Box::from(bases),
@@ -2482,6 +2495,7 @@ mod tests {
                 misplacement: crate::types::MisplacementSums::NONE,
                 classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
+                singled_out: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: Box::from(&b"T"[..]),
@@ -2544,6 +2558,7 @@ mod tests {
             misplacement: crate::types::MisplacementSums::NONE,
             classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
+            singled_out: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: Box::from(&b"ATATAT"[..]),

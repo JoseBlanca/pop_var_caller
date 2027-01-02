@@ -27,6 +27,7 @@ fn observation(bases: &[u8], group: u32, classes: &[(u8, u32)], q_sum: f64) -> S
             }
         })),
         shared_differences: Box::default(),
+        singled_out: Box::default(),
         flank_deletion: FlankDeletion::NONE,
         held_flank: None,
         bases: bases.into(),

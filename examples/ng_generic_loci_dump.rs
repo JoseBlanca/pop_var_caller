@@ -1767,6 +1767,7 @@ mod tests {
                 flank_deletion: pop_var_caller::locus_generation::FlankDeletion::NONE,
                 chain_ids: Vec::new(),
                 shared_differences: Box::default(),
+                singled_out: Box::default(),
             }],
             reads_without_observation: 0,
             reads_discarded_by_cap: 0,

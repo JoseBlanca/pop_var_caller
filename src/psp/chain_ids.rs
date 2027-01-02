@@ -617,7 +617,7 @@ fn encode_changes(changes: &LiveSetChanges, live: &LiveSet, out: &mut Vec<u8>) {
 /// **Biased by one**, because the run is strictly ascending: consecutive values differ by at
 /// least one, so storing `next - previous - 1` puts a dense run — which is what monotonically
 /// allocated identifiers give — in a single byte each.
-fn gap_from(previous: Option<u64>, value: u64) -> u64 {
+pub(super) fn gap_from(previous: Option<u64>, value: u64) -> u64 {
     match previous {
         None => value,
         // ⚠ **Wrapping, and deliberately not saturating — and today unreachable.** Every run
@@ -881,7 +881,7 @@ fn read_ascending(
 ///
 /// **The inverse of [`gap_from`]**, and it is fallible where that one is not: a gap comes off
 /// the wire and may say anything, so a run walking past `u64::MAX` is damage rather than a wrap.
-fn value_after(previous: Option<u64>, gap: u64) -> Option<u64> {
+pub(super) fn value_after(previous: Option<u64>, gap: u64) -> Option<u64> {
     match previous {
         None => Some(gap),
         Some(previous) => previous.checked_add(gap)?.checked_add(1),

@@ -424,6 +424,16 @@ impl ReadClassSplit {
         self.entries.is_empty()
     }
 
+    /// **The class most of the reads have**, ties to the lower code; `None` where no class is
+    /// recorded.
+    #[must_use]
+    pub fn commonest(&self) -> Option<ReadClassCode> {
+        self.entries
+            .iter()
+            .max_by(|a, b| a.reads.cmp(&b.reads).then(b.class.cmp(&a.class)))
+            .map(|entry| entry.class)
+    }
+
     /// The reads summed over every class.
     #[must_use]
     pub fn reads(&self) -> u32 {

@@ -730,6 +730,7 @@ impl PartialEq for ComparableLocus {
                         // ng's: production folded a read's misplacement into its error.
                         misplacement: _,
                         classes: _,
+                        singled_out: _,
                     } = ours;
                     our_observation_bases == &theirs.bases
                         && our_witness == &theirs.read_witness
@@ -1554,6 +1555,7 @@ fn both_walkers_report_the_same_error_on_the_same_malformed_input() {
                 misplacement: crate::types::MisplacementSums::NONE,
                 classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
+                singled_out: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: Box::from(&b"A"[..]),
