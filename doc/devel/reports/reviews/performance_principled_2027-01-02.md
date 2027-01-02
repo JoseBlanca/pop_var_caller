@@ -1,6 +1,6 @@
 # Time and memory of `principled`, 1–2 January 2027
 
-Branch `principled-perf`, 14 commits over `principled` at `daef89b9`. Not merged.
+Branch `principled-perf`, 15 commits over `principled` at `daef89b9`, merged on 2027-01-02 (`38a798fb`).
 
 **Every output is the same, byte for byte**: VCFs, psps (but for the line that names the program's
 commit) and parameter files. A change that would have moved a result was left out; the one worth a

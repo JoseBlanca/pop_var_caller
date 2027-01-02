@@ -1036,8 +1036,8 @@ unless given):
 
 ## Performance (after the accuracy work)
 
-- **status:** waiting for owner — merge of branch `principled-perf` (14 commits, every output
-  identical). Report: `doc/devel/reports/reviews/performance_principled_2027-01-02.md`
+- **status:** branch `principled-perf` merged into `principled` 2027-01-02 (`38a798fb`; every output
+  identical); the decision below is open. Report: `doc/devel/reports/reviews/performance_principled_2027-01-02.md`
 - **measured 2027-01-02:** psp of human chromosome 20 at 30x 769 → 627 s; fit of 63 tomatoes 1,363 →
   1,012 s; calling them 24.3 → 18.3 s; calling 63 tomatoes from alignments 3.7 → 2.1 GB
 - **owner to decide:** whether the bases beside repeats keep entering the base-quality totals. Leaving
