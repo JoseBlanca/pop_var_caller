@@ -3557,6 +3557,41 @@ mod tests {
         assert!(deletions_into_a_region > 50, "{deletions_into_a_region}");
     }
 
+    /// **A region is walked the same after one whose chain ids are taken back as after any other.**
+    /// The census walks the bases beside a repeat and gives their chain ids back; taken on into the
+    /// next region, that permission let it pass over positions it has to fold, and the chain ids of
+    /// its psp came out different.
+    #[test]
+    fn a_region_is_walked_the_same_after_one_whose_chain_ids_are_taken_back() {
+        let reference = MockFasta::new(&"A".repeat(100));
+        let config = WalkerConfig::default();
+        let second_region = |taken_back: bool| {
+            let mut walker = run(
+                ScriptedRegionSource::new(scripted_reads()[1..].to_vec()),
+                &reference,
+                &config,
+            );
+            walker
+                .move_to_region(scripted_region(1, 4), 4, None)
+                .expect("the scripted source cannot fail");
+            if taken_back {
+                walker.chain_ids_are_taken_back();
+            }
+            assert_eq!(
+                walker.by_ref().count(),
+                0,
+                "the first read starts at base 5"
+            );
+            walk_region(&mut walker, scripted_region(20, 30), 30)
+        };
+        let after_any_other = second_region(false);
+        assert!(after_any_other.iter().any(|locus| locus.anchor() < 20));
+        assert_eq!(
+            format!("{:?}", second_region(true)),
+            format!("{after_any_other:?}")
+        );
+    }
+
     /// **The chain-id allocator is the one thing that must *not* be restarted.**
     ///
     /// It is the run's, lent to the walker for a chromosome, and

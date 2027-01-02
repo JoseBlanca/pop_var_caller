@@ -570,4 +570,38 @@ mod tests {
             ]
         );
     }
+
+    /// **Soft-masked bases count as their letters**, and unknown ones for nothing.
+    #[test]
+    fn soft_masked_bases_count_in_the_gc_content() {
+        let mut bases = b"GgCcAaTt".repeat(50);
+        bases.extend(b"gcgcatgcNN".repeat(10));
+        // 200 of 400, then 60 of 80.
+        assert_eq!(gc_by_window(&bases), [260.0 / 480.0]);
+    }
+
+    /// The sites chosen where one of `samples` shows these reads, and the others the reference.
+    fn sites_for_one(samples: usize, reads: [u8; 2]) -> usize {
+        let mut shown = vec![Shown { key: 40, reads }];
+        let mut sites = Vec::new();
+        choose_sites(
+            &mut shown,
+            samples,
+            &ReadLikelihoodTable::new(),
+            &trial_shares(samples),
+            1,
+            &mut sites,
+        );
+        sites.len()
+    }
+
+    /// **A site has to be likelier than not at 1 base in 1,000**: 4 reads of 16 in one sample of 10 are not
+    /// enough, and 6 of 18 are. Among 5,000 samples those 6 are not either: one that is the only one to
+    /// have an allele has it with a chance of 1 in 5,000.
+    #[test]
+    fn a_site_is_chosen_where_the_whole_cohort_makes_it_likely() {
+        assert_eq!(sites_for_one(10, [12, 4]), 0);
+        assert_eq!(sites_for_one(10, [12, 6]), 1);
+        assert_eq!(sites_for_one(5_000, [12, 6]), 0);
+    }
 }

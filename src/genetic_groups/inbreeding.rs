@@ -388,4 +388,16 @@ mod tests {
             }
         }
     }
+
+    /// **A sample alone in its group is compared with the group's own frequency.** With its
+    /// copies taken out nothing is left to estimate one from.
+    #[test]
+    fn a_sample_alone_in_its_group_keeps_the_group_s_frequency() {
+        let mut table = MarkerLikelihoods::new(3);
+        table.push(0.4, &[[1.0, 0.1, 0.0], [0.1, 1.0, 0.1], [0.0, 0.1, 1.0]]);
+        let shares = [1.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+        let mut own = [0.0_f32; 3];
+        leave_one_out_frequencies(&table, &shares, &[0.25, 0.7], 2, 0, &mut own);
+        assert!((own[2] - 0.7).abs() < 1e-6, "{own:?}");
+    }
 }

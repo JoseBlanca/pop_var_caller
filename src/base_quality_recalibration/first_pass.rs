@@ -697,4 +697,121 @@ mod tests {
         assert_eq!(tally.depth_sum, 50);
         assert_eq!(tally.read_groups[0].1.counted_bases[30], 50);
     }
+
+    /// The first pass over `records` on `block`, a block of `chr2`.
+    fn counted_on(
+        records: &[noodles_sam::alignment::RecordBuf],
+        block: GenomeRegion,
+    ) -> SampleTally {
+        use crate::read::ReadFilterConfig;
+        use crate::read::input::test_fixtures::{
+            fixture_reference_bases, fixture_reference_from_its_index, header, indexed_bam,
+            matching_contigs,
+        };
+        let (_reference_dir, reference) = fixture_reference_from_its_index();
+        let (_bam_dir, bam) = indexed_bam(
+            &header(
+                Some("coordinate"),
+                &matching_contigs(),
+                &[("rg1", Some("S1"))],
+            ),
+            records,
+        );
+        let reads = SampleReads::open_only_sample(&[bam], &reference, ReadFilterConfig::default())
+            .expect("the fixture sample opens");
+        measure_sample(
+            &reads,
+            &[(ReadGroupId(0), "rg")],
+            &[block],
+            fixture_reference_bases,
+        )
+        .expect("the pass runs")
+    }
+
+    /// **A pair's fragment is counted once, though both its mates state its length.**
+    #[test]
+    fn a_pair_whose_two_mates_are_on_the_block_adds_one_fragment() {
+        use crate::bam::alignment_input::{FLAG_FIRST_OF_PAIR, FLAG_PAIRED, FLAG_PROPER_PAIR};
+        const FLAG_SECOND_OF_PAIR: u16 = 0x80;
+        use noodles_core::Position as RecordPosition;
+        use noodles_sam::alignment::record::Flags;
+        let mate = |start: usize, mate_start: usize, role: u16, tlen: i32| {
+            let mut record = fixture_read("pair", start, &[]);
+            *record.flags_mut() = Flags::from(FLAG_PAIRED | FLAG_PROPER_PAIR | role);
+            *record.mate_reference_sequence_id_mut() = Some(1);
+            *record.mate_alignment_start_mut() =
+                Some(RecordPosition::try_from(mate_start).unwrap());
+            *record.template_length_mut() = tlen;
+            record
+        };
+        let tally = counted_on(
+            &[
+                mate(1, 101, FLAG_FIRST_OF_PAIR, 150),
+                mate(101, 1, FLAG_SECOND_OF_PAIR, -150),
+            ],
+            region(1, 1, 200),
+        );
+        assert_eq!(tally.mapping[0].paired_reads, 2);
+        assert_eq!(tally.mapping[0].fragments(), 1);
+    }
+
+    /// **The run a base extends is the one the sequencer read just before it**: to its left in a
+    /// forward read, to its right in a reverse one. The 50 bases are `A` but for a `C` at offset
+    /// 10, and the block holds offsets 11 to 14: read forward they follow the `C` and extend runs
+    /// of 0, 1, 2 and 3 bases; read backward each has more than 34 `A` before it.
+    #[test]
+    fn a_base_s_run_is_measured_in_the_direction_the_read_was_sequenced() {
+        use noodles_sam::alignment::record::Flags;
+        let forward = fixture_read("read", 21, &[(31, b'C', 20)]);
+        let mut reverse = forward.clone();
+        *reverse.flags_mut() = Flags::from(0x10);
+        let bases_by_class = |record| {
+            let tally = counted_on(&[record], region(1, 32, 35));
+            assert_eq!(tally.read_groups[0].1.total_counted_bases(), 4);
+            tally.run_extension[0]
+                .iter()
+                .map(|class| class.total_counted_bases())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bases_by_class(forward), [1, 1, 1, 0, 0]);
+        assert_eq!(bases_by_class(reverse), [0, 0, 0, 0, 4]);
+    }
+
+    /// **A mismatch among the read's last bases does not rule itself out.** It keeps out the
+    /// read's other 49 bases, as a difference at the read's end does, and is counted itself.
+    #[test]
+    fn a_mismatch_at_the_read_s_end_is_counted_and_its_read_s_other_bases_are_not() {
+        let tally = counted_on(
+            &[fixture_read("read", 21, &[(66, b'C', 30)])],
+            region(1, 1, 200),
+        );
+        let counts = &tally.read_groups[0].1;
+        assert_eq!(counts.total_counted_bases(), 1);
+        assert_eq!(counts.total_mismatches(), 1);
+    }
+
+    /// **Clipped and inserted bases are passed over**: 5 clipped `G`, 20 aligned `A`, 3 inserted
+    /// `T` and 22 aligned `A`, on a reference that is all `A`, are 42 counted bases and no
+    /// mismatch.
+    #[test]
+    fn clipped_and_inserted_bases_are_not_compared_with_the_reference() {
+        use noodles_sam::alignment::record::cigar::Op;
+        use noodles_sam::alignment::record::cigar::op::Kind;
+        use noodles_sam::alignment::record_buf::Sequence;
+        let mut record = fixture_read("read", 21, &[]);
+        *record.cigar_mut() = [
+            Op::new(Kind::SoftClip, 5),
+            Op::new(Kind::Match, 20),
+            Op::new(Kind::Insertion, 3),
+            Op::new(Kind::Match, 22),
+        ]
+        .into_iter()
+        .collect();
+        let bases = [[b'G'; 5].as_slice(), &[b'A'; 20], &[b'T'; 3], &[b'A'; 22]].concat();
+        *record.sequence_mut() = Sequence::from(bases);
+        let tally = counted_on(&[record], region(1, 1, 200));
+        let counts = &tally.read_groups[0].1;
+        assert_eq!(counts.total_counted_bases(), 42);
+        assert_eq!(counts.total_mismatches(), 0);
+    }
 }

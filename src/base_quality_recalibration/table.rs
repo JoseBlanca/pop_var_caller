@@ -1041,4 +1041,56 @@ mod tests {
             assert_eq!(counts.total_mismatches(), 7);
         }
     }
+
+    /// **The pooled correction is the pooled class's error over the pooled error of every base**,
+    /// whichever of the two a read group's own errors are nearer to. Two read groups, one erring
+    /// at 1 in 1,000 and one at 1 in 100, each with 99 mismatches in the class: pooled, the class
+    /// errs 4.5 times as often as all the bases (198 in 8,000 against 11,000 in 2,000,000), so in
+    /// both groups its bases at quality 30 are charged as quality 23 is.
+    #[test]
+    fn the_pooled_correction_is_measured_on_every_read_group() {
+        let classes = || {
+            let mut classes: [QualityTally; RUN_EXTENSION_CLASSES] = Default::default();
+            classes[2] = tally(&[(30, 4_000, 99)]);
+            classes
+        };
+        let mut two = SampleTally::default();
+        two.read_groups = vec![
+            (ReadGroupId(1), tally(&[(30, 1_000_000, 1_000)])),
+            (ReadGroupId(2), tally(&[(30, 1_000_000, 10_000)])),
+        ];
+        two.run_extension = vec![classes(), classes()];
+        two.positions = 1_000;
+        two.depth_sum = 20_000;
+        for outcome in recalibrate(&two) {
+            assert_eq!(
+                outcome.run_extension_measured_from[2],
+                RunClassMeasuredFrom::SampleReadGroupsPooled
+            );
+            assert_eq!(
+                outcome.table.run_extended_quality(2, 30),
+                23,
+                "{:?}",
+                outcome.read_group
+            );
+        }
+    }
+
+    /// **Where the qualities scatter far more than their counts explain, no quality rules the
+    /// curve.** Five qualities, one of them counted so often that its noise is nil: with a scatter
+    /// a hundred times the others' noise, the curve at it is the plain least-squares parabola's
+    /// (17 in 35 of its correction of 5), not its own value.
+    #[test]
+    fn a_large_scatter_gives_every_counted_quality_the_same_say() {
+        let points: Vec<CountedQuality> = [10.0, 20.0, 30.0, 40.0, 50.0]
+            .into_iter()
+            .map(|stated| CountedQuality {
+                stated,
+                measured: if stated == 30.0 { 35.0 } else { stated },
+                noise_variance: if stated == 30.0 { 1e-6 } else { 1.0 },
+            })
+            .collect();
+        let at_30 = CorrectionCurve::fit(&points, 100.0).at(30.0);
+        assert!((at_30 - 5.0 * 17.0 / 35.0).abs() < 0.05, "{at_30}");
+    }
 }

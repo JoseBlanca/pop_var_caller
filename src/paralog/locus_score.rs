@@ -1978,4 +1978,13 @@ mod tests {
             }
         }
     }
+
+    /// **A product too small to be a number has its own logarithm all the same**: 16 samples of 1e-30
+    /// each, beside 16 whose product is an ordinary number.
+    #[test]
+    fn the_logarithm_of_a_product_is_right_where_the_product_is_not_a_number() {
+        let [small, usual] = log_products(20, |_| [1e-30, 0.5]);
+        assert!((small - 20.0 * float::ln(1e-30)).abs() < 1e-9, "{small}");
+        assert!((usual - 20.0 * float::ln(0.5)).abs() < 1e-9, "{usual}");
+    }
 }

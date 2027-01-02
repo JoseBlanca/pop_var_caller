@@ -247,4 +247,37 @@ mod tests {
             .collect();
         assert_eq!(starts, [1, 251]);
     }
+
+    /// **A coefficient that drifts starts a segment once it is far enough from its segment's own**, though
+    /// no site is far from the one before.
+    #[test]
+    fn a_slow_drift_starts_a_segment() {
+        let probabilities: Vec<f64> = (0..8).map(|at| 0.5 - 0.03 * f64::from(at)).collect();
+        let chromosome = ChromosomeSites {
+            contig: 0,
+            positions: (1..=8).map(|at| at * 100).collect(),
+            frequencies: vec![0.5; 8],
+            likelihoods: vec![[1.0; 3]; 8],
+        };
+        let result = SampleAutozygosity {
+            fit: fit(),
+            leave_one_out_autozygous_probability: vec![probabilities.clone()],
+            start_traces: Vec::new(),
+            realised_autozygous_share: 0.5,
+            realised_cluster_share: 0.0,
+            log_likelihood_over_all_sites: 0.0,
+            decided_share: 1.0,
+            expected_switches_per_mb: 0.0,
+            sites_per_mb: 1_000.0,
+        };
+        let segments =
+            SampleSegments::from_fit("plant", std::slice::from_ref(&chromosome), &result);
+        for (&position, probability) in chromosome.positions.iter().zip(probabilities) {
+            let (here, own) = (
+                segments.coefficient_at(0, position),
+                fit().coefficient_at(probability),
+            );
+            assert!((here - own).abs() < 0.05, "{here} for {own} at {position}");
+        }
+    }
 }

@@ -905,4 +905,38 @@ mod tests {
     fn the_flag_constant_for_a_proper_pair_is_sam_s() {
         assert_eq!(FLAG_PROPER_PAIR, 0x2);
     }
+
+    /// **A read is classed against its own read group's highest MAPQ and fragment bound**: 42 is
+    /// the top where the aligner stops there, and a fragment of 700 is out of place where the
+    /// group's fragments end at 500.
+    #[test]
+    fn a_read_is_classed_against_its_own_read_group_s_shape() {
+        let shape = ReadGroupShape {
+            top_mapq: 42,
+            fragment_bound: 500,
+            fragment_bound_measured: true,
+            paired: true,
+        };
+        assert_eq!(
+            ReadClass::of(42, same_contig(700), shape),
+            ReadClass {
+                mapq: MapqClass::Top,
+                mate: MatePlacement::Elsewhere,
+            }
+        );
+    }
+
+    /// **Adding a split to itself doubles everything its classes carry**, and thinning the double
+    /// back to half its reads gives the split again: reads, MAPQ sums and misplacement sums.
+    #[test]
+    fn a_split_doubled_and_halved_keeps_its_classes_mapq_and_misplacement() {
+        let split = a_split_of_three_reads();
+        let double = split.clone() + &split;
+        for (once, twice) in split.iter().zip(double.iter()) {
+            assert_eq!(twice.reads, 2 * once.reads);
+            assert_eq!(twice.mapq_sum, 2 * once.mapq_sum);
+            assert_eq!(twice.misplacement, once.misplacement + once.misplacement);
+        }
+        assert_eq!(double.scaled_to(3), split);
+    }
 }

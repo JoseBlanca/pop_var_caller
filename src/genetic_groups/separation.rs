@@ -288,6 +288,25 @@ mod tests {
         );
     }
 
+    /// **What one sample's reads say about a group's frequency, by hand**, at 0.3 in every group.
+    /// Reads that leave the reference homozygote and the heterozygote equally likely give them
+    /// weights 0.7² and 2·0.3·0.7, so 0.42/0.91 expected copies; the information is
+    /// `(2 − variance / 0.21) / 0.21`. Split 0.5, 0.3 and 0.2 among three groups, the sample
+    /// carries the square of each share to that group, and the square of the two shares together
+    /// to each pair merged.
+    #[test]
+    fn an_uncertain_sample_among_three_groups_carries_squared_shares() {
+        let mut table = MarkerLikelihoods::new(1);
+        table.push(0.3, &[[1.0, 1.0, 0.0]]);
+        let info = information(&table, &[0.5, 0.3, 0.2], &[0.3; 3], 3);
+        let heterozygote: f64 = 0.42 / 0.91;
+        let carried = (2.0 - heterozygote * (1.0 - heterozygote) / 0.21) / 0.21;
+        for (got, share) in info.iter().zip([0.5, 0.3, 0.2, 0.8, 0.7, 0.5_f64]) {
+            let want = share * share * carried;
+            assert!((got - want).abs() < 1e-9, "{info:?}: {got} against {want}");
+        }
+    }
+
     /// Tests added by the review of 2026-12-25
     /// (`doc/devel/reports/reviews/tests_of_the_older_new_code_2026-12-25.md`): the pair's F_ST
     /// and break-even against the same quantities worked from their definitions.

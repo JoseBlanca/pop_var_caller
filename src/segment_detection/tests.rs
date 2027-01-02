@@ -1092,3 +1092,174 @@ fn chromosomes_are_counted_where_they_are_seen() {
     assert!((of(&random, 1.0, 0.5) - 1.0).abs() < 1e-5);
     assert!((of(&random, 1.0, 0.999) - 1.998).abs() < 1e-5);
 }
+
+/// A piece of these windows, each of a sample that has the states `states_of` gives it and depth in
+/// those that `has_depth`, read into segments and shares.
+fn read_off(
+    windows: usize,
+    states_of: impl Fn(usize) -> [u8; STATES],
+    has_depth: impl Fn(usize) -> bool,
+) -> (Vec<Segment>, GenomeShares) {
+    let mut sample = SampleEvidence::default();
+    for window in 0..windows {
+        sample.covered.push(500);
+        sample
+            .relative_depth
+            .push(if has_depth(window) { 2.0 } else { f32::NAN });
+    }
+    let evidence = PieceEvidence {
+        windows,
+        core: 0..windows,
+        samples: vec![sample],
+        ..PieceEvidence::default()
+    };
+    let posterior: Vec<[f64; STATES]> = (0..windows)
+        .map(|window| states_of(window).map(|p| f64::from(p) / 255.0))
+        .collect();
+    let mut found = [nothing_found()];
+    let mut open = [OpenSegments::default()];
+    let mut shares = GenomeShares::default();
+    add_segments(
+        &mut found[0],
+        &mut open[0],
+        &mut shares,
+        ContigId(0),
+        &track::StateTrack::of(&posterior),
+        &evidence,
+        0,
+    );
+    close_all(&mut open, &mut found);
+    let [found] = found;
+    (found.duplicated, shares)
+}
+
+fn nothing_found() -> SampleSegments {
+    SampleSegments {
+        sample: "S".to_owned(),
+        duplicated: Vec::new(),
+        inbred: Vec::new(),
+        coefficients: Vec::new(),
+        inbreeding_coefficient: 0.0,
+        switches_per_mb: 0.0,
+        decided_share: 1.0,
+        false_heterozygote_rate: 0.0,
+        windows_per_depth: 1.0,
+        no_depth: None,
+    }
+}
+
+/// States with `inbred` 255ths of inbred genome with one copy, `duplicated` of an inbred
+/// duplication, and the rest not inbred.
+fn states_with(inbred: u8, duplicated: u8) -> [u8; STATES] {
+    let mut states = [0; STATES];
+    states[INBRED] = inbred;
+    states[DUPLICATED_IN_INBRED] = duplicated;
+    states[chain::RANDOM] = 255 - inbred - duplicated;
+    states
+}
+
+/// **A segment's probability and depth are means over its windows**, its depth over those that have one:
+/// 10 windows duplicated with a probability of 0.8, 4 of them without depth.
+#[test]
+fn a_segment_is_described_by_the_means_of_its_windows() {
+    let (duplicated, _) = read_off(
+        30,
+        |window| {
+            if (10..20).contains(&window) {
+                states_with(51, 204)
+            } else {
+                states_with(255, 0)
+            }
+        },
+        |window| !(12..16).contains(&window),
+    );
+    let [segment] = duplicated[..] else {
+        panic!("one segment: {duplicated:?}");
+    };
+    assert_eq!((segment.first, segment.last), (5_001, 10_000));
+    assert!((segment.probability - 0.8).abs() < 1e-9, "{segment:?}");
+    assert!((segment.relative_depth - 2.0).abs() < 1e-9, "{segment:?}");
+}
+
+/// **A window counts as decided where its inbreeding is known to 9 in 10**, either way: here in 20 of
+/// 30. Segments of which too little is decided are not trusted.
+#[test]
+fn undecided_windows_are_counted_and_make_segments_untrusted() {
+    let (_, shares) = read_off(
+        30,
+        |window| states_with([250, 5, 150][window / 10], 0),
+        |_| true,
+    );
+    assert_eq!((shares.windows, shares.decided), (30.0, 20.0));
+    let trusted = |decided_share: f64| {
+        SampleSegments {
+            decided_share,
+            ..nothing_found()
+        }
+        .inbred_segments_are_trusted()
+    };
+    assert!(trusted(1.0));
+    assert!(!trusted(shares.decided / shares.windows));
+}
+
+/// **The duplicated part of the genome does not lower the inbreeding coefficient**: a sample inbred
+/// everywhere that has 3 windows in 4 duplicated.
+#[test]
+fn the_inbreeding_coefficient_is_of_the_genome_with_one_copy() {
+    let cohort = MadeUpCohort {
+        at: 200..1_400,
+        ..MadeUpCohort::new(planted_in(2, 6, Planted::Duplication))
+    };
+    for (at, sample) in cohort.detect().samples.iter().enumerate() {
+        let duplicated: u64 = sample
+            .duplicated
+            .iter()
+            .map(|it| it.last + 1 - it.first)
+            .sum();
+        assert_eq!(duplicated > 500_000, at < 2, "{at}: {duplicated}");
+        let coefficient = sample.inbreeding_coefficient;
+        assert!(coefficient > 0.95, "{at}: {coefficient}");
+    }
+}
+
+/// **A segment ends where the pieces read stop**, though the next piece of the same contig, a megabase
+/// further on, goes on as it was.
+#[test]
+fn a_segment_does_not_go_over_ground_that_was_not_read() {
+    let cohort = MadeUpCohort::new(planted_in(0, 4, Planted::Nothing));
+    let mut evidence = cohort.evidence();
+    evidence.measure_reachable();
+    let depths = vec![Some(OneCopyDepth::for_tests(cohort.depth, cohort.bias)); 4];
+    let samples: Vec<(String, Option<String>)> =
+        (0..4).map(|at| (format!("S{at}"), None)).collect();
+    let piece = |block: u32| Piece {
+        contig: ContigId(0),
+        blocks: block..block + 1,
+        core: block..block + 1,
+    };
+    let found = Fit {
+        samples: &samples,
+        depths: &depths,
+        table: &ReadLikelihoodTable::new(),
+        settings: &DetectionSettings::default(),
+        rate_pieces: vec![piece(0)],
+        pieces: vec![piece(0), piece(2)],
+        scratch: ScratchPool::default(),
+    }
+    .run(
+        &mut |piece| {
+            let mut evidence = evidence.clone();
+            evidence.starts_at = piece.first_window();
+            for site in &mut evidence.sites {
+                site.position += piece.first_window() as u32 * WINDOW_BP;
+            }
+            Ok(evidence)
+        },
+        &mut |_| {},
+    )
+    .expect("evidence in memory is always read");
+    for sample in &found.samples {
+        let ends: Vec<(u64, u64)> = sample.inbred.iter().map(|it| (it.first, it.last)).collect();
+        assert_eq!(ends, [(1, 800_000), (2_000_001, 2_800_000)]);
+    }
+}

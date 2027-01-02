@@ -41,3 +41,26 @@ impl TwoAlleleSiteLikelihoods {
         self.alternative_copies >= FEWEST_ALTERNATIVE_COPIES && self.copies_scored > 0.0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **A site where the cohort holds less than half a copy of the alternative does not enter
+    /// the model**, nor one where no sample was scored.
+    #[test]
+    fn a_site_enters_the_model_from_half_a_copy_of_the_alternative() {
+        let enters = |alternative_copies: f64, copies_scored: f64| {
+            TwoAlleleSiteLikelihoods {
+                alternative_copies,
+                copies_scored,
+                log_likelihoods: Vec::new(),
+                class_reads: Vec::new(),
+            }
+            .carries_the_alternative()
+        };
+        assert!(!enters(0.49, 20.0));
+        assert!(enters(0.5, 20.0));
+        assert!(!enters(0.5, 0.0));
+    }
+}

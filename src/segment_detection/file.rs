@@ -858,6 +858,10 @@ mod tests {
         assert!(duplicated.touch(0, 2_000, 2_000));
         assert!(!duplicated.touch(0, 2_001, 9_000));
         assert!(duplicated.touch(0, 2_001, 9_001));
+        assert!(
+            duplicated.touch(0, 1_900, 2_100),
+            "it starts inside and ends past the segment"
+        );
         assert!(!duplicated.touch(1, 501, 600));
         assert!(!duplicated.touch(7, 1, 1_000_000));
     }

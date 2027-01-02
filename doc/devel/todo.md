@@ -520,7 +520,8 @@ removing a worktree loses no commit.
   model, the base-quality recalibration, the misplaced-read tables, the genetic groups and the
   quality correction: 587 failed a test before (63 of them only a checksum of a whole run's
   output), 672 do now; 41 tests added, tests only, no program code changed; 24 changes cannot
-  change a result and 181 are listed in the report, by file and line, and not closed. **Open,
+  change a result and 181 are listed in the report, by file and line; 66 of them were tried again
+  in January 2027 and 35 have a test now (`reports/reviews/deliberate_wrong_changes_2027-01.md`). **Open,
   for the owner** (report §4.1, §1.3, §1.2, §1.1): (1) **the misplacement fit stops at the first
   round whose log-likelihood falls**: fixed, entry below; (2) at three or more alleles the posterior differs from
   the integral over every allele's frequency by up to 0.37 on small shallow cohorts, the call

@@ -1062,6 +1062,16 @@ mod tests {
             subtract_spans(&list(&before[..2]), &list(&after)),
             list(&[span(0, 121, 126), span(0, 151, 159)])
         );
+        // What is left of the ground is one base at its end, or all but that base.
+        for (after, flank) in [
+            (span(0, 1, 99), span(0, 100, 100)),
+            (span(0, 100, 100), span(0, 1, 99)),
+        ] {
+            assert_eq!(
+                subtract_spans(&list(&before[..1]), &list(&[after])),
+                list(&[flank])
+            );
+        }
         assert!(subtract_spans(&list(&before), &list(&before)).is_empty());
     }
 

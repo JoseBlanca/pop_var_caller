@@ -446,4 +446,33 @@ mod tests {
             Err(ReadStrayParametersError::UnknownClass { .. })
         ));
     }
+
+    /// **A share above one half or a chance outside 0 to 1 is refused**: the first would say most
+    /// of a library's reads are another sample's, the second has no logarithm.
+    #[test]
+    fn a_share_or_a_chance_out_of_range_is_refused() {
+        let refused = |share: f64, chance: f64| {
+            let mut group = read_group_row(0, "a", Some(1e-4));
+            group.foreign_share = Some(share);
+            let section = Misplacement {
+                read_groups: vec![group],
+                classes: vec![class_row("a", 0, 2, "elsewhere", chance)],
+            };
+            ReadStrayParameters::from_section(&section, &[("a", &[ReadGroupId(0)])]).err()
+        };
+        assert!(refused(0.5, 1.0).is_none());
+        assert!(matches!(
+            refused(0.51, 0.2),
+            Some(ReadStrayParametersError::ShareOutOfRange { .. })
+        ));
+        for chance in [1.01, -0.01, f64::NAN] {
+            assert!(
+                matches!(
+                    refused(0.01, chance),
+                    Some(ReadStrayParametersError::ChanceOutOfRange { .. })
+                ),
+                "a chance of {chance}"
+            );
+        }
+    }
 }
