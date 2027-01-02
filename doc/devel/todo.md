@@ -500,8 +500,8 @@ removing a worktree loses no commit.
     chain swaps state; the exact two-state form is the recommendation. Also: the emission file
     stays behind when the segment fit fails (`src/cli/call_from_psps.rs`); the mode needs a
     command-line option (three readiness points in the review).
-  - *both stored oracle baselines are stale* (`code_quality_oracle.baseline` 59 of 69 outputs,
-    `promote_ng_oracle.baseline` 7 of 7): re-record the first on a quiet laptop; delete the second.
+  - ~~*both stored oracle baselines are stale*~~: done 2027-01-02, `code_quality_oracle.baseline`
+    recorded again and `promote_ng_oracle` deleted (topic 21).
     `scripts/precommit-check.sh` is the only thing that compiles the `dhat-heap` and
     `bench-fixtures` code, and could not pass from at least 2026-12-01 until now: run it before
     each merge to `main`.
@@ -801,7 +801,9 @@ removing a worktree loses no commit.
   §10.2 has the figures). It replaced each sample's own maximum, which put outbred simulated
   samples at 0.2x at F up to 0.29 and one at 0.05x at 0.99, and the two-read floor built before it
   the same day; the joint fit was measured as a fallback and found inflated by the groups
-  (`the_joint_fits_coefficient_for_shallow_samples_in_groups`). Tomato: three samples move from 0,
+  (2,000,000 drawn positions of outbred samples: without groups 0.003 on average at 3 reads a
+  position, and 0, 0.03, 0.04 and 0.10 at 0.2 reads, each ± about 0.09; at F_ST 0.25, 0.18 on
+  average at 3 reads and 0.12 to 0.25 at 0.2 reads). Tomato: three samples move from 0,
   0.23 and 0.57 to about 0.9, where the joint fit puts them; the median moves from 0.99 to 0.96.
 - **uneven depth and the axes, left as is (owner, 2026-12-21), revisit if a real mixed-depth cohort
   shows a false split:** the rule that keeps axes above noise assumes

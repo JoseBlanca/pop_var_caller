@@ -38,7 +38,7 @@ machine **run `cargo` directly**, and expect two differences:
   — the container build points `CARGO_TARGET_DIR` at the second, so the two
   trees can hold different builds of the same example at once. **A script that
   looks for a built binary must check both and take the newer**, which is what
-  `scripts/ng_str_library_survey.sh` does;
+  `scripts/ng_mode_equivalence_oracle.sh` does;
 - `cargo` writes to `~/.cargo` and `~/.rustup` as usual, which the
   containerised run does not.
 
