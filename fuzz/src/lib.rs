@@ -12,8 +12,8 @@ use std::sync::OnceLock;
 use clap::Parser;
 use pop_var_caller::cli::{
     Cli, DevCommand, PopVarCallerCommand, run_call_from_alignments, run_call_from_psps,
-    run_estimate_contamination, run_estimate_parameters, run_generate_psps, run_inspect_psp,
-    run_repeat_catalog, run_typed_regions,
+    run_detect_segments, run_estimate_contamination, run_estimate_parameters, run_generate_psps,
+    run_inspect_psp, run_repeat_catalog, run_resume_calling, run_typed_regions,
 };
 
 /// A file of the fixture `make_fixture.sh` built.
@@ -121,12 +121,16 @@ pub fn pvc(arguments: &[&str]) {
             run_call_from_alignments(&args).map_err(drop)
         }
         PopVarCallerCommand::CallFromPsps(args) => run_call_from_psps(&args).map_err(drop),
+        PopVarCallerCommand::ResumeCalling(args) => run_resume_calling(&args).map_err(drop),
         PopVarCallerCommand::GeneratePsps(args) => run_generate_psps(&args).map_err(drop),
         PopVarCallerCommand::EstimateParameters(args) => {
             run_estimate_parameters(&args).map_err(drop)
         }
         PopVarCallerCommand::Dev(DevCommand::InspectPsp(args)) => {
             run_inspect_psp(&args).map_err(drop)
+        }
+        PopVarCallerCommand::Dev(DevCommand::DetectSegments(args)) => {
+            run_detect_segments(&args).map_err(drop)
         }
         PopVarCallerCommand::Dev(DevCommand::TypeRegions(args)) => {
             run_typed_regions(&args).map_err(drop)
