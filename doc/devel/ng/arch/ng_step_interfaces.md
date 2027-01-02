@@ -25,13 +25,12 @@ impl, hold the rest fixed, measure the whole pipeline against gold/silver/synthe
 2. **Step traits** — one per swappable step, so implementations are interchangeable
    behind the same signature.
 
-Two traits already exist and this design builds on them, not around them:
+Two traits existed when this was written, and this design builds on them, not around them:
 `ReadLikelihoodModel` (`d9e7b076:src/ssr/cohort/read_model`)
 is step 7 for STR; `GenotypeEmModel`
 (`d9e7b076:src/var_calling/posterior_engine.rs`)
-is step 9. The ng work generalises the rest to the same shape. (The crate-level
-`src/genotype_em/` hoist for that trait is still pending — it lives in
-`posterior_engine.rs` today.)
+is step 9. The ng work generalises the rest to the same shape. (Both went with the older caller on
+2026-09-13.)
 
 ---
 

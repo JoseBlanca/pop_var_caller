@@ -44,12 +44,6 @@ stops at every STR segment.
 spellings, and a read model that allows for stutter — a copy of the motif gained or lost while the
 library was made.
 
-**Calling both paths over STR segments.** *Experimental, behind `--tract-calling both`.* The generic
-path calls the whole callable genome, STR segments included, and the STR path calls the STR
-segments in parallel; at the end the generic call is kept on generic regions, and on each STR
-segment the two calls are compared and combined (`tract_dual_path.md`). With the default,
-`tract-only`, each STR segment is called by the STR path alone.
-
 ## After calling: refinement, fill and phase
 
 *Agreed with the owner on 2026-11-03. "Imputation" in the literature covers both of the first two

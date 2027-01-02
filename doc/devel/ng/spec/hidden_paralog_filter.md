@@ -519,10 +519,10 @@ Per entry, in spill order, with its ratio from pass two:
 - **flagged** ⇔ the ratio is finite and its posterior is at or above the windowed cut (§3.3), or,
   at a window of 0, its tail FDR is at or below the target
   (`flags`, `calibrate.rs` (`d9e7b076:src/var_calling/paralog_filter/calibrate.rs`));
-- **dropped** if flagged and `--paralog-filter-tag` is not given: the line is not written and
+- **dropped** if flagged and `--hidden-dup-tag` is not given: the line is not written and
   the drop is counted;
-- **tagged** if flagged and the flag is given: the `FILTER` column becomes `hiddenParalog`, or
-  `<existing>;hiddenParalog` where the record already carried a filter, and the line is written;
+- **tagged** if flagged and the flag is given: the `FILTER` column becomes `hiddenDup`, or
+  `<existing>;hiddenDup` where the record already carried a filter, and the line is written;
 - **written unchanged** otherwise — except that every scored record, flagged or not, gains two
   INFO fields.
 
@@ -531,7 +531,7 @@ Per entry, in spill order, with its ratio from pass two:
 ```text
 ##INFO=<ID=PARALOG_LR,Number=1,Type=Float,Description="Log likelihood ratio of a hidden paralog over a real variant, from coverage and allele balance across samples">
 ##INFO=<ID=PARALOG_POST,Number=1,Type=Float,Description="Posterior probability that this locus is a hidden paralog, under the paralog rate fitted around it (over the whole run where --hidden-dup-window is 0)">
-##FILTER=<ID=hiddenParalog,Description="Better explained by a reference-collapsed duplication than by a variant; tail FDR at or below the run's target">
+##FILTER=<ID=hiddenDup,Description="Better explained by a reference-collapsed duplication than by a variant; tail FDR at or below the run's target">
 ```
 
 `PARALOG_POST` is the id [`vcf_output.md`](vcf_output.md) §6 reserved for this document. In a
@@ -577,8 +577,8 @@ model was rejected, each with its reason; π, the cut, and whether the EM conver
 
 | flag | default | meaning |
 |---|---|---|
-| `--paralog-fdr <f>` | `0.01` | the target false-discovery rate among the records removed; `0` turns the filter off |
-| `--paralog-filter-tag` | off | keep flagged records, on the `hiddenParalog` filter, instead of dropping them |
+| `--hidden-dup-fdr <f>` | `0.01` | the target false-discovery rate among the records removed; `0` turns the filter off |
+| `--hidden-dup-tag` | off | keep flagged records, on the `hiddenDup` filter, instead of dropping them |
 | `--hidden-dup-window <BASES>` | `50000` | added 2026-10-22, default raised from `0` (owner, 2026-10-23): estimate π per window of this width rather than once for the genome; `0` is the one genome-wide π. See `src/paralog/windowed_prior.rs` |
 
 Both on `call-from-psps` and `call-from-alignments`
@@ -588,7 +588,7 @@ under an `Advanced` heading beside the merge's knobs. The window and histogram p
 compiled defaults until a measurement says one needs to move.
 
 **Off means the spill is never created and the sink is the VCF writer**, so a run with
-`--paralog-fdr 0` is the run before this work, byte for byte.
+`--hidden-dup-fdr 0` is the run before this work, byte for byte.
 
 ### 3.7 The types
 
@@ -883,7 +883,7 @@ should mostly agree — and reports the difference rather than chasing it.
 
 - **Bit-identical ratios**: ng's copied scorer against production's on identical synthetic
   inputs, over the copied tests and a randomised differential.
-- **Off is byte-identical**: `--paralog-fdr 0` reproduces the pre-filter VCF on the run fixtures
+- **Off is byte-identical**: `--hidden-dup-fdr 0` reproduces the pre-filter VCF on the run fixtures
   and the tomato slice.
 - **Unflagged is byte-identical**: filter on at an unreachable target, the two INFO keys **and
   the filter's four header lines** stripped, equals the filter-off file. The four are the
@@ -897,7 +897,7 @@ should mostly agree — and reports the difference rather than chasing it.
   way, because what it is really asserting is that **the filter changes no record it does not
   flag**, and the header is not a record.
 - **Tag equals drop plus the tagged**: the drop-mode file is the tag-mode file with every
-  `hiddenParalog` line removed.
+  `hiddenDup` line removed.
 - **Mode equivalence with the filter on**: direct mode and psp mode produce the same file
   ([`scripts/ng_mode_equivalence_oracle.sh`](../../../../scripts/ng_mode_equivalence_oracle.sh)).
 - **The spill round-trips**: encode → decode equality on entries with absent pairs, `NaN`

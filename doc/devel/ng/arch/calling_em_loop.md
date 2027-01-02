@@ -53,10 +53,11 @@ src/calling/
 family beside `mod.rs` (`candidate_alleles.rs`, `locus_evidence.rs`, `frozen_parameters.rs`,
 `scratch.rs`, `locus_inference.rs`), with `mod.rs` holding only the module map and re-exports.
 There is no `discovery.rs`: allele discovery runs as a pre-pass inside candidate selection
-(`nominate_discovered_sequences`, called by `select_ssr`), so the loop has two levels, frequency and
-slippage, not three. And `assignment.rs` was never built; `inference/` holds `mod.rs`,
-`summarise_condition.rs` (its tests under `summarise_condition/tests/`),
-`repeat_tract_parameters.rs` and `slippage_refit.rs`.*
+(`nominate_discovered_sequences`, called by `select_ssr`), and the slippage rounds of §6.1 were
+built, measured and deleted (owner, 2026-11-28), so the loop has one level, frequency, not three. And
+`assignment.rs` was never built; `inference/` holds `mod.rs`, `summarise_condition.rs` (its tests
+under `summarise_condition/tests/`), `repeat_tract_parameters.rs` and `exact_posterior/`, which calls
+ordinary sites without the loop ([`../spec/calling_exact_posterior.md`](../spec/calling_exact_posterior.md)).*
 
 Two homes, and the split is deliberate. The **calling-only** vocabulary of §2 lives at the
 `calling/` level, re-exported from `calling/mod.rs`. The **scalars other steps also name** seed `src/types.rs`: `AlleleId(pub u16)`
@@ -215,6 +216,9 @@ pub struct CallingLoopConfig {
 }
 ```
 
+*As built, `slippage_refit` and `discovery` are not fields either (§6). Two switches are:
+`exact_posterior_at_two_allele_sites` and `minor_alleles_together_at_multi_allele_sites`, both on.*
+
 **The allele cap was a field here and is not** (2026-08-25). It belongs to candidate selection,
 which now exists: `CandidateSelectionConfig` carries the cap and the support bar together, and
 `DEFAULT_MAX_CANDIDATE_ALLELES` is a `MaxCandidateAlleles` — a newtype refusing anything below
@@ -337,6 +341,10 @@ merge's allele indices onto the new dense ids, and per covering sample the reads
 dropped — the last being the `q_sum_other` the SNP/indel row needs and nothing else produces.
 
 ## 6. The STR path
+
+*Neither type below is in the code. The slippage rounds (§6.1) were built, measured and deleted on
+2026-11-28 (spec §5.1), and discovery (§6.2) runs in every run, once, inside candidate selection
+(spec §4), with its bar in `SsrSelectionConfig::discovery_bar`.*
 
 ### 6.1 The slippage rounds — spec Q2's three pull-back strengths, one code path
 

@@ -167,8 +167,8 @@ recorded whole, the satellite cap and the bundle radius stop being properties of
 pure filters over stored spans — a reader may choose any value of either (§4.2). Only the copy floor,
 the period range and the minimum flank still bound anything.
 
-*If the memory ever bites*, `scan_windowed` and `WindowCursor` are the drop-in (`tandem_repeat.rs`),
-and the margin, the attribution rule and the cap on whole capture all come back with them. It is a
+*If the memory ever bites*, a scan in windows is the alternative (`scan_windowed` and `WindowCursor`
+were it when this was written, and have been removed), and the margin, the attribution rule and the cap on whole capture all come back with them. It is a
 contained swap, not a redesign — but it is a worse file, so it is the fallback and not the plan.
 
 ### 2.4 Concurrency: as little as it takes

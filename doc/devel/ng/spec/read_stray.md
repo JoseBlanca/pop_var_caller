@@ -946,6 +946,6 @@ Settled 2026-12-13; the owner delegated them. Each names the measurement that wo
 | first pass | `src/base_quality_recalibration/` | also measures `B` and the top MAPQ |
 | the fit's sites | deep samples: the census's site sample, gathered by `src/run/misplacement_sites.rs` and fitted in `src/cli/estimate_parameters/misplacement.rs`; shallow cohort samples: the first pass, run by `estimate-parameters` (`src/cli/estimate_parameters/inbreeding_segments.rs`, `src/calling/local_inbreeding/first_pass.rs`) | keeps each sample's reads by class at two-allele SNP sites |
 | genetic groups | not built: removed on `principled` 2026-12-14 (§3.3, amendment of 2026-12-20); the pooled `frequency_without_sample_unbounded` (`src/parameter_estimation/leave_one_out.rs`) stands in | will supply the leave-one-out group frequency |
-| writing a section into `--parameters` | `with_autozygosity`, `write_replacing` (`autozygosity.rs`) | the same for `[misplacement]` |
+| writing a section into `--parameters` | `write_replacing` (`src/cli/run_output.rs`) | the same for `[misplacement]` |
 | contamination fit | `src/parameter_estimation/joint/contamination.rs`, `fit.rs:2178` | unchanged; `s` fills the other branch |
 | prototypes | `tmp/rs/em_fit.py`, `em_extract.py`, `tomato_*.py` | the EM and the floor rule, to port |
