@@ -1,0 +1,320 @@
+diff --git a/src/calling/evidence_shaping.rs b/src/calling/evidence_shaping.rs
+index f4c660c6..82196840 100644
+--- a/src/calling/evidence_shaping.rs
++++ b/src/calling/evidence_shaping.rs
+@@ -585,6 +585,7 @@ impl SsrEvidenceScratch {
+                     // Empty on the STR path, which does not phase: a tract is one record, so
+                     // the witness already says whether a read spanned it.
+                     chain_ids: Vec::new(),
++                    diag_reads: Vec::new(),
+                 });
+             }
+             for partial in &sample.partials {
+@@ -609,6 +610,7 @@ impl SsrEvidenceScratch {
+                     placed_left: 0,
+                     num_low_quality: 0,
+                     chain_ids: Vec::new(),
++                    diag_reads: Vec::new(),
+                 });
+             }
+         }
+diff --git a/src/locus_generation/mod.rs b/src/locus_generation/mod.rs
+index 6afbdb8f..6a482810 100644
+--- a/src/locus_generation/mod.rs
++++ b/src/locus_generation/mod.rs
+@@ -554,6 +554,8 @@ pub fn has_unknown_base(shown: &[u8]) -> bool {
+ /// `read_witness` by construction (spec §6).
+ #[derive(Debug, Clone, PartialEq)]
+ pub struct SequenceObservation {
++    /// DIAGNOSIS ONLY: each read's own ln(1 - d).
++    pub diag_reads: Vec<(ChainId, f64)>,
+     /// The observed bases — allele content, in **read** coordinates.
+     pub bases: Box<[u8]>,
+     /// How much of the locus a read of this sequence spanned. **Part of the
+diff --git a/src/locus_generation/pileup/clipped_snp_evidence.rs b/src/locus_generation/pileup/clipped_snp_evidence.rs
+index 0948fd86..4b323b41 100644
+--- a/src/locus_generation/pileup/clipped_snp_evidence.rs
++++ b/src/locus_generation/pileup/clipped_snp_evidence.rs
+@@ -413,6 +413,7 @@ fn add_to_locus(locus: &mut SampleLocusObservations, candidate: &ClippedCandidat
+                     placed_left: 0,
+                     num_low_quality: 0,
+                     chain_ids: Vec::new(),
++                    diag_reads: Vec::new(),
+                 },
+             );
+             at
+diff --git a/src/locus_generation/pileup/fast_column.rs b/src/locus_generation/pileup/fast_column.rs
+index 67f5e0cd..054b4af9 100644
+--- a/src/locus_generation/pileup/fast_column.rs
++++ b/src/locus_generation/pileup/fast_column.rs
+@@ -149,6 +149,7 @@ struct PlainObservation {
+     /// This lane used to fill it only for a read whose base differed, matching the general
+     /// path's old rule.
+     chain_ids: Vec<ChainId>,
++    diag_reads: Vec<(ChainId, f64)>,
+ }
+ 
+ /// The buffers the fast lane reuses column to column, so an ordinary column allocates only
+@@ -446,6 +447,7 @@ pub(super) fn try_ordinary_column(
+                     misplacement: crate::types::MisplacementTally::default(),
+                     classes: crate::read::read_class::ReadClassTally::default(),
+                     chain_ids: Vec::new(),
++                    diag_reads: Vec::new(),
+                 });
+                 scratch.observations.len() - 1
+             }
+@@ -459,6 +461,7 @@ pub(super) fn try_ordinary_column(
+         observation.low_quality += u32::from(read.low_quality);
+         observation.mapq_sum += mapq;
+         observation.mapq_sum_sq += u64::from(mapq) * u64::from(mapq);
++        observation.diag_reads.push((read.chain_id, read.ln_placed));
+         let read_misplacement = crate::types::MisplacementTally::of_read(read.ln_placed);
+         observation.misplacement.add(&read_misplacement);
+         observation
+@@ -547,6 +550,7 @@ pub(super) fn try_ordinary_column(
+                 placed_left: o.placed_left,
+                 num_low_quality: o.low_quality,
+                 chain_ids: std::mem::take(&mut o.chain_ids),
++                diag_reads: std::mem::take(&mut o.diag_reads),
+             }
+         })
+         .collect();
+diff --git a/src/locus_generation/pileup/open_record.rs b/src/locus_generation/pileup/open_record.rs
+index a4f10290..939964d0 100644
+--- a/src/locus_generation/pileup/open_record.rs
++++ b/src/locus_generation/pileup/open_record.rs
+@@ -546,6 +546,7 @@ pub(super) struct KeyedObservation {
+     /// per position, over the whole genome rather than at the positions where something
+     /// varies. It is a departure from production.
+     pub chain_ids: Vec<ChainId>,
++    pub diag_reads: Vec<(ChainId, f64)>,
+ }
+ 
+ /// One in-flight allele bucket inside an `OpenPileupRecord`.
+@@ -1039,6 +1040,7 @@ impl OpenPileupRecord {
+                         support: AlleleSupportStats::default(),
+                         classes: crate::read::read_class::ReadClassTally::default(),
+                         chain_ids: Vec::new(),
++                        diag_reads: Vec::new(),
+                     });
+                     // Pushed in the same step as the observation it describes, so the two
+                     // stay index-for-index.
+@@ -1059,6 +1061,13 @@ impl OpenPileupRecord {
+             // change: what a read's id is now used for is to say that it *was here*, and a
+             // read that agreed with the reference was here just as much as one that did not.
+             observation.chain_ids.push(state.chain_id);
++            {
++                let m = &state.contribution.misplacement;
++                observation.diag_reads.push((
++                    state.chain_id,
++                    m.likely_misplaced_ln_placed + m.doubtful_ln_placed + m.other_ln_placed,
++                ));
++            }
+         }
+         for observation in &mut observations {
+             observation.chain_ids.sort_unstable();
+@@ -1617,6 +1626,7 @@ impl OpenPileupRecord {
+                     placed_left,
+                     num_low_quality: low_quality,
+                     chain_ids: observation.chain_ids,
++                    diag_reads: observation.diag_reads,
+                 }
+             })
+             .collect();
+diff --git a/src/locus_generation/ssr/tally.rs b/src/locus_generation/ssr/tally.rs
+index 3f2e3463..160ca0c9 100644
+--- a/src/locus_generation/ssr/tally.rs
++++ b/src/locus_generation/ssr/tally.rs
+@@ -154,6 +154,7 @@ pub(super) fn tally<'a>(
+                     num_low_quality: 0,
+                     // The STR path does not phase — there is no chain id to fold (spec §3).
+                     chain_ids: Vec::new(),
++                    diag_reads: Vec::new(),
+                     flank_deletion,
+                     held_flank,
+                 }
+diff --git a/src/psp/record.rs b/src/psp/record.rs
+index ff1d7570..0095221c 100644
+--- a/src/psp/record.rs
++++ b/src/psp/record.rs
+@@ -1126,6 +1126,7 @@ pub fn encode_record_body_reusing(
+     }
+     for (at, observation) in observations.iter().enumerate() {
+         let SequenceObservation {
++            diag_reads: _,
+             bases,
+             read_witness,
+             read_group,
+@@ -1546,6 +1547,7 @@ pub fn decode_record_body(
+             classes: crate::read::read_class::ReadClassSplit::none(),
+             // Filled after the held flanks, from the record's own list.
+             num_low_quality: 0,
++            diag_reads: Vec::new(),
+             chain_ids,
+         });
+     }
+diff --git a/src/read/misplacement.rs b/src/read/misplacement.rs
+index f4eb8214..db1cd8ea 100644
+--- a/src/read/misplacement.rs
++++ b/src/read/misplacement.rs
+@@ -722,6 +722,52 @@ impl MisplacementLookahead {
+         } else {
+             unexplained
+         };
++        let diag = diag();
++        let ref_hom_part = if diag.no_ref_hom { 0.0 } else { 1.0 };
++        let plain: f64 = differences
++            .iter()
++            .filter(|&&difference| !self.explained(difference))
++            .map(|&(position, _)| confirmation_at(table, self.reads_at(position)))
++            .sum();
++        let unexplained = plain + ref_hom_part * (unexplained - plain);
++        if let Some((lo, hi)) = diag.trace
++            && held.read.alignment_start <= hi
++            && held.read.alignment_end >= lo
++        {
++            let mut line = String::new();
++            for &(at, base) in differences {
++                let shown = self.differences.get(&(at, base)).copied().unwrap_or(0);
++                line += &format!(
++                    "{at}{}:{shown}/{}{};",
++                    b"ACGT"[base as usize] as char,
++                    self.reads_at(at),
++                    if self.explained((at, base)) { "" } else { "!" }
++                );
++            }
++            line += "\trefhom=";
++            for (&(at, base), &shown) in &self.differences {
++                if covered.binary_search(&at).is_ok()
++                    && !differences.iter().any(|&(d, _)| d == at)
++                    && column_calls_homozygous_variant(
++                        f64::from(shown),
++                        f64::from(self.reads_at(at).saturating_sub(1)),
++                    )
++                {
++                    line += &format!(
++                        "{at}{}:{shown}/{};",
++                        b"ACGT"[base as usize] as char,
++                        self.reads_at(at)
++                    );
++                }
++            }
++            eprintln!(
++                "WEIGH\t{}\trg{}\t{}-{}\tmapq={}\trev={}\tk={unexplained:.3}\tplain={plain:.3}\tL={counted:.1}\td={:.5}\tas_aligned={from}-{to}\t{line}\tbq={}",
++                held.read.qname, held.read.read_group.0, held.read.alignment_start,
++                held.read.alignment_end, held.read.mapq, held.read.is_reverse_strand,
++                1.0 - self.model.ln_placed_unseen(unexplained, counted).exp(),
++                held.read.bq_baq.iter().map(|&q| (q.min(60) + 33) as char).collect::<String>(),
++            );
++        }
+         // **The read's chance of having come from elsewhere travels beside it**, and the
+         // likelihood weighs the read by it (`read_likelihoods.md` §2.1). **Its error keeps that
+         // chance as a floor, up to one in a thousand** ([`error_floor_from_misplacement`]).
+@@ -738,7 +784,11 @@ impl MisplacementLookahead {
+             // copy the aligner could not see, `d`, and its error is the base error floored at
+             // `min(d, 1/1000)`. Calling adds the aligner's copies through the misplacement table.
+             ReadStray::On => {
+-                read.ln_placed = self.model.ln_placed_unseen(unexplained, counted);
++                read.ln_placed = if diag.no_d {
++                    0.0
++                } else {
++                    self.model.ln_placed_unseen(unexplained, counted)
++                };
+                 read.mq_log_err = error_floor_from_misplacement(
+                     f64::NEG_INFINITY,
+                     self.model.ln_misplaced_unseen(unexplained, counted),
+@@ -857,6 +907,23 @@ impl MisplacementLookahead {
+     }
+ }
+ 
++struct Diag {
++    no_d: bool,
++    no_ref_hom: bool,
++    trace: Option<(u32, u32)>,
++}
++fn diag() -> &'static Diag {
++    static D: std::sync::OnceLock<Diag> = std::sync::OnceLock::new();
++    D.get_or_init(|| Diag {
++        no_d: std::env::var("DIAG_NO_D").is_ok(),
++        no_ref_hom: std::env::var("DIAG_NO_REFHOM").is_ok(),
++        trace: std::env::var("DIAG_WEIGH").ok().map(|v| {
++            let (a, b) = v.split_once('-').unwrap();
++            (a.parse().unwrap(), b.parse().unwrap())
++        }),
++    })
++}
++
+ /// The largest chance of having come from elsewhere that a read's error is floored at: one in a
+ /// thousand, as a natural log.
+ pub const LN_ERROR_FLOOR_CAP: f64 = -6.907_755_278_982_137;
+diff --git a/src/run/cohort_merge/build.rs b/src/run/cohort_merge/build.rs
+index bf137758..fe373181 100644
+--- a/src/run/cohort_merge/build.rs
++++ b/src/run/cohort_merge/build.rs
+@@ -1580,6 +1580,15 @@ fn weakest_error_phred(records: &[SampleLocusObservations], sightings: &[ReadSig
+     error_phred_of_mean_ln_error(weakest)
+ }
+ 
++fn diag_share() -> u8 {
++    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
++    *MODE.get_or_init(|| match std::env::var("DIAG_SHARE").as_deref() {
++        Ok("exact") => 1,
++        Ok("expected") => 2,
++        _ => 0,
++    })
++}
++
+ /// One read's share of the sequences it showed across the locus — the division
+ /// [`AlleleSupport`] documents.
+ ///
+@@ -1670,6 +1679,50 @@ fn share_of_one_read(
+             sequence.misplacement.total_ln_placed() / f64::from(sequence.num_obs)
+         })
+         .fold(0.0, f64::min);
++    let weakest_mean_ln_placed = match diag_share() {
++        0 => weakest_mean_ln_placed,
++        // The read's own chance, the lower of its two mates' where both are there.
++        1 => sightings
++            .iter()
++            .flat_map(|sighting| {
++                records[sighting.record as usize].observations[sighting.sequence as usize]
++                    .diag_reads
++                    .iter()
++                    .filter(|(read, _)| *read == sighting.read)
++                    .map(|&(_, ln)| ln)
++            })
++            .fold(0.0, f64::min),
++        // The read's expected chance given every sighting: a group a sighting holds no read of
++        // cannot be this read's.
++        _ => {
++            let sums = || {
++                sightings.iter().map(|sighting| {
++                    let sequence = &records[sighting.record as usize].observations
++                        [sighting.sequence as usize];
++                    (sequence.num_obs, sequence.misplacement)
++                })
++            };
++            let likely_possible = sums().all(|(_, m)| m.likely_misplaced_reads > 0);
++            let doubtful_possible = sums().all(|(_, m)| m.doubtful_reads > 0);
++            let chance = sums()
++                .map(|(reads, m)| {
++                    let groups = m.groups(reads);
++                    let mut total = 0.0;
++                    for (at, (n, mean)) in groups.into_iter().enumerate() {
++                        if n > 0
++                            && (at == 2
++                                || (at == 0 && likely_possible)
++                                || (at == 1 && doubtful_possible))
++                        {
++                            total += f64::from(n) / f64::from(reads) * -f64::exp_m1(mean);
++                        }
++                    }
++                    total
++                })
++                .fold(0.0, f64::max);
++            f64::ln_1p(-chance).max(-30.0)
++        }
++    };
+     share.misplacement = crate::types::MisplacementTally::of_read(weakest_mean_ln_placed);
+     share
+ }
