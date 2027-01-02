@@ -395,6 +395,77 @@ fn a_pieces_evidence_is_what_the_files_hold() {
     assert!(!evidence.sites.iter().any(|it| it.position == WEAK + 1));
 }
 
+/// **What a window of few reads says**, in a contig of 3 windows. In the first both samples have 20 reads
+/// a base, and the second sample a heterozygote: the first sample, which stores nothing at that base,
+/// has its reads there as the reference's. In the next window 30 bases have reads, too few for a
+/// depth. In the last there is one read a base, which would show a heterozygote half of the times.
+#[test]
+fn windows_of_few_reads_have_no_depth_and_reveal_little() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let contigs = [b"ACGT".repeat(375)];
+    let bases = &contigs[0];
+    let info = write_reference(&directory.path().join("reference.fa"), &contigs);
+    let mut readers: Vec<SegmentSummaryReader> = [false, true]
+        .into_iter()
+        .enumerate()
+        .map(|(sample, heterozygote)| {
+            let mut gatherer = SegmentSummaryGatherer::new();
+            let offer =
+                |gatherer: &mut SegmentSummaryGatherer, first: usize, end: usize, reads: f64| {
+                    let mut one = locus(0, first as u32, &bases[first..end]);
+                    one.kind = LocusKind::Ssr(SsrDetail {
+                        motif: Motif::new(b"AT").expect("a motif"),
+                        left_flank: Box::default(),
+                        right_flank: Box::default(),
+                    });
+                    one.observations = vec![seen(&bases[first..end], reads)];
+                    gatherer.offer(&one);
+                };
+            offer(&mut gatherer, 0, 100, 20.0);
+            if heterozygote {
+                let mut one = locus(0, 100, &bases[100..101]);
+                one.kind = LocusKind::Generic;
+                one.observations = vec![seen(b"A", 10.0), seen(b"C", 10.0)];
+                gatherer.offer(&one);
+            } else {
+                offer(&mut gatherer, 100, 101, 20.0);
+            }
+            for first in (101..500).step_by(57) {
+                offer(&mut gatherer, first, first + 57, 20.0);
+            }
+            offer(&mut gatherer, 500, 530, 20.0);
+            for first in (1_000..1_500).step_by(100) {
+                offer(&mut gatherer, first, first + 100, 1.0);
+            }
+            let path = directory.path().join(format!("S{sample}.psp"));
+            let mut writer = PspWriter::create(&path, header_of(sample, &info)).expect("a header");
+            writer.push(&a_record(0, 1, 1)).expect("a record");
+            let _ = writer
+                .finish_with_trailer_in_parts(&[b"", &gatherer.finish()])
+                .expect("it seals");
+            SegmentSummaryReader::open(&path).expect("the summary opens")
+        })
+        .collect();
+    let piece = Piece {
+        contig: ContigId(0),
+        blocks: 0..1,
+        core: 0..1,
+    };
+    let depths = vec![Some(OneCopyDepth::for_tests(20.0, 0.05)); 2];
+    let table = ReadLikelihoodTable::new();
+    let evidence = read_piece(&mut readers, &piece, bases, &depths, &table).expect("it reads");
+    let [without, with] = &evidence.samples[..] else {
+        panic!("two samples");
+    };
+    assert_eq!(evidence.sites.len(), 1);
+    assert_eq!((without.reads[0], with.reads[0]), ([20, 0], [10, 10]));
+    assert!((without.relative_depth[0] - 1.0).abs() < 0.05);
+    assert_eq!(without.covered, [500, 30, 500]);
+    assert!(without.relative_depth[1].is_nan());
+    assert!((without.revealing_bases[0] - 500.0).abs() < 1.0);
+    assert!((without.revealing_bases[2] - 250.0).abs() < 10.0);
+}
+
 /// The command's arguments over the cohort's psps, with `reference`.
 fn command(cohort: &OnDisk, reference: PathBuf, output: &str) -> DetectSegmentsArgs {
     DetectSegmentsArgs {
@@ -558,4 +629,37 @@ fn summaries_are_read_in_name_order_and_one_sample_twice_is_refused() {
     psps.push(psp_of(2, "d.psp"));
     let refused = open_the_summaries(&psps).expect_err("S2 is there twice");
     assert!(refused.to_string().contains("S2"), "{refused}");
+}
+
+/// **Psps of references whose contigs differ are not taken together**, and the error names two samples.
+#[test]
+fn psps_whose_contigs_differ_are_refused() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let mut readers: Vec<SegmentSummaryReader> = [50, 60]
+        .into_iter()
+        .enumerate()
+        .map(|(sample, units)| {
+            let reference = directory.path().join(format!("{sample}.fa"));
+            let info = write_reference(&reference, &[b"ACGT".repeat(units)]);
+            let path = directory.path().join(format!("S{sample}.psp"));
+            let mut writer = PspWriter::create(&path, header_of(sample, &info)).expect("a header");
+            writer.push(&a_record(0, 1, 1)).expect("a record");
+            let _ = writer
+                .finish_with_trailer_in_parts(&[b"", &SegmentSummaryGatherer::new().finish()])
+                .expect("it seals");
+            SegmentSummaryReader::open(&path).expect("the summary opens")
+        })
+        .collect();
+    let refused = detect_segments(
+        &mut readers,
+        &directory.path().join("0.fa"),
+        &DetectionSettings::default(),
+        |_| {},
+    )
+    .expect_err("their contigs differ");
+    assert!(
+        matches!(&refused, SegmentDetectionError::DifferentContigs { sample, other }
+            if sample == "S0" && other == "S1"),
+        "{refused}"
+    );
 }

@@ -773,4 +773,189 @@ mod tests {
         assert!(agreeing_others > 0.9);
         assert!((agreeing_others - against_others).abs() < 1e-6);
     }
+
+    /// A piece whose windows have these `likelihoods` by state, at a place where little starts.
+    fn a_piece(likelihoods: Vec<[f64; STATES]>) -> ChainScratch {
+        let windows = likelihoods.len();
+        ChainScratch {
+            emissions: likelihoods,
+            depth: vec![NO_DEPTH; windows],
+            depth_alone: vec![[1.0; DEPTHS]; windows],
+            places: vec![
+                PlaceMoves {
+                    starts: 0.001,
+                    ends: 0.05,
+                    cluster_starts: 0.001,
+                    cluster_ends: 0.25,
+                    patches: 0.5,
+                };
+                windows
+            ],
+            has_reads: vec![true; windows],
+            core: 0..windows,
+            ..ChainScratch::default()
+        }
+    }
+
+    /// A window that can only be in `states`, one as likely as another.
+    fn only(states: &[usize]) -> [f64; STATES] {
+        let mut likelihood = [1e-15; STATES];
+        for &state in states {
+            likelihood[state] = 1.0;
+        }
+        likelihood
+    }
+
+    /// **Where the reads say nothing, the genome is inbred as often as it is over the long run**, from
+    /// the first window to the last: inbred genome that ends at 1 window in 100, and starts at 3, is
+    /// three quarters of the whole.
+    #[test]
+    fn windows_that_say_nothing_are_inbred_as_often_as_the_genome() {
+        let mut piece = a_piece(vec![[1.0; STATES]; 50]);
+        for place in &mut piece.places {
+            (place.starts, place.cluster_starts) = (0.0, 0.0);
+        }
+        let moves = OneCopyMoves {
+            diverged_starts: 0.0,
+            ..MOVES
+        };
+        forward_backward(&mut piece, &moves);
+        for (window, posterior) in piece.posterior.iter().enumerate() {
+            let inbred = inbred_genome(posterior);
+            assert!((inbred - 0.75).abs() < 1e-9, "{inbred} at {window}");
+        }
+    }
+
+    /// **A distant chromosome is on both sides as often as the sample's genome is inbred**: three
+    /// times in four here, where its reads do not say which.
+    #[test]
+    fn a_distant_chromosome_is_on_both_sides_as_often_as_the_genome_is_inbred() {
+        let windows = (0..30).map(|window| match window {
+            10..20 => only(&[DIVERGED, FIXED]),
+            _ => only(&[INBRED, RANDOM]),
+        });
+        let mut piece = a_piece(windows.collect());
+        forward_backward(&mut piece, &MOVES);
+        let both = piece.posterior[15][FIXED];
+        assert!((both - 0.75).abs() < 1e-6, "{both}");
+    }
+
+    /// **Dense heterozygotes that look as much like a distant chromosome as like a patch of another
+    /// copy's reads are the patch where the genome is inbred**, which has no two chromosomes to differ;
+    /// elsewhere one is as likely as the other.
+    #[test]
+    fn a_cluster_inside_inbred_genome_is_another_copys() {
+        let dense_in = |around: usize| {
+            let windows = (0..30).map(|window| match window {
+                14..16 => only(&[DENSE.start + around, patch(0, around)]),
+                _ => only(&[around]),
+            });
+            let mut piece = a_piece(windows.collect());
+            // As often patches as not, and a patch at any share.
+            forward_backward(&mut piece, &MOVES);
+            let [dense, patch] =
+                [DENSE.start + around, patch(0, around)].map(|state| piece.posterior[15][state]);
+            dense / patch
+        };
+        assert!(dense_in(INBRED) < 0.1, "{}", dense_in(INBRED));
+        assert!(dense_in(RANDOM) > 1.0, "{}", dense_in(RANDOM));
+    }
+
+    /// **Dense heterozygotes are patches as often as the place says.**
+    #[test]
+    fn a_cluster_is_a_patch_as_often_as_the_place_says() {
+        let mut all = vec![DENSE.start + RANDOM];
+        all.extend((0..PATCH_SHARES).map(|share| patch(share, RANDOM)));
+        let windows = (0..30).map(|window| match window {
+            15 => only(&all),
+            _ => only(&[RANDOM]),
+        });
+        let mut piece = a_piece(windows.collect());
+        for place in &mut piece.places {
+            place.patches = 0.9;
+        }
+        forward_backward(&mut piece, &MOVES);
+        let dense = piece.posterior[15][DENSE.start + RANDOM];
+        assert!((dense - 0.1).abs() < 1e-6, "{dense}");
+    }
+
+    /// **The moves a sample is expected to have made are the ones it made**, where its windows leave no
+    /// doubt, and only those at windows that have reads and that the piece answers for.
+    #[test]
+    fn the_expected_moves_of_a_clear_path_are_its_moves() {
+        let path = |window: usize| match window {
+            10..20 | 24..30 => RANDOM,
+            20..24 => DENSE.start + RANDOM,
+            40..50 => FIXED,
+            60..70 => DIVERGED,
+            _ => INBRED,
+        };
+        let moves_of = |core: std::ops::Range<usize>, without_reads: &[usize]| {
+            let mut piece = a_piece((0..80).map(|window| only(&[path(window)])).collect());
+            piece.core = core;
+            for &window in without_reads {
+                piece.has_reads[window] = false;
+            }
+            forward_backward(&mut piece, &MOVES).1
+        };
+        let check = |found: &ExpectedMoves, expected: &ExpectedMoves| {
+            let all = |moves: &ExpectedMoves| {
+                let mut all = moves.in_state.to_vec();
+                all.extend([
+                    moves.inbred_ends,
+                    moves.random_ends,
+                    moves.diverged_starts,
+                    moves.diverged_ends,
+                    moves.cluster_starts,
+                    moves.crossings,
+                ]);
+                all
+            };
+            for (found, expected) in all(found).iter().zip(all(expected)) {
+                assert!((found - expected).abs() < 1e-3, "{found} {expected}");
+            }
+        };
+        let mut expected = ExpectedMoves {
+            inbred_ends: 1.0,
+            random_ends: 1.0,
+            diverged_starts: 2.0,
+            diverged_ends: 2.0,
+            cluster_starts: 1.0,
+            // To non-inbred and back, and to a distant chromosome on one side and back.
+            crossings: 4.0,
+            ..ExpectedMoves::default()
+        };
+        for window in 0..80 {
+            expected.in_state[path(window)] += 1.0;
+        }
+        check(&moves_of(0..80, &[]), &expected);
+        // The piece answers from window 15 to 45: one crossing, one start each of a cluster and of a
+        // distant chromosome. The start of the cluster is at a window without reads.
+        let mut expected = ExpectedMoves {
+            random_ends: 1.0,
+            diverged_starts: 1.0,
+            crossings: 1.0,
+            ..ExpectedMoves::default()
+        };
+        for window in (15..45).filter(|&window| window != 20) {
+            expected.in_state[path(window)] += 1.0;
+        }
+        check(&moves_of(15..45, &[20]), &expected);
+    }
+
+    /// **An inbred sample without heterozygotes does not speak against a distant chromosome in the
+    /// others**: it would have none though it carried it on both sides. One that is not inbred does.
+    #[test]
+    fn an_inbred_sample_says_little_of_a_distant_chromosome_in_the_others() {
+        let dense_lean = |genome: usize| {
+            let mut windows = vec![only(&[genome]); 41];
+            windows[20] = [1.0; STATES];
+            windows[20][DENSE].fill(1e-6);
+            let mut piece = a_piece(windows);
+            forward_backward(&mut piece, &MOVES);
+            piece.leans[20][0]
+        };
+        let (inbred, not_inbred) = (dense_lean(INBRED), dense_lean(RANDOM));
+        assert!(inbred > 0.9 && not_inbred < 0.01, "{inbred} {not_inbred}");
+    }
 }

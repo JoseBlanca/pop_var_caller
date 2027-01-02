@@ -1169,4 +1169,262 @@ mod tests {
         assert!(cost(mean) > 1.0, "{}", cost(mean));
         assert!(cost(0.008) < 0.25, "{}", cost(0.008));
     }
+
+    /// Stretches of 40 windows whose deviations these draws make, as [`deviations_of`] sums them up.
+    fn stretches(mut deviation: impl FnMut(usize, usize) -> f64) -> StretchDeviations {
+        (0..200)
+            .map(|stretch| {
+                let d: Vec<f64> = (0..40).map(|window| deviation(stretch, window)).collect();
+                let n = d.len() as f64;
+                let products: f64 = d.windows(2).map(|two| two[0] * two[1]).sum();
+                [
+                    (d.iter().sum::<f64>() / n.sqrt()) as f32,
+                    (d.iter().map(|d| d * d).sum::<f64>() / n) as f32,
+                    (products / (n - 1.0)) as f32,
+                ]
+            })
+            .collect()
+    }
+
+    /// **The scatter fitted is the one the depths have.** Independent windows of twice the variance
+    /// expected: each counts whole, and tells nothing of the next. Depths that hold for 4 windows, half of
+    /// whose variance they are: 2.5 windows count as one, and neighbours agree by 3 in 8.
+    #[test]
+    fn the_scatter_of_the_depth_is_fitted() {
+        let mut seed = 0u64;
+        let mut normal = || {
+            let mut uniform = || {
+                seed += 1;
+                ((crate::splitmix::splitmix64(seed) >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+            };
+            let (a, b) = (uniform(), uniform());
+            (-2.0 * ln(a)).sqrt() * crate::float::cos(std::f64::consts::TAU * b)
+        };
+        let twice = scatter_of(&mut stretches(|_, _| 2f64.sqrt() * normal())).expect("enough");
+        assert!((twice.variance_factor - 2.0).abs() < 0.2, "{twice:?}");
+        assert!(twice.windows_per_depth < 1.4, "{twice:?}");
+        assert!(twice.neighbours_alike < 0.1, "{twice:?}");
+        let mut level = 0.0;
+        let drifting = scatter_of(&mut stretches(|_, window| {
+            if window % 4 == 0 {
+                level = normal();
+            }
+            0.5f64.sqrt() * (level + normal())
+        }))
+        .expect("enough");
+        assert!((drifting.variance_factor - 1.0).abs() < 0.2, "{drifting:?}");
+        assert!(
+            (drifting.windows_per_depth - 2.5).abs() < 0.7,
+            "{drifting:?}"
+        );
+        assert!(
+            (drifting.neighbours_alike - 0.375).abs() < 0.1,
+            "{drifting:?}"
+        );
+    }
+
+    /// The rates after a round of `samples` samples that each leave `counts`, and the sums `parts`.
+    fn rates_after(
+        parts: RateParts,
+        counts: &SampleCounts,
+        samples: usize,
+    ) -> (CohortRates, SampleRates) {
+        let mut cohort = CohortRates {
+            diversity: 1e-3,
+            copy_divergence: 0.01,
+            duplication_start: 1e-6,
+            duplication_windows: 20.0,
+            own_over_shared_depth: f64::INFINITY,
+        };
+        let mut rates = vec![SampleRates::default(); samples];
+        let _ = update_from_parts(
+            &parts,
+            vec![counts.clone(); samples],
+            &mut cohort,
+            &mut rates,
+            &DetectionSettings::default(),
+        );
+        (cohort, rates[0])
+    }
+
+    /// **Inbred and non-inbred genome each end as often as they did**, over the time spent in each: 30
+    /// ends in 30,000 inbred windows, and 30 in 6,000 of the others.
+    #[test]
+    fn segments_end_as_often_as_they_did_in_their_own_genome() {
+        let mut counts = SampleCounts {
+            windows: 36_000.0,
+            ..SampleCounts::default()
+        };
+        counts.moves.in_state[INBRED] = 30_000.0;
+        counts.moves.in_state[RANDOM] = 6_000.0;
+        counts.moves.inbred_ends = 30.0;
+        counts.moves.random_ends = 30.0;
+        let (_, rates) = rates_after([0.0; 9], &counts, 1);
+        assert!((rates.moves.inbred_ends - 1e-3).abs() < 1e-4, "{rates:?}");
+        assert!((rates.moves.random_ends - 4e-3).abs() < 4e-4, "{rates:?}");
+    }
+
+    /// **False heterozygotes are fewer than the bases that vary**, though a sample that is not inbred, and
+    /// was taken as inbred, shows one at every base that does.
+    #[test]
+    fn false_heterozygotes_are_bounded_by_the_variation() {
+        let counts = SampleCounts {
+            windows: 2_000.0,
+            inbred_bases: 1e6,
+            false_heterozygotes: 1e4,
+            ..SampleCounts::default()
+        };
+        let (_, rates) = rates_after([0.0; 9], &counts, 1);
+        assert!(rates.false_heterozygote < 1e-3, "{rates:?}");
+    }
+
+    /// **The cohort's rates are what its samples show**: copies that differ at 4 bases in 100, and
+    /// duplications 50 windows long.
+    #[test]
+    fn copies_differ_and_duplications_last_as_the_samples_show() {
+        let counts = SampleCounts {
+            windows: 2_000.0,
+            differences: 4_000.0,
+            differing_bases: 100_000.0,
+            ..SampleCounts::default()
+        };
+        let mut parts = [0.0; 9];
+        (parts[3], parts[4]) = (50_000.0, 1_000.0);
+        let (cohort, _) = rates_after(parts, &counts, 10);
+        assert!((cohort.copy_divergence - 0.04).abs() < 1e-3, "{cohort:?}");
+        assert!(
+            (cohort.duplication_windows - 50.0).abs() < 1.0,
+            "{cohort:?}"
+        );
+    }
+
+    /// The sums over windows in which each of `samples` has one copy and the depth `depth_of` gives it.
+    fn windows_of_one_copy(
+        windows: usize,
+        samples: usize,
+        depth_of: impl Fn(usize, usize) -> f64,
+    ) -> Vec<WindowSums> {
+        let mut inbred: RoundedStates = [0; STATES];
+        inbred[INBRED] = 255;
+        let seen = super::super::evidence::SeenShare {
+            covered: 1.0,
+            revealed: 1.0,
+        };
+        (0..windows)
+            .map(|window| {
+                let mut all = WindowSums::default();
+                for sample in 0..samples {
+                    let depth = depth_of(window, sample);
+                    all.add(&window_part(
+                        &inbred, None, seen, depth, 0.0, None, [1.0; 3],
+                    ));
+                }
+                all
+            })
+            .collect()
+    }
+
+    fn piece_of(windows: Vec<WindowSums>) -> (PieceState, PieceEvidence) {
+        let evidence = PieceEvidence {
+            windows: windows.len(),
+            reachable: vec![WINDOW_BP as f32; windows.len()],
+            ..PieceEvidence::default()
+        };
+        let state = PieceState {
+            windows,
+            ..PieceState::default()
+        };
+        (state, evidence)
+    }
+
+    /// **How much of the depth's scatter all the samples share is told from what each has alone**: here
+    /// every window gives them all a tenth more or less, and each has two tenths of its own, four times
+    /// the variance.
+    #[test]
+    fn the_part_of_the_depth_that_all_share_is_measured() {
+        let sign = |bit: bool| if bit { 1.0 } else { -1.0 };
+        let windows = windows_of_one_copy(64, 4, |window, sample| {
+            // Every combination of the shared part and the four samples' own, as often.
+            let bit = |at: usize| sign(window >> at & 1 == 1);
+            1.0 + 0.1 * bit(0) + 0.2 * bit(1 + sample)
+        });
+        let (state, evidence) = piece_of(windows);
+        let parts = state.rate_parts(&evidence);
+        let (cohort, _) = rates_after(parts, &SampleCounts::default(), 4);
+        let ratio = cohort.own_over_shared_depth;
+        assert!((ratio - 4.0).abs() < 0.01, "{ratio}");
+    }
+
+    /// **Samples whose duplication starts at one window have one duplication**, not one each.
+    #[test]
+    fn samples_that_start_together_are_one_duplication() {
+        let mut started = WindowSums::default();
+        (started.starts, started.carriers) = (whole(12.0), whole(12.0));
+        let (state, evidence) = piece_of(vec![started]);
+        let starts = state.rate_parts(&evidence)[2];
+        assert!((starts - 1.0).abs() < 1e-3, "{starts}");
+    }
+
+    /// **Two sites that the same reads show are worth one**, and two whose reads are others', or that show
+    /// one the alternative and the other the reference, are worth two.
+    #[test]
+    fn sites_seen_by_the_same_reads_share_their_worth() {
+        let site = |position| super::super::evidence::CandidateSite {
+            position,
+            allele: 1,
+        };
+        let evidence = PieceEvidence {
+            sites: vec![site(1_000), site(1_015), site(1_020), site(3_000)],
+            ..PieceEvidence::default()
+        };
+        let sample = SampleEvidence {
+            reads: vec![[3, 3], [3, 3], [6, 0], [3, 3]],
+            ..SampleEvidence::default()
+        };
+        let mut weights = Vec::new();
+        share_of_own_reads(&evidence, &sample, 150.0, &mut weights);
+        let expected = [1.0 / 1.9, 1.0 / 1.9, 1.0, 1.0];
+        for (weight, expected) in weights.iter().zip(expected) {
+            assert!((weight - expected).abs() < 1e-6, "{weights:?}");
+        }
+    }
+
+    /// **A sample so shallow that chance leaves windows without reads says less of an empty one** than a deep
+    /// sample does.
+    #[test]
+    fn a_shallow_samples_empty_window_says_little_of_the_place() {
+        let empty_by = |reads_a_covered_base: f64| {
+            let depth = OneCopyDepth::for_tests(reads_a_covered_base, 0.05);
+            let sample = SampleEvidence {
+                relative_depth: vec![f32::NAN],
+                covered: vec![0],
+                mean_reads: vec![0.0],
+                revealing_bases: vec![0.0],
+                ..SampleEvidence::default()
+            };
+            let evidence = PieceEvidence {
+                windows: 1,
+                reachable: vec![WINDOW_BP as f32],
+                ..PieceEvidence::default()
+            };
+            let mut inbred: RoundedStates = [0; STATES];
+            inbred[INBRED] = 255;
+            let part = window_part_of(
+                false,
+                &inbred,
+                None,
+                &evidence,
+                &sample,
+                Some(&depth),
+                0,
+                None,
+                [1.0; 3],
+            );
+            (real(part.empty), 1.0 - depth.chance_of_no_reads())
+        };
+        let (shallow, has_reads) = empty_by(1.1);
+        assert!(has_reads < 0.9, "{has_reads}");
+        assert!((shallow - has_reads).abs() < 1e-5, "{shallow} {has_reads}");
+        assert!(empty_by(20.0).0 > 0.99);
+    }
 }

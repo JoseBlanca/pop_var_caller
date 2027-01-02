@@ -135,4 +135,16 @@ mod tests {
         assert_eq!(track.range(17, 23).count(), 6);
         assert_eq!(track.changed_windows_since(&track), 0.0);
     }
+
+    #[test]
+    fn a_halfway_step_goes_half_of_the_way() {
+        let mut was = [0; STATES];
+        was[0] = 255;
+        let mut posterior = [[0.0; STATES]];
+        posterior[0][1] = 1.0;
+        StateTrack::uniform(was, 1).halve_the_way(&mut posterior);
+        for state in [0, 1] {
+            assert!((posterior[0][state] - 0.5).abs() < 0.01, "{posterior:?}");
+        }
+    }
 }
