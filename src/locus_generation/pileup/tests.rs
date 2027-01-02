@@ -1751,7 +1751,7 @@ fn a_read_whose_own_indel_is_too_wide_is_left_out_and_the_walk_goes_on() {
     let cap = super::DEFAULT_MAX_RECORD_SPAN;
     let reference = a_varied_reference(cap as usize + 200);
     for changed in [CigarOp::Insertion(cap + 1), CigarOp::Deletion(cap + 1)] {
-        let read = a_read_with_one_indel(&reference, "wide", 1, changed.clone());
+        let read = a_read_with_one_indel(&reference, "wide", 1, changed);
         let last = u64::from(read.alignment_end);
         let (loci, summary) = drive_walker_with_summary(vec![read], MockFasta::new(&reference));
         assert_eq!(summary.reads_left_out_as_too_wide, 1, "{changed:?}");
