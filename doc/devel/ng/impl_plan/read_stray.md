@@ -99,7 +99,8 @@ Each milestone ends with its tests passing and a pause for the owner. Tests run 
 - `ln_odds` split into the stated MAPQ term and `d_r` (π_d with the other differences, and the
   reference at homozygous variants), combined as `1 − (1 − a)(1 − d)`.
 - The walk: error from the base alone; `d_r` without the MAPQ term; the floor from `d_r` alone.
-- `PVC_MISPLACE_REF_AT_HOM` on under the new mode (spec §4), its `off` kept for the measurements.
+- `PVC_MISPLACE_REF_AT_HOM` on under the new mode (spec §4), its `off` kept for the measurements
+  (the switch was removed on 2027-01-02).
 - `PVC_READ_STRAY=off` keeps all of today's walk.
 - *Built 2026-12-13:* **the new mode is off by default until milestone E.** Until calling forms
   `a_r` from the class, the new walk leaves MAPQ out of the likelihood altogether, so every

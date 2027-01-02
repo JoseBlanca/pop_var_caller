@@ -9,9 +9,8 @@
 //! - **A value a switch does not take stopped the run where the switch was first read**, by a
 //!   panic, which a release build turns into an abort: `PVC_FOREIGN_SHARE=x` stopped
 //!   `call-from-psps` in the hidden-duplication filter, after the whole cohort had been called.
-//!   Other switches took a value they could not read as *off* (`PVC_READ_STRAY_SITE=x`) or as the
-//!   default (`PVC_SHIFT_REACH=6o`), and said nothing. [`check`] refuses both before anything is
-//!   read.
+//!   Other switches took a value they could not read as *off*, or as the default, and said
+//!   nothing. [`check`] refuses both before anything is read.
 //! - **A name no switch reads was ignored.** A mistyped name, a switch removed since the script
 //!   that sets it was written, or one that exists only on another branch, ran the defaults under a
 //!   label saying otherwise. [`check`] refuses it (owner, 2027-01-02; it was a warning before). The
@@ -31,12 +30,7 @@ enum Takes {
     Words(&'static [&'static str]),
     /// A whole number from `from` to `to`, both included, written without a minus sign: the
     /// switches read theirs as unsigned numbers, which take `+5` and `007` and stop on `-0`.
-    /// `or_nothing` says the switch reads an empty value as unset.
-    Whole {
-        from: u32,
-        to: u32,
-        or_nothing: bool,
-    },
+    Whole { from: u32, to: u32 },
     /// A finite number from `from` to `to`, both included, or one of `words`.
     Number {
         from: f64,
@@ -50,7 +44,6 @@ enum Takes {
 }
 
 const ON_OR_OFF: Takes = Takes::Words(&["on", "off"]);
-const ON_OR_OFF_OR_DIGIT: Takes = Takes::Words(&["on", "1", "off", "0"]);
 
 /// **Every `PVC_*` variable this pvc reads, and what each takes.** In name order.
 const SWITCHES: &[(&str, Takes)] = &[
@@ -62,10 +55,6 @@ const SWITCHES: &[(&str, Takes)] = &[
     (
         "PVC_AUTOZYGOSITY_PRIOR",
         Takes::Words(&["", "segments", "not_inbred"]),
-    ),
-    (
-        "PVC_CLIP_MISMATCH",
-        Takes::Words(&["", "off", "on", "1", "confirmed"]),
     ),
     ("PVC_DETERMINISM_CHILD", Takes::Anything),
     ("PVC_DETERMINISM_PARENT", Takes::Anything),
@@ -83,44 +72,12 @@ const SWITCHES: &[(&str, Takes)] = &[
     ("PVC_INDEL_READ_END", Takes::ReadBy(indel_read_end)),
     ("PVC_INDEL_READ_END_LOG", Takes::Anything),
     ("PVC_JOINT_FIT_TRACE", Takes::Anything),
-    (
-        "PVC_MIN_MAPQ",
-        Takes::Whole {
-            from: 0,
-            to: 255,
-            or_nothing: false,
-        },
-    ),
+    ("PVC_MIN_MAPQ", Takes::Whole { from: 0, to: 255 }),
     ("PVC_MISPLACEMENT_DUMP", Takes::Anything),
     ("PVC_MISPLACEMENT_KEPT_SITES", Takes::Anything),
     ("PVC_MISPLACEMENT_SITES", Takes::Anything),
-    ("PVC_MISPLACE_REF_AT_HOM", ON_OR_OFF_OR_DIGIT),
     ("PVC_PARITY_CASES", Takes::Anything),
     ("PVC_READ_STRAY", Takes::Words(&["", "on", "off"])),
-    (
-        "PVC_SHIFT_MIN_SPAN",
-        Takes::Whole {
-            from: 1,
-            to: 50,
-            or_nothing: true,
-        },
-    ),
-    (
-        "PVC_SHIFT_PRIOR_PHRED",
-        Takes::Number {
-            from: 0.0,
-            to: f64::INFINITY,
-            words: &["", "off"],
-        },
-    ),
-    (
-        "PVC_SHIFT_REACH",
-        Takes::Whole {
-            from: 1,
-            to: 2_000,
-            or_nothing: true,
-        },
-    ),
     ("PVC_SHIFT_RESTORE", ON_OR_OFF),
 ];
 
@@ -139,16 +96,9 @@ impl Takes {
     fn takes(self, value: &str) -> bool {
         match self {
             Takes::Words(words) => words.contains(&value),
-            Takes::Whole {
-                from,
-                to,
-                or_nothing,
-            } => {
-                (or_nothing && value.is_empty())
-                    || value
-                        .parse::<u32>()
-                        .is_ok_and(|number| (from..=to).contains(&number))
-            }
+            Takes::Whole { from, to } => value
+                .parse::<u32>()
+                .is_ok_and(|number| (from..=to).contains(&number)),
             Takes::Number { from, to, words } => {
                 words.contains(&value)
                     // `inf` parses as a number, and no switch takes it.
@@ -178,14 +128,7 @@ impl Takes {
         };
         match self {
             Takes::Words(words) => listed(words),
-            Takes::Whole {
-                from,
-                to,
-                or_nothing,
-            } => format!(
-                "a whole number from {from} to {to}{}",
-                if or_nothing { ", or nothing" } else { "" }
-            ),
+            Takes::Whole { from, to } => format!("a whole number from {from} to {to}"),
             Takes::Number { from, to, words } => {
                 let range = if to.is_finite() {
                     format!("a number from {from} to {to}")
@@ -221,7 +164,7 @@ pub fn set_in_the_environment() -> Vec<(String, String)> {
 }
 
 /// **The variables as lines for the run's log**, one a variable, beside the command line's
-/// options: `environment PVC_SHIFT_REACH = 60`.
+/// options: `environment PVC_MIN_MAPQ = 5`.
 #[must_use]
 pub fn as_settings(set: &[(String, String)]) -> Vec<Setting> {
     set.iter()
@@ -314,20 +257,13 @@ mod tests {
 
     /// **A value a switch does not take is refused before the run starts, and told what the
     /// switch takes.** Each of these ran until the switch was first read: `PVC_FOREIGN_SHARE=x`
-    /// aborted `call-from-psps` in the hidden-duplication filter, after every record was called;
-    /// `PVC_READ_STRAY_SITE=x` was read as `off`; `PVC_SHIFT_REACH=6o` as the default reach.
+    /// aborted `call-from-psps` in the hidden-duplication filter, after every record was called.
     #[test]
     fn a_value_a_switch_does_not_take_is_refused() {
         for (name, value, takes) in [
             ("PVC_FOREIGN_SHARE", "x", "`off`, `nocall`, `ref`"),
             ("PVC_FOREIGN_GATE", "x", "a number from 0 to 1, or `off`"),
-            ("PVC_SHIFT_REACH", "6o", "a whole number from 1 to 2000"),
-            ("PVC_SHIFT_REACH", "0", "a whole number from 1 to 2000"),
-            (
-                "PVC_SHIFT_PRIOR_PHRED",
-                "sixty",
-                "a number, 0 or more, or nothing, `off`",
-            ),
+            ("PVC_MIN_MAPQ", "2o", "a whole number from 0 to 255"),
             ("PVC_MIN_MAPQ", "300", "a whole number from 0 to 255"),
             ("PVC_READ_STRAY", "yes", "nothing, `on`, `off`"),
             ("PVC_INDEL_READ_END", "reed", "names no setting"),
@@ -386,12 +322,6 @@ mod tests {
             ("PVC_INDEL_READ_END", "off"),
             ("PVC_INDEL_READ_END_LOG", "each"),
             ("PVC_MIN_MAPQ", "5"),
-            ("PVC_CLIP_MISMATCH", "confirmed"),
-            ("PVC_SHIFT_REACH", "60"),
-            ("PVC_SHIFT_REACH", "2000"),
-            ("PVC_SHIFT_MIN_SPAN", "8"),
-            ("PVC_SHIFT_PRIOR_PHRED", "40"),
-            ("PVC_SHIFT_PRIOR_PHRED", "off"),
             ("PVC_SHIFT_RESTORE", "on"),
             ("PVC_SHIFT_RESTORE", "off"),
             ("PVC_FOREIGN_GATE", "0.5"),
@@ -436,31 +366,12 @@ mod tests {
     }
 
     /// **The table refuses what the switch's own reader stops on, and takes what that reader
-    /// takes.** Each value here passed the table and then met a reader that read it otherwise
-    /// (review `coverage_and_remainder_2026-12-24.md`): an infinite prior, which
-    /// `read::shift_check::shift_prior_of` refuses with a panic at the first read prepared; `-0`,
-    /// which the table read as the whole number 0 and `PVC_MIN_MAPQ`'s reader, parsing a `u8`,
-    /// stopped on.
-    /// And the three shift switches read an empty value as unset, which the table refused.
+    /// takes** (review `coverage_and_remainder_2026-12-24.md`): the table once read `-0` as the
+    /// whole number 0, and `PVC_MIN_MAPQ`'s reader, parsing a `u8`, stopped on it.
     #[test]
     fn the_table_reads_a_value_as_its_switch_does() {
-        for (name, value) in [
-            ("PVC_SHIFT_PRIOR_PHRED", "inf"),
-            ("PVC_SHIFT_PRIOR_PHRED", "1e999"),
-            ("PVC_MIN_MAPQ", "-0"),
-        ] {
-            assert!(
-                check(&set(&[(name, value)])).is_err(),
-                "{name}={value} must be refused: its reader does not take it"
-            );
-        }
-        let taken = set(&[
-            ("PVC_SHIFT_MIN_SPAN", ""),
-            ("PVC_SHIFT_PRIOR_PHRED", ""),
-            ("PVC_SHIFT_REACH", ""),
-            ("PVC_MIN_MAPQ", "+5"),
-            ("PVC_MIN_MAPQ", "007"),
-        ]);
+        assert!(check(&set(&[("PVC_MIN_MAPQ", "-0")])).is_err());
+        let taken = set(&[("PVC_MIN_MAPQ", "+5"), ("PVC_MIN_MAPQ", "007")]);
         assert_eq!(check(&taken), Ok(()));
     }
 
@@ -468,12 +379,12 @@ mod tests {
     /// option of the command line.
     #[test]
     fn each_variable_set_is_a_setting_of_the_log() {
-        let settings = as_settings(&set(&[("PVC_SHIFT_REACH", "60")]));
+        let settings = as_settings(&set(&[("PVC_MIN_MAPQ", "5")]));
         assert_eq!(
             settings,
             vec![Setting {
-                name: "environment PVC_SHIFT_REACH".to_owned(),
-                value: Some("60".to_owned()),
+                name: "environment PVC_MIN_MAPQ".to_owned(),
+                value: Some("5".to_owned()),
                 typed: true,
             }]
         );

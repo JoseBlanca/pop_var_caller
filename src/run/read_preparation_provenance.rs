@@ -9,9 +9,10 @@
 //! format number: a cohort of files written before and after was called as one, with nothing
 //! said (review `psp_route_2026-12-23.md` §1).
 //!
-//! **The values in force are recorded, not the variables that were set.** Every setting here is a
-//! `PVC_*` research switch with a default. Recording the resolved value means a default that
-//! moves is recorded without anyone having to remember it.
+//! **The values in force are recorded**, each from the constant or the switch the walk itself
+//! takes it from, so a value that moves is recorded without anyone having to remember it. Most of
+//! them are constants today and were `PVC_*` research switches until 2027-01-02: files written by
+//! other builds hold other values, and that is what the record is read back for.
 //!
 //! **Recorded in the same `[writer.parameters]` table as the read filters**
 //! ([`read_filter_provenance`](super::read_filter_provenance)), under a prefix of their own.
@@ -24,6 +25,7 @@ use crate::locus_generation::pileup::{MIN_MATCHING_CLIPPED_BASES, PileupGenerato
 use crate::psp::{Header, ParameterValue};
 use crate::read::indel_read_end::IndelReadEndSetting;
 use crate::read::misplacement::ReadStray;
+use crate::read::shift_check::{MIN_SHIFTED_SPAN, SHIFT_PRIOR_PHRED, SHIFT_REACH};
 
 /// **The prefix every read-preparation key begins with**, so a reader can pick the whole family
 /// out of a header another build wrote, including a key that build had and this one does not.
@@ -51,10 +53,10 @@ pub const READ_PREPARATION_PROVENANCE_KEYS: [&str; 13] = [
 /// absent key means "this file does not record it", which is another fact.
 const OFF: &str = "off";
 
-/// **Every setting that changes what a walk writes into a psp and that no option of the command
-/// line sets**, by the value the walk ran with.
+/// **The settings that change what a walk writes into a psp, that no option of the command line
+/// sets and that can differ between two walks of one build**, by the value the walk ran with.
+/// [`parameters`](Self::parameters) adds those that cannot differ, which are constants of the code.
 ///
-/// One field a switch of `src/cli/environment_switches.rs` that acts while reads are collected.
 /// The switches left out are those recorded elsewhere in the header (`PVC_MIN_MAPQ`, as
 /// `read-filter-min-mapq`; `PVC_READ_STRAY`, as `read-stray`), `PVC_FAST_COLUMN`, which chooses
 /// between two routes to the same records, and the ones that write a side file and change no
@@ -67,18 +69,7 @@ pub(crate) struct ReadPreparation {
     /// `PVC_SHIFT_RESTORE`: whether a read end rewritten to an indel gets back the base
     /// qualities the shift check lowered on the bases laid anew.
     pub rewritten_ends_regain_quality: bool,
-    /// `PVC_SHIFT_PRIOR_PHRED`: the shift check's prior that a part of a read belongs some
-    /// bases along, in Phred. `None` where the check is off.
-    pub shift_check_prior_phred: Option<f64>,
-    /// `PVC_SHIFT_REACH`: how many bases to either side the shift check looks.
-    pub shift_check_reach_bp: i64,
-    /// `PVC_SHIFT_MIN_SPAN`: the fewest aligned bases of a part the shift check may move.
-    pub shift_check_min_moved_bp: usize,
-    /// `PVC_CLIP_MISMATCH`, as the switch spells it (`off`, `on`, `confirmed`): whether the
-    /// mismatches inside a read's soft clips count among its unexplained differences.
-    pub clip_mismatches: &'static str,
-    /// `PVC_MISPLACE_REF_AT_HOM`, or the misplacement model's own answer where the switch is
-    /// unset: whether a read's reference bases at its column's homozygous variants count among
+    /// Whether a read's reference bases at its column's homozygous variants count among
     /// its unexplained differences.
     pub reference_at_homozygous_variants: bool,
     /// Whether soft-clipped bases give SNP evidence (module `pileup::clipped_snp_evidence`).
@@ -103,10 +94,6 @@ impl ReadPreparation {
             indel_read_end: IndelReadEndSetting::from_environment(),
             rewritten_ends_regain_quality:
                 crate::read::indel_read_end::restores_lowered_qualities_from_environment(),
-            shift_check_prior_phred: crate::read::shift_check::shift_prior_phred(),
-            shift_check_reach_bp: crate::read::shift_check::max_shift(),
-            shift_check_min_moved_bp: crate::read::shift_check::min_shifted_span(),
-            clip_mismatches: crate::read::misplacement::clip_mismatch_in_force(),
             reference_at_homozygous_variants: ReadStray::from_environment()
                 .reference_at_homozygous_variants(),
             clipped_snp_evidence: generator.clipped_snp_evidence,
@@ -126,10 +113,6 @@ impl ReadPreparation {
         let Self {
             indel_read_end,
             rewritten_ends_regain_quality,
-            shift_check_prior_phred,
-            shift_check_reach_bp,
-            shift_check_min_moved_bp,
-            clip_mismatches,
             reference_at_homozygous_variants,
             clipped_snp_evidence,
             partial_read_rescore_min_indel_bp,
@@ -137,22 +120,12 @@ impl ReadPreparation {
 
         let text = |value: &str| ParameterValue::String(value.to_owned());
         let off = || text(OFF);
-        // A count is written as a number while it fits TOML's signed integer, and as its own
-        // digits past that, which no real run reaches: a writer must not build a header its own
-        // reader refuses.
-        let count = |value: u64| match i64::try_from(value) {
-            Ok(value) => ParameterValue::Integer(value),
-            Err(_) => ParameterValue::String(value.to_string()),
-        };
+        let count = |value: usize| ParameterValue::Integer(value as i64);
 
         // The conditions of the clipped-base rule: an aligned read shows the reference base too, so
         // many other clipped bases match the reference, and a clip at either end counts.
         let (clipped, clipped_min_matching, clipped_ends) = if clipped_snp_evidence {
-            (
-                text("on"),
-                count(MIN_MATCHING_CLIPPED_BASES as u64),
-                text("both"),
-            )
+            (text("on"), count(MIN_MATCHING_CLIPPED_BASES), text("both"))
         } else {
             (off(), off(), off())
         };
@@ -168,20 +141,12 @@ impl ReadPreparation {
             ("mate-overlap", text("fragment-posterior")),
             (
                 "shift-check-prior-phred",
-                match shift_check_prior_phred {
-                    Some(prior) => ParameterValue::Float(prior),
-                    None => off(),
-                },
+                ParameterValue::Float(SHIFT_PRIOR_PHRED),
             ),
-            (
-                "shift-check-reach-bp",
-                ParameterValue::Integer(shift_check_reach_bp),
-            ),
-            (
-                "shift-check-min-moved-bp",
-                count(shift_check_min_moved_bp as u64),
-            ),
-            ("clip-mismatches", text(clip_mismatches)),
+            ("shift-check-reach-bp", ParameterValue::Integer(SHIFT_REACH)),
+            ("shift-check-min-moved-bp", count(MIN_SHIFTED_SPAN)),
+            // Mismatches inside a soft clip are not among a read's unexplained differences.
+            ("clip-mismatches", off()),
             (
                 "reference-at-homozygous-variants",
                 ParameterValue::Boolean(reference_at_homozygous_variants),
@@ -1055,8 +1020,8 @@ mod tests {
             indel_read_end: IndelReadEndSetting::ReadsOnly,
             rewritten_ends_regain_quality: false,
             reference_at_homozygous_variants: false,
+            clipped_snp_evidence: true,
             partial_read_rescore_min_indel_bp: Some(21),
-            ..ReadPreparation::in_force(&PileupGeneratorConfig::default())
         }
     }
 
@@ -1167,14 +1132,6 @@ mod tests {
         let generator = PileupGeneratorConfig::default();
         let in_force = ReadPreparation::in_force(&generator);
 
-        assert_eq!(
-            in_force.shift_check_reach_bp,
-            crate::read::shift_check::max_shift()
-        );
-        assert_eq!(
-            in_force.shift_check_min_moved_bp,
-            crate::read::shift_check::min_shifted_span()
-        );
         assert_eq!(
             in_force.indel_read_end.rereads_ends_in_the_stream(),
             crate::read::indel_read_end::in_force_from_environment()

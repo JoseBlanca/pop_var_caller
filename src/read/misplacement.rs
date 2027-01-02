@@ -285,10 +285,12 @@ impl ReadStray {
 
     /// Whether a read's reference bases at its column's homozygous variants count as
     /// unexplained differences in `d` (`read_stray.md` §4): on under [`On`](Self::On), off under
-    /// [`Off`](Self::Off), unless `PVC_MISPLACE_REF_AT_HOM` says `on` or `off`.
+    /// [`Off`](Self::Off). Measured on HG002 at 30x
+    /// (`read_stray_phase1_2026-12-13.md` §4): 210 of 1,483 homozygous-alternative sites called
+    /// heterozygous turn `1/1`, at a cost of 11 true heterozygotes.
     #[must_use]
     pub fn reference_at_homozygous_variants(self) -> bool {
-        reference_at_homozygous_variants_setting().unwrap_or(self == ReadStray::On)
+        self == ReadStray::On
     }
 }
 
@@ -329,68 +331,6 @@ fn stretch(bytes: &[u8], from: usize, len: usize) -> &[u8] {
         .map_or(&[], |rest| &rest[..rest.len().min(len)])
 }
 
-/// Research switch `PVC_CLIP_MISMATCH=on`: count the mismatches inside a read's soft clips in its
-/// misplacement weight (`MisplacementLookahead::compare_clips`). Off by default; read once.
-///
-/// `PVC_CLIP_MISMATCH=confirmed` is the same with one exception: **a clip that begins where
-/// another read carries an insertion or deletion is not charged**
-/// ([`MisplacementLookahead::gap_confirms`]). Returns `(compare clips, spare confirmed clips)`.
-///
-/// # Panics
-/// On a value that names no setting: a mistyped switch must not run as the default.
-fn clip_mismatch_setting() -> (bool, bool) {
-    static ON: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let value = std::env::var("PVC_CLIP_MISMATCH").ok();
-        clip_mismatch_setting_of(value.as_deref()).unwrap_or_else(|message| panic!("{message}"))
-    })
-}
-
-/// **The setting of `PVC_CLIP_MISMATCH` in force, as the switch spells it**: `off`, `on` or
-/// `confirmed`. How a psp header records it.
-pub(crate) fn clip_mismatch_in_force() -> &'static str {
-    match clip_mismatch_setting() {
-        (false, _) => "off",
-        (true, false) => "on",
-        (true, true) => "confirmed",
-    }
-}
-
-/// What a value of `PVC_CLIP_MISMATCH` asks for, `None` for unset: `(compare clips, spare
-/// confirmed clips)`.
-///
-/// # Errors
-/// A value that names no setting (review 2026-12-20, finding 11).
-fn clip_mismatch_setting_of(value: Option<&str>) -> Result<(bool, bool), String> {
-    match value {
-        None | Some("" | "off") => Ok((false, false)),
-        Some("on" | "1") => Ok((true, false)),
-        Some("confirmed") => Ok((true, true)),
-        Some(other) => Err(format!(
-            "PVC_CLIP_MISMATCH={other} names no setting: off, on or confirmed"
-        )),
-    }
-}
-
-/// How far past its own length a gap in another read still explains a soft clip
-/// ([`MisplacementLookahead::gap_confirms`]): the aligner may put the clip a few bases from where
-/// it puts the gap.
-const CLIP_GAP_SLACK: u32 = 5;
-
-/// No insertion or deletion longer than this is looked for when a clip is explained; it bounds
-/// how long a gap is remembered.
-const CLIP_GAP_MAX_LEN: u32 = 300;
-
-/// One soft clip's charge: where the clip meets the alignment (the first aligned position for a
-/// left clip, the position after the last for a right clip), and its differences and compared
-/// bases. All zero for a read's missing clip.
-#[derive(Clone, Copy, Default)]
-struct ClipCharge {
-    boundary: u32,
-    differences: f64,
-    compared: f64,
-}
-
 /// A released read's two buffers, emptied: its differences and its compared positions.
 type SpareBuffers = (Vec<(u32, u32)>, Vec<u32>);
 
@@ -403,13 +343,6 @@ struct HeldRead {
     differences: Vec<(u32, u32)>,
     /// The positions of the bases at quality 20 or more the read lines up against the reference.
     covered: Vec<u32>,
-    /// Research (`PVC_CLIP_MISMATCH=on`): the read's soft-clipped bases at quality 20 or more that
-    /// differ from the reference where the clip, continued without gaps, puts them, and how many
-    /// such bases were compared. Both zero when the switch is off.
-    clips: [ClipCharge; 2],
-    /// Research (`PVC_CLIP_MISMATCH=confirmed`): `(position, length)` of each insertion and
-    /// deletion in the read's CIGAR — the reference position the gap sits at. Empty otherwise.
-    gaps: Vec<(u32, u32)>,
 }
 
 /// **The read stream held back by one read length**, so that every column a read covers is
@@ -427,8 +360,6 @@ pub struct MisplacementLookahead {
     model: MisplacementModel,
     /// Whether MAPQ stays in the read ([`ReadStray::Off`]) or leaves it for the table.
     read_stray: ReadStray,
-    /// [`ReadStray::reference_at_homozygous_variants`], read once at construction.
-    reference_at_homozygous_variants: bool,
     held: VecDeque<HeldRead>,
     /// Reads at quality 20 or more covering each position from `depth_origin` (1-based) on.
     depth: VecDeque<u32>,
@@ -436,15 +367,6 @@ pub struct MisplacementLookahead {
     /// `(position, base index)` → reads showing that substitution.
     differences: BTreeMap<(u32, u32), u32>,
     reference: Vec<u8>,
-    /// Whether soft-clipped bases are compared too (research, `PVC_CLIP_MISMATCH=on`).
-    clip_mismatch: bool,
-    /// Whether a clip another read's gap explains goes uncharged (`PVC_CLIP_MISMATCH=confirmed`).
-    clip_gap_confirmed: bool,
-    /// `(position, length)` → reads in the columns carrying that insertion or deletion
-    /// (`PVC_CLIP_MISMATCH=confirmed`); empty otherwise.
-    gaps: BTreeMap<(u32, u32), u32>,
-    /// The reference under a soft clip (`PVC_CLIP_MISMATCH=on`), reused.
-    clip_reference: Vec<u8>,
     /// Emptied buffers of released reads, reused so a read costs no allocation; never more than
     /// [`SPARE_KEPT`] beyond the reads held.
     spare: Vec<SpareBuffers>,
@@ -468,39 +390,18 @@ impl MisplacementLookahead {
     /// with [`with_read_stray`](Self::with_read_stray).
     #[must_use]
     pub fn new(model: MisplacementModel) -> Self {
-        let read_stray = ReadStray::DEFAULT;
         Self {
             model,
-            read_stray,
-            reference_at_homozygous_variants: read_stray.reference_at_homozygous_variants(),
+            read_stray: ReadStray::DEFAULT,
             held: VecDeque::new(),
             depth: VecDeque::new(),
             depth_origin: 0,
             differences: BTreeMap::new(),
             reference: Vec::new(),
-            clip_reference: Vec::new(),
-            clip_mismatch: clip_mismatch_setting().0,
-            clip_gap_confirmed: clip_mismatch_setting().1,
-            gaps: BTreeMap::new(),
             spare: Vec::new(),
             incoming: None,
             read_ends: None,
         }
-    }
-
-    /// The same look-ahead with soft-clipped bases compared, or not (research).
-    #[must_use]
-    pub fn with_clip_mismatch(mut self, on: bool) -> Self {
-        self.clip_mismatch = on;
-        self
-    }
-
-    /// The same look-ahead with clips that another read's gap explains left uncharged, or not
-    /// (research; needs [`with_clip_mismatch`](Self::with_clip_mismatch)).
-    #[must_use]
-    pub fn with_clip_gap_confirmed(mut self, on: bool) -> Self {
-        self.clip_gap_confirmed = on;
-        self
     }
 
     /// The same look-ahead with the read-end rule on or off
@@ -582,7 +483,6 @@ impl MisplacementLookahead {
     #[must_use]
     pub fn with_read_stray(mut self, read_stray: ReadStray) -> Self {
         self.read_stray = read_stray;
-        self.reference_at_homozygous_variants = read_stray.reference_at_homozygous_variants();
         self
     }
 
@@ -595,7 +495,6 @@ impl MisplacementLookahead {
         self.depth.clear();
         self.depth.shrink_to(SPARE_KEPT * 4);
         self.differences.clear();
-        self.gaps.clear();
         self.depth_origin = 0;
         self.spare.truncate(SPARE_KEPT);
         self.spare.shrink_to(SPARE_KEPT);
@@ -642,16 +541,6 @@ impl MisplacementLookahead {
             "a read is held only while the oldest is not ready, and an incoming read makes it so"
         );
         let (differences, covered) = self.compare(&read, reference)?;
-        let clips = if self.clip_mismatch {
-            self.compare_clips(&read, reference)
-        } else {
-            [ClipCharge::default(); 2]
-        };
-        let gaps = if self.clip_gap_confirmed {
-            gaps_of(&read)
-        } else {
-            Vec::new()
-        };
         if let Some(ends) = self.read_ends.as_mut() {
             ends.observe(&read, &differences);
         }
@@ -659,8 +548,6 @@ impl MisplacementLookahead {
             read,
             differences,
             covered,
-            clips,
-            gaps,
         };
         let waits = self
             .held
@@ -691,11 +578,6 @@ impl MisplacementLookahead {
             ends.observe(read, &differences);
         }
         self.add_columns(read.alignment_start, &differences, &covered);
-        if self.clip_gap_confirmed {
-            for gap in gaps_of(read) {
-                *self.gaps.entry(gap).or_default() += 1;
-            }
-        }
         differences.clear();
         covered.clear();
         self.spare.push((differences, covered));
@@ -705,28 +587,7 @@ impl MisplacementLookahead {
     /// Put a read into the columns and the queue.
     fn admit(&mut self, held: HeldRead) {
         self.add_columns(held.read.alignment_start, &held.differences, &held.covered);
-        for &gap in &held.gaps {
-            *self.gaps.entry(gap).or_default() += 1;
-        }
         self.held.push_back(held);
-    }
-
-    /// Research (`PVC_CLIP_MISMATCH=confirmed`). **Whether another read explains a soft clip that
-    /// meets the alignment at `boundary`**: some read other than this one (whose own gaps are
-    /// `own`) carries an insertion or deletion within its own length plus [`CLIP_GAP_SLACK`]
-    /// bases of the boundary. An aligner clips a read that reaches a real insertion or deletion
-    /// near its end, where a read that reaches it in its middle gets the gap written; the first
-    /// read belongs here as much as the second. A clip no read's gap accounts for — the far side
-    /// of an insertion longer than a read, or another copy of the sequence — stays charged.
-    fn gap_confirms(&self, boundary: u32, own: &[(u32, u32)]) -> bool {
-        let reach = CLIP_GAP_MAX_LEN + CLIP_GAP_SLACK;
-        self.gaps
-            .range((boundary.saturating_sub(reach), 0)..=(boundary.saturating_add(reach), u32::MAX))
-            .any(|(&(position, len), &reads)| {
-                let mine = u32::from(own.contains(&(position, len)));
-                position.abs_diff(boundary) <= len.min(CLIP_GAP_MAX_LEN) + CLIP_GAP_SLACK
-                    && reads > mine
-            })
     }
 
     /// Find a read's differences and compared bases against the reference.
@@ -784,92 +645,6 @@ impl MisplacementLookahead {
         Ok((differences, covered))
     }
 
-    /// Research (`PVC_CLIP_MISMATCH=on`). **The read's soft-clipped bases compared with the
-    /// reference where the clip, continued without gaps from the alignment's end, puts them**:
-    /// `(differences, bases compared)`, both over bases at quality 20 or more. Bases past the
-    /// read's adaptor boundary are left out, and a clip that runs off the contig is not compared.
-    /// Nothing is searched or realigned. A clip the aligner made because the read's end did not
-    /// match here shows as many differences; a clip made at one real substitution near the
-    /// read's end shows one or two.
-    fn compare_clips<R: RawRefSeq + ?Sized>(
-        &mut self,
-        read: &PreparedRead,
-        reference: &R,
-    ) -> [ClipCharge; 2] {
-        let soft = |op: Option<&CigarOp>| match op {
-            Some(CigarOp::SoftClip(n)) => *n,
-            _ => 0,
-        };
-        let not_hard = |op: &&CigarOp| !matches!(op, CigarOp::HardClip(_));
-        let ops = read.cigar.iter().filter(not_hard).count();
-        let mut charges = [ClipCharge::default(); 2];
-        if ops < 2 {
-            return charges;
-        }
-        let left = soft(read.cigar.iter().find(not_hard));
-        let right = soft(read.cigar.iter().rev().find(not_hard));
-        let past_adaptor = |ref_pos: u32| match read.adaptor_boundary {
-            Some(boundary) if !read.is_reverse_strand => ref_pos >= boundary,
-            Some(boundary) => ref_pos <= boundary,
-            None => false,
-        };
-        let mut clip = std::mem::take(&mut self.clip_reference);
-        // (first read index, first reference position, length) of each clip.
-        let left_clip = (left > 0 && read.alignment_start > left)
-            .then(|| (0usize, read.alignment_start - left, left));
-        let right_clip = (right > 0 && read.seq.len() >= right as usize).then(|| {
-            (
-                read.seq.len() - right as usize,
-                read.alignment_end + 1,
-                right,
-            )
-        });
-        let boundaries = [read.alignment_start, read.alignment_end + 1];
-        for (side, found) in [left_clip, right_clip].into_iter().enumerate() {
-            let Some((first_index, first_pos, len)) = found else {
-                continue;
-            };
-            let mut differences = 0.0;
-            let mut compared = 0.0;
-            if reference
-                .fetch_raw_into(
-                    ContigId(read.chrom_id),
-                    u64::from(first_pos),
-                    u64::from(len),
-                    &mut clip,
-                )
-                .is_err()
-            {
-                continue;
-            }
-            let bases = stretch(&read.seq, first_index, len as usize);
-            let qualities = stretch(&read.bq_baq, first_index, len as usize);
-            for (at, ((&base, &quality), &ref_base)) in
-                bases.iter().zip(qualities).zip(&clip).enumerate()
-            {
-                let read_index = BASE_INDEX[usize::from(base)];
-                let ref_index = BASE_INDEX[usize::from(ref_base)];
-                if quality >= MIN_COUNTED_QUALITY
-                    && read_index < 4
-                    && ref_index < 4
-                    && !past_adaptor(first_pos + at as u32)
-                {
-                    compared += 1.0;
-                    if read_index != ref_index {
-                        differences += 1.0;
-                    }
-                }
-            }
-            charges[side] = ClipCharge {
-                boundary: boundaries[side],
-                differences,
-                compared,
-            };
-        }
-        self.clip_reference = clip;
-        charges
-    }
-
     /// Add a read's compared bases and differences to the columns.
     ///
     /// With nothing held, the columns before `start` are no read's concern any more — reads
@@ -919,7 +694,6 @@ impl MisplacementLookahead {
     /// ([`WHOLE_READ`]), or what the read-end rule left as the aligner wrote it.
     fn weigh(&self, held: &mut HeldRead, as_aligned: (u32, u32)) {
         let (from, to) = as_aligned;
-        let whole = as_aligned == WHOLE_READ;
         // Both lists ascend by position, so the stretch is a slice of each.
         let within = |positions: &[u32]| {
             let first = positions.partition_point(|&at| at < from);
@@ -943,29 +717,11 @@ impl MisplacementLookahead {
             .iter()
             .map(|&position| confirmation_at(table, self.reads_at(position)))
             .sum();
-        let unexplained = if self.reference_at_homozygous_variants {
+        let unexplained = if self.read_stray.reference_at_homozygous_variants() {
             unexplained + self.reference_at_homozygous_variants(differences, covered, table)
         } else {
             unexplained
         };
-        // Research (`PVC_CLIP_MISMATCH=on`): the mismatches the aligner hid in a soft clip count
-        // as the aligned ones do. Both terms are zero with the switch off.
-        // Under `confirmed`, a clip another read's insertion or deletion explains adds nothing.
-        // A clip at an end the read-end rule changed is that rule's to read, and adds nothing.
-        let (clip_differences, clip_compared) = held
-            .clips
-            .iter()
-            .zip([whole || from == WHOLE_READ.0, whole || to == WHOLE_READ.1])
-            .filter(|&(clip, as_the_aligner_wrote)| as_the_aligner_wrote && clip.compared > 0.0)
-            .map(|(clip, _)| clip)
-            .filter(|clip| {
-                !(self.clip_gap_confirmed && self.gap_confirms(clip.boundary, &held.gaps))
-            })
-            .fold((0.0, 0.0), |(d, n), clip| {
-                (d + clip.differences, n + clip.compared)
-            });
-        let unexplained = unexplained + clip_differences;
-        let counted = counted + clip_compared;
         // **The read's chance of having come from elsewhere travels beside it**, and the
         // likelihood weighs the read by it (`read_likelihoods.md` §2.1). **Its error keeps that
         // chance as a floor, up to one in a thousand** ([`error_floor_from_misplacement`]).
@@ -1078,12 +834,6 @@ impl MisplacementLookahead {
         {
             self.differences.pop_first();
         }
-        // A gap can explain a clip up to its length plus the slack past it.
-        while self.gaps.first_key_value().is_some_and(|(&(at, _), _)| {
-            at.saturating_add(CLIP_GAP_MAX_LEN + CLIP_GAP_SLACK) < position
-        }) {
-            self.gaps.pop_first();
-        }
     }
 
     /// Reads at quality 20 or more covering `position`.
@@ -1105,30 +855,6 @@ impl MisplacementLookahead {
         let shown = self.differences.get(&difference).copied().unwrap_or(0);
         column_calls_variant(f64::from(shown), self.depth_at(difference.0))
     }
-}
-
-/// `(position, length)` of each insertion and deletion in a read's CIGAR: the reference position
-/// the next aligned base would take (an insertion) or the first deleted position (a deletion).
-fn gaps_of(read: &PreparedRead) -> Vec<(u32, u32)> {
-    let mut gaps = Vec::new();
-    let mut ref_pos = read.alignment_start;
-    for op in &read.cigar {
-        match *op {
-            CigarOp::Match(len)
-            | CigarOp::SeqMatch(len)
-            | CigarOp::SeqMismatch(len)
-            | CigarOp::Skip(len) => {
-                ref_pos += len;
-            }
-            CigarOp::Insertion(len) => gaps.push((ref_pos, len)),
-            CigarOp::Deletion(len) => {
-                gaps.push((ref_pos, len));
-                ref_pos += len;
-            }
-            CigarOp::SoftClip(_) | CigarOp::HardClip(_) | CigarOp::Padding(_) => {}
-        }
-    }
-    gaps
 }
 
 /// The largest chance of having come from elsewhere that a read's error is floored at: one in a
@@ -1191,22 +917,6 @@ pub fn column_calls_homozygous_variant(shown: f64, depth: f64) -> bool {
     let het = float::ln(theta) + depth * float::ln(0.5);
     let hom_alt = float::ln(theta / 2.0) + shown * float::ln(1.0 - e) + other * float::ln(e / 3.0);
     hom_alt > het && hom_alt > hom_ref
-}
-
-/// **What `PVC_MISPLACE_REF_AT_HOM` says**: `Some(true)` for `on` or `1`, `Some(false)` for
-/// `off` or `0`, `None` when unset or anything else, which leaves the mode's default
-/// ([`ReadStray::reference_at_homozygous_variants`]). Measured on HG002 at 30x
-/// (`read_stray_phase1_2026-12-13.md` §4): 210 of 1,483 homozygous-alternative sites called
-/// heterozygous turn `1/1`, at a cost of 11 true heterozygotes.
-fn reference_at_homozygous_variants_setting() -> Option<bool> {
-    static SETTING: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    *SETTING.get_or_init(
-        || match std::env::var("PVC_MISPLACE_REF_AT_HOM").as_deref() {
-            Ok("on" | "1") => Some(true),
-            Ok("off" | "0") => Some(false),
-            _ => None,
-        },
-    )
 }
 
 /// The chance [`column_calls_variant`] calls a heterozygous variant in a column of `depth`
@@ -1372,83 +1082,6 @@ mod tests {
         out
     }
 
-    /// A 100-base read at `start` whose last `clip` bases are soft-clipped; `scramble` replaces
-    /// the clipped bases by ones that all differ from the reference.
-    fn clipped_read(
-        reference: &InMemoryRefSeq,
-        start: u32,
-        clip: u32,
-        scramble: bool,
-    ) -> PreparedRead {
-        let mut r = read(reference, "clipped", start, &[], 60);
-        let aligned = 100 - clip;
-        r.alignment_end = start + aligned - 1;
-        r.cigar = vec![CigarOp::Match(aligned), CigarOp::SoftClip(clip)];
-        if scramble {
-            for base in &mut r.seq[aligned as usize..] {
-                *base = if *base == b'A' { b'C' } else { b'A' };
-            }
-        }
-        r
-    }
-
-    fn placed_with_clips(read: PreparedRead, on: bool, reference: &InMemoryRefSeq) -> f64 {
-        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL)
-            .with_read_stray(ReadStray::Off)
-            .with_clip_mismatch(on);
-        lookahead.hold(read, reference).expect("in range");
-        lookahead.release().expect("held").ln_placed
-    }
-
-    #[test]
-    fn mismatches_hidden_in_a_soft_clip_count_only_under_the_switch() {
-        let reference = reference();
-        let off = placed_with_clips(clipped_read(&reference, 100, 20, true), false, &reference);
-        let on = placed_with_clips(clipped_read(&reference, 100, 20, true), true, &reference);
-        // Off: the 80 aligned bases match, so the read is as good as placed.
-        assert!(off > -1e-3, "off {off}");
-        // On: 20 differences in 100 compared bases, so it is almost surely misplaced.
-        assert!(on < -5.0, "on {on}");
-        // A clip that matches the reference costs nothing: it adds compared bases only.
-        let clean = placed_with_clips(clipped_read(&reference, 100, 20, false), true, &reference);
-        assert!(clean > -1e-3, "clean {clean}");
-        // Bases past the adaptor boundary are not compared.
-        let mut adaptor = clipped_read(&reference, 100, 20, true);
-        adaptor.adaptor_boundary = Some(180);
-        let past = placed_with_clips(adaptor, true, &reference);
-        assert!(past > -1e-3, "past {past}");
-    }
-
-    /// **A clip that begins where another read carries an insertion is not charged under
-    /// `confirmed`**, and is charged when no read carries one.
-    #[test]
-    fn a_clip_another_read_s_gap_explains_is_not_charged() {
-        let reference = reference();
-        let run = |with_gap: bool| {
-            let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL)
-                .with_read_stray(ReadStray::Off)
-                .with_clip_mismatch(true)
-                .with_clip_gap_confirmed(true);
-            // A read starting 40 bases earlier; with the gap, an insertion of 10 bases written
-            // where the clipped read's clip begins (position 180).
-            let mut other = read(&reference, "other", 60, &[], 60);
-            if with_gap {
-                other.cigar = vec![CigarOp::Match(120), CigarOp::Insertion(10)];
-                other.alignment_end = 179;
-                other.seq.extend_from_slice(b"ACGTACGTAC");
-                other.bq_baq.extend_from_slice(&[30; 10]);
-            }
-            lookahead.hold(other, &reference).expect("in range");
-            lookahead
-                .hold(clipped_read(&reference, 100, 20, true), &reference)
-                .expect("in range");
-            let _ = lookahead.release().expect("held");
-            lookahead.release().expect("held").ln_placed
-        };
-        assert!(run(false) < -5.0, "no gap {}", run(false));
-        assert!(run(true) > -1e-3, "gap {}", run(true));
-    }
-
     fn named<'a>(reads: &'a [PreparedRead], name: &str) -> &'a PreparedRead {
         reads.iter().find(|r| &*r.qname == name).expect("released")
     }
@@ -1525,7 +1158,7 @@ mod tests {
     }
 
     /// **Under `On` a reference base at its column's homozygous variant counts against the read**
-    /// (`read_stray.md` §4); under `Off` it does not, unless `PVC_MISPLACE_REF_AT_HOM` says so.
+    /// (`read_stray.md` §4); under `Off` it does not.
     /// Twelve reads show a variant at 150; a thirteenth shows the reference there.
     #[test]
     fn under_on_a_reference_base_at_a_homozygous_variant_counts() {
@@ -1548,12 +1181,10 @@ mod tests {
             reference_read.ln_placed,
             variant_read.ln_placed
         );
-        if reference_at_homozygous_variants_setting().is_none() {
-            assert_eq!(
-                named(&off, "ref").ln_placed.to_bits(),
-                named(&off, "v0").ln_placed.to_bits()
-            );
-        }
+        assert_eq!(
+            named(&off, "ref").ln_placed.to_bits(),
+            named(&off, "v0").ln_placed.to_bits()
+        );
     }
 
     fn charges(reads: Vec<PreparedRead>, reference: &InMemoryRefSeq) -> Vec<(String, f64)> {
@@ -1989,23 +1620,6 @@ mod tests {
             "{}",
             lookahead.held.capacity()
         );
-    }
-
-    /// **`PVC_CLIP_MISMATCH`'s values**: off by default, the two research settings, and a mistyped
-    /// value refused (review 2026-12-20, finding 11).
-    #[test]
-    fn the_clip_switch_refuses_a_value_it_does_not_name() {
-        assert_eq!(clip_mismatch_setting_of(None), Ok((false, false)));
-        assert_eq!(clip_mismatch_setting_of(Some("off")), Ok((false, false)));
-        assert_eq!(clip_mismatch_setting_of(Some("on")), Ok((true, false)));
-        assert_eq!(clip_mismatch_setting_of(Some("1")), Ok((true, false)));
-        assert_eq!(
-            clip_mismatch_setting_of(Some("confirmed")),
-            Ok((true, true))
-        );
-        for typo in ["On", "confirm", "yes"] {
-            assert!(clip_mismatch_setting_of(Some(typo)).is_err(), "{typo}");
-        }
     }
 
     /// Tests added by the review of 2026-12-25

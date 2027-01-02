@@ -53,8 +53,8 @@ fn cigar_has_indel(cigar: &[CigarOp]) -> bool {
 /// Holding these is the whole reason the scratch exists: [`ReadPreparer::prepare_read`] takes
 /// `&self`, and [`RefSeq::fetch_into`] writes the window into a buffer the *caller* owns — so
 /// without a scratch every read would allocate one. A read with no indel leaves
-/// `reference_window` alone; **every read fills `shift_window`** while the shift check is on
-/// ([`crate::read::shift_check`]), which it is by default.
+/// `reference_window` alone; **every read fills `shift_window`**, for the shift check
+/// ([`crate::read::shift_check`]).
 ///
 /// Buffers only. Nothing here may change a result, which is what makes `Default` a safe way to
 /// build it: whatever `Default` picks is invisible at every call site. When the gated re-align
@@ -91,9 +91,6 @@ pub struct LeftAlignPreparer<R: RefSeq> {
     /// ([`RefSeq::fetch_into`]), not production's raw bytes. An alignment has no business
     /// treating a base differently because a masking tool lowercased it (spec §6).
     reference: R,
-    /// The prior of the repeat-shift check ([`crate::read::shift_check`]), in Phred; `None`
-    /// skips the check, and then a read with no indel fetches no reference at all.
-    shift_prior: Option<f64>,
     /// The sample's base-quality recalibration tables, one per read group: each read prepared
     /// carries its read group's ([`PreparedRead::quality_errors`]). `None` leaves every read on
     /// the identity table, its stated qualities.
@@ -105,7 +102,6 @@ impl<R: RefSeq> LeftAlignPreparer<R> {
     pub fn new(reference: R) -> Self {
         Self {
             reference,
-            shift_prior: crate::read::shift_check::shift_prior_phred(),
             quality_errors: None,
         }
     }
@@ -118,14 +114,6 @@ impl<R: RefSeq> LeftAlignPreparer<R> {
         quality_errors: std::sync::Arc<SampleQualityErrors>,
     ) -> Self {
         self.quality_errors = Some(quality_errors);
-        self
-    }
-
-    /// The same preparer without the repeat-shift check: indels left-aligned, qualities as the
-    /// file has them.
-    #[must_use]
-    pub fn without_shift_check(mut self) -> Self {
-        self.shift_prior = None;
         self
     }
 
@@ -195,16 +183,17 @@ impl<R: RefSeq> LeftAlignPreparer<R> {
         &self,
         read: &mut AlignedRead,
         scratch: &mut LeftAlignScratch,
-        prior: f64,
     ) -> Result<(), ReadPrepError> {
-        use crate::read::shift_check::{cap_shift_explained_bases, max_shift};
+        use crate::read::shift_check::{
+            MIN_SHIFTED_SPAN, SHIFT_PRIOR_PHRED, SHIFT_REACH, cap_shift_explained_bases,
+        };
         use crate::ref_seq::RefSeqError;
         let span = u64::from(cigar_ref_span(&read.cigar));
         if span == 0 || read.qual.len() != read.seq.len() {
             return Ok(());
         }
         let contig = ContigId(u32::try_from(read.ref_id).expect("ref_id fits u32"));
-        let margin = max_shift() as u64;
+        let margin = SHIFT_REACH as u64;
         let start = read.pos.saturating_sub(margin).max(1);
         let mut length = read.pos + span + margin - start;
         match self
@@ -227,8 +216,9 @@ impl<R: RefSeq> LeftAlignPreparer<R> {
             &mut read.qual,
             &scratch.shift_window,
             start,
-            prior,
-            crate::read::shift_check::min_shifted_span(),
+            SHIFT_PRIOR_PHRED,
+            MIN_SHIFTED_SPAN,
+            SHIFT_REACH,
             &mut scratch.shift,
         );
         Ok(())
@@ -242,11 +232,10 @@ impl<R: RefSeq + EvictableRefSeq> ReadPreparer for LeftAlignPreparer<R> {
     /// record already says.
     ///
     /// **A read with no indel is not left-aligned**: one CIGAR scan decides it, which is most
-    /// reads. It is not free of the reference, though. While the shift check is on, which is the
-    /// default, every read fetches its footprint widened by the check's reach either side (500
-    /// bases, [`crate::read::shift_check::max_shift`]): a copy from the resident window, 0.3
-    /// microseconds a read. Only with `PVC_SHIFT_PRIOR_PHRED=off` does a read with no indel
-    /// fetch nothing.
+    /// reads. It is not free of the reference, though: for the shift check every read fetches its
+    /// footprint widened by the check's reach either side (500 bases,
+    /// [`crate::read::shift_check::SHIFT_REACH`]), a copy from the resident window, 0.3
+    /// microseconds a read.
     fn prepare_read(
         &self,
         mut read: AlignedRead,
@@ -255,11 +244,9 @@ impl<R: RefSeq + EvictableRefSeq> ReadPreparer for LeftAlignPreparer<R> {
         if cigar_has_indel(&read.cigar) {
             self.canonicalize(&mut read, scratch)?;
         }
-        // The check does not run on every read, and what it lowered is asked below.
+        // The check returns early for some reads, and what it lowered is asked below.
         scratch.shift.forget_lowered();
-        if let Some(prior) = self.shift_prior {
-            self.check_shift(&mut read, scratch, prior)?;
-        }
+        self.check_shift(&mut read, scratch)?;
         // The rest of the build — `alignment_end`, mate role, strand, `mq_log_err`, `qname`, the
         // raw qualities as `bq_baq` and the read group — is production's `--no-baq` arm, called
         // rather than re-derived, which is what makes the parity fixture exact on every field this
@@ -329,7 +316,7 @@ mod tests {
 
     /// A reference that **fails the test if anything fetches from it**.
     ///
-    /// This is how "a read with no indel never touches the reference" is pinned as behaviour
+    /// This is how "a read that covers no reference never fetches it" is pinned as behaviour
     /// rather than left as a claim in a doc comment: the assertion is that the fetch is not
     /// reached at all, which no amount of inspecting the returned read could show.
     struct NeverFetched;
@@ -346,7 +333,7 @@ mod tests {
             _length: u64,
             _dst: &mut Vec<u8>,
         ) -> Result<(), RefSeqError> {
-            panic!("a read with no indel must not fetch a reference window");
+            panic!("a read that covers no reference must not fetch a reference window");
         }
     }
 
@@ -486,39 +473,39 @@ mod tests {
         ]));
     }
 
-    /// **The conditional fetch, pinned.** Without the repeat-shift check, a read with no indel is
-    /// built straight from the record: the reference is never consulted, which is why this passes
-    /// a reference that panics. (The check reads the reference for every read.)
+    /// **Only a read with an indel is left-aligned.** One with none keeps what the record says, and
+    /// the window left-alignment reads is not fetched for it. (The shift check's own window is
+    /// fetched for every read.)
     #[test]
-    fn a_read_with_no_indel_never_fetches_a_reference_window() {
-        let preparer = LeftAlignPreparer::new(NeverFetched).without_shift_check();
+    fn a_read_with_no_indel_is_not_left_aligned() {
+        let preparer = LeftAlignPreparer::new(reference());
         let mut scratch = LeftAlignScratch::default();
         let prepared = preparer
-            .prepare_read(read_with(3, vec![CigarOp::Match(4)], b"ACGT"), &mut scratch)
-            .expect("no fetch, so nothing can fail")
+            .prepare_read(read_with(3, vec![CigarOp::Match(4)], b"GTAC"), &mut scratch)
+            .expect("the fixture contig covers the read")
             .expect("v1 never declines a read");
 
         assert_eq!(prepared.cigar, vec![CigarOp::Match(4)]);
-        assert_eq!(prepared.seq, b"ACGT");
+        assert_eq!(prepared.seq, b"GTAC");
         assert_eq!(prepared.alignment_start, 3);
         assert!(
             scratch.reference_window.is_empty(),
-            "the scratch is not touched either"
+            "the left-alignment window is not fetched"
         );
     }
 
     /// Qualities pass through **uncapped** — production's `--no-baq` behaviour, and all of v1's
-    /// quality handling, since BAQ is deferred.
+    /// quality handling of a read whose every base matches the reference, since BAQ is deferred.
     #[test]
     fn base_qualities_pass_through_uncapped() {
-        let preparer = LeftAlignPreparer::new(NeverFetched).without_shift_check();
+        let preparer = LeftAlignPreparer::new(reference());
         let mut scratch = LeftAlignScratch::default();
         let mut read = read_with(1, vec![CigarOp::Match(4)], b"ACGT");
         read.qual = vec![2, 40, 11, 37];
 
         let prepared = preparer
             .prepare_read(read, &mut scratch)
-            .expect("no fetch")
+            .expect("the fixture contig covers the read")
             .expect("prepared");
         assert_eq!(prepared.bq_baq, vec![2, 40, 11, 37]);
     }

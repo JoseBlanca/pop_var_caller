@@ -734,8 +734,9 @@ filter is still needed once the table has the key is measured, and is a separate
 
 ## 4. Reference bases at homozygous variants
 
-**Decision: on**, counted as `PVC_MISPLACE_REF_AT_HOM=on` counts it today (`misplacement.rs:536-570`),
-inside `d_r`. Measured on HG002 at 30x (phase-1 report §4):
+**Decision: on**, inside `d_r` (`reference_at_homozygous_variants`, `src/read/misplacement.rs`).
+Measured against leaving them out, which was removed with its switch on 2027-01-02 (the code is in
+commit 50d5d9f3), on HG002 at 30x (phase-1 report §4):
 
 - it turns 210 of the 1,483 homozygous-alternative sites called heterozygous to `1/1`;
 - it costs 11 true heterozygotes;
