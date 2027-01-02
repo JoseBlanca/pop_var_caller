@@ -1577,11 +1577,7 @@ impl WalkerState {
 
         // Step 2: resolve mate overlap on events at this walker
         // position. For each pair of contributors whose reads
-        // share a chain_id, compare BQ; the lower-BQ side
-        // has its `bq_baq_at_walker_pos` zeroed (still one
-        // observation, contributing ln(1)=0 log-likelihood mass)
-        // and is flagged so any window event the fold pulls from
-        // its cursor also gets BQ-zeroed.
+        // share a chain_id, one is kept and the other dropped.
         //
         // **Skipped outright wherever no pair is present, which is most columns at the
         // depths this walk is for.** Reconciled columns are 1,664 in 10,000 on a 130×
@@ -2200,13 +2196,13 @@ fn column_shares_a_chain_id(contributors: &[ReadContribution]) -> bool {
 ///
 /// A library or PCR error is made once, in the DNA fragment, and copied into both mates, so two
 /// agreeing mates are not two independent reads. Measured on HG002 chromosome 20 at 30×
-/// (`doc/devel/reports/day_2026-12-19_mateoverlap.md`): two mates both at Phred 30 or more read the
+/// (`doc/devel/reports/mate_overlap_2026-12-07.md` §1): two mates both at Phred 30 or more read the
 /// same wrong base 1.4 times in 10,000 pair-positions, Phred 38.6, where their summed quality
 /// claims Phred 72; the pair's error is within about 1 Phred of the better mate's own quality.
 /// Until 2026-12-20 both mates stayed as reads; that rule and another that was measured are in
 /// commit 50d5d9f3.
 ///
-/// - **Each mate has a base here**. The mate whose base is charged the
+/// - **Each mate has a base here.** The mate whose base is charged the
 ///   smaller error stays; ties go to the first mate, then to the earlier start. Where the two
 ///   agree it keeps its own quality. Where they disagree, one of them misread the base, and the
 ///   kept one is charged the chance that it is the one
@@ -2407,7 +2403,7 @@ fn resolve_mate_overlap_at_pos(
 /// and is left out.) Never better than the kept mate's own error.
 ///
 /// That is one half for two equal mates and `εa/εb` for a much worse dropped mate. The shares
-/// measured on HG002 follow it (`doc/devel/reports/day_2026-12-19_mateoverlap.md`): the better mate
+/// measured on HG002 follow it (`doc/devel/reports/mate_overlap_2026-12-07.md` §1): the better mate
 /// was right 66 times in 100 with both at Phred 30 or more, 94 in 100 with the other at 20–29, and
 /// 998 in 1,000 with the other below 13.
 fn ln_kept_base_wrong_given_disagreement(ln_error_kept: f64, ln_error_dropped: f64) -> f64 {
@@ -2479,8 +2475,8 @@ fn match_base_at_pos(c: &ReadContribution) -> Option<u8> {
     })
 }
 
-/// In-place BQ rewrite on a `Match` event. No-op on indel
-/// events — the S7 BQ math only applies to match-only overlaps.
+/// In-place BQ rewrite on a `Match` event. No-op on indel events: only an overlap in which each
+/// mate has a base rewrites a quality.
 fn set_match_event_bq(ev: &mut ReadEvent, bq: u8) {
     if let ReadEvent::Match { bq_baq, .. } = ev {
         *bq_baq = bq;
