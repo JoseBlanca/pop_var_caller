@@ -860,6 +860,10 @@ Same shape as the other sections (`parameters_file.md` §3.3).
   count MAPQ twice. **Decision for the first build:** where the read group's table is fitted, `m_A`
   is zero. Where the table is absent, it runs as now. §10 Q1 says what
   would add a contrast built on `a_r`.
+  *(Amended 2027-01-02: the mapping quality of both alleles is averaged over all the sample's read
+  groups. Until then the minority allele's was averaged within each, so the same reads divided into
+  more read groups were discounted more:
+  [report](../../reports/reviews/lanes_fix_2027-01.md).)*
 - **The hidden-duplication filter** (`hidden_paralog_filter.md`) judges a locus across the cohort.
   It is where a reference-biased heterozygote is told from a recurring copy (§1.5).
 - **Base-quality recalibration** (`base_quality_recalibration.md`) is unchanged, apart from its
