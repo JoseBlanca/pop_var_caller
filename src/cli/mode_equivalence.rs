@@ -658,26 +658,193 @@ mod tests {
         drop(cohort);
     }
 
-    /// **Without the flag, the same failed run still keeps its scratch directory**, because it
-    /// stopped on a refinement window over its budget after calling had ended (2026-11-25):
-    /// removing it would throw the calling away for a setting `pvc resume-calling` can change.
-    /// Any other failure removes it without the flag (`calling_run` tests).
-    #[test]
-    fn a_run_stopped_by_a_refinement_window_over_budget_keeps_its_scratch_without_the_flag() {
-        let (cohort, args, tmp_dir) = a_psp_run_that_fails_in_the_writing_pass(false);
+    /// The options of `pvc resume-calling` from `scratch` to `output`, with a log of its own.
+    fn resuming(scratch: &Path, output: &Path) -> crate::cli::resume_calling::ResumeCallingArgs {
+        crate::cli::resume_calling::ResumeCallingArgs {
+            scratch_dir: scratch.to_path_buf(),
+            output: output.to_path_buf(),
+            threads: 0,
+            force: false,
+            log: Some(output.with_extension("log")),
+            keep_tmp_on_error: false,
+            refine_window_bytes: None,
+            refine_window_floor: None,
+            refine_margin_density: None,
+            refine_core_floor: None,
+            phase_min_path_agreement: None,
+        }
+    }
 
-        run_call_from_psps(&args).expect_err("refinement cannot fit a one-byte window");
-
-        let held = what_the_tmp_dir_holds(&tmp_dir);
+    /// The one scratch directory a failed run kept in `tmp_dir`.
+    fn the_kept_scratch(tmp_dir: &Path) -> PathBuf {
+        let held = what_the_tmp_dir_holds(tmp_dir);
         assert_eq!(held.len(), 1, "one scratch directory is kept: {held:?}");
-        assert!(
-            held[0]
-                .1
-                .contains(&crate::run::paralog_filter::resume::RESUME_FILE_NAME.to_owned()),
-            "kept with what resuming needs: {held:?}"
-        );
-        std::fs::remove_dir_all(tmp_dir.join(&held[0].0)).expect("the test's to remove");
-        drop(cohort);
+        tmp_dir.join(&held[0].0)
+    }
+
+    /// The lines of a VCF but the two that name the command and the log.
+    fn but_for_the_command(output: &Path) -> Vec<String> {
+        comparable(output)
+            .into_iter()
+            .filter(|line| !line.starts_with("##commandline=") && !line.starts_with("##pvcLog="))
+            .collect()
+    }
+
+    /// **A run that cannot write its VCF after calling keeps the calls, without
+    /// `--keep-tmp-on-error`, and its error gives the command that finishes it** — from both
+    /// calling commands. A directory where `<output>.tmp` should go stands for any failure of the
+    /// writing, a full disk included. The run resumed from the directory fails the same way while
+    /// the cause is there, and keeps the directory too; once it is gone, it writes what a run
+    /// that never failed writes.
+    #[test]
+    fn a_run_that_cannot_write_its_vcf_is_finished_by_the_command_its_error_gives() {
+        for from_psps in [true, false] {
+            let cohort = a_varying_cohort_on_disk();
+            let here = cohort.directory.path().to_path_buf();
+            let tmp_dir = here.join("scratch");
+            std::fs::create_dir_all(&tmp_dir).expect("the --tmp-dir");
+            let psps = from_psps.then(|| walked_into_psps(&cohort));
+            let run = |output: &Path| -> Result<(), String> {
+                let rendered = |error: &(dyn std::error::Error + 'static)| {
+                    crate::error_render::format_error_chain(error)
+                };
+                if let Some(psps) = &psps {
+                    let mut args = psps_args(&cohort, output, psps, &["one", "two"]);
+                    args.calling.tmp_dir = Some(tmp_dir.clone());
+                    args.calling.log = Some(output.with_extension("log"));
+                    args.advanced.hidden_dup_fdr = A_TARGET_NO_RECORD_REACHES;
+                    run_call_from_psps(&args).map_err(|error| rendered(&error))
+                } else {
+                    let mut args = alignments_args(&cohort, output);
+                    args.calling.tmp_dir = Some(tmp_dir.clone());
+                    args.calling.log = Some(output.with_extension("log"));
+                    args.advanced.hidden_dup_fdr = A_TARGET_NO_RECORD_REACHES;
+                    run_call_from_alignments(&args).map_err(|error| rendered(&error))
+                }
+            };
+            let output = here.join("calls.vcf");
+            let in_the_way = here.join("calls.vcf.tmp");
+            std::fs::create_dir(&in_the_way).expect("what stops the writing");
+
+            let error = run(&output).expect_err("the VCF cannot be created");
+
+            let scratch = the_kept_scratch(&tmp_dir);
+            let command = format!(
+                "`pvc resume-calling --scratch-dir {} --output {} --log {}",
+                scratch.display(),
+                output.display(),
+                here.join("calls.resumed.log").display()
+            );
+            assert!(error.contains(&command), "{command}\nis not in\n{error}");
+            assert!(!output.exists());
+
+            let resumed = crate::cli::resume_calling::ResumeCallingArgs {
+                log: Some(here.join("second.log")),
+                ..resuming(&scratch, &output)
+            };
+            let again = crate::cli::resume_calling::run_resume_calling(&resumed)
+                .expect_err("the VCF still cannot be created");
+            let again = crate::error_render::format_error_chain(&again);
+            assert!(
+                again.contains("`pvc resume-calling --scratch-dir"),
+                "{again}"
+            );
+            assert_eq!(the_kept_scratch(&tmp_dir), scratch);
+
+            std::fs::remove_dir(&in_the_way).expect("the cause is solved");
+            crate::cli::resume_calling::run_resume_calling(
+                &crate::cli::resume_calling::ResumeCallingArgs {
+                    log: Some(here.join("third.log")),
+                    ..resumed
+                },
+            )
+            .expect("the run is finished");
+            assert_eq!(what_the_tmp_dir_holds(&tmp_dir), vec![]);
+
+            let unbroken = here.join("unbroken.vcf");
+            run(&unbroken).expect("a run that never failed");
+            assert!(records(&comparable(&unbroken)) >= WHAT_THE_FIXTURE_VARIES_AT);
+            assert_eq!(but_for_the_command(&output), but_for_the_command(&unbroken));
+        }
+    }
+
+    /// **Stored calls that are damaged or incomplete never become a VCF**: each file of a kept
+    /// directory is cut, lengthened, changed or taken away in turn, and resuming refuses it,
+    /// writes nothing at the output and leaves the directory. Put back as they were, they finish
+    /// the run.
+    #[test]
+    fn a_damaged_or_partial_scratch_directory_is_refused_and_left() {
+        use crate::run::paralog_filter::resume::{HISTOGRAMS_FILE_NAME, RESUME_FILE_NAME};
+        let (cohort, mut args, tmp_dir) = a_psp_run_that_fails_in_the_writing_pass(false);
+        args.advanced.refine_genotypes = false;
+        let in_the_way = cohort.directory.path().join("calls.vcf.tmp");
+        std::fs::create_dir(&in_the_way).expect("what stops the writing");
+        run_call_from_psps(&args).expect_err("the VCF cannot be created");
+        let scratch = the_kept_scratch(&tmp_dir);
+
+        let mut tried = 0;
+        let mut refused = |file: &str, what: &str, change: &dyn Fn(&mut Vec<u8>)| {
+            let path = scratch.join(file);
+            let whole = std::fs::read(&path).expect("the file");
+            let mut changed = whole.clone();
+            change(&mut changed);
+            std::fs::write(&path, &changed).expect("changed");
+            tried += 1;
+            let output = cohort.directory.path().join(format!("damaged{tried}.vcf"));
+            let error =
+                crate::cli::resume_calling::run_resume_calling(&resuming(&scratch, &output))
+                    .expect_err(&format!("{file}, {what}, must be refused"));
+            let error = crate::error_render::format_error_chain(&error);
+            assert!(!output.exists(), "{file}, {what}: a VCF was written");
+            assert_eq!(the_kept_scratch(&tmp_dir), scratch, "{file}, {what}");
+            std::fs::write(&path, &whole).expect("put back");
+            error
+        };
+        for file in ["hidden-dup-spill.tmp", HISTOGRAMS_FILE_NAME] {
+            for (what, change) in [
+                (
+                    "cut",
+                    (&|bytes: &mut Vec<u8>| bytes.truncate(bytes.len() / 2)) as &dyn Fn(&mut _),
+                ),
+                ("emptied", &|bytes: &mut Vec<u8>| bytes.clear()),
+                ("longer", &|bytes: &mut Vec<u8>| bytes.push(0)),
+            ] {
+                let error = refused(file, what, change);
+                assert!(
+                    error.contains("it is damaged, or was copied only in part"),
+                    "{file}, {what}: {error}"
+                );
+            }
+        }
+        let error = refused("hidden-dup-spill.tmp", "changed inside", &|bytes| {
+            let middle = bytes.len() / 2;
+            for byte in &mut bytes[middle..middle + 8] {
+                *byte ^= 0xFF;
+            }
+        });
+        assert!(error.contains("could not be read back"), "{error}");
+        refused(RESUME_FILE_NAME, "cut", &|bytes| {
+            bytes.truncate(bytes.len() / 2);
+        });
+
+        for file in [
+            "hidden-dup-spill.tmp",
+            HISTOGRAMS_FILE_NAME,
+            RESUME_FILE_NAME,
+        ] {
+            let aside = cohort.directory.path().join("aside");
+            std::fs::rename(scratch.join(file), &aside).expect("taken away");
+            let output = cohort.directory.path().join(format!("without-{file}.vcf"));
+            crate::cli::resume_calling::run_resume_calling(&resuming(&scratch, &output))
+                .expect_err("a file is missing");
+            assert!(!output.exists());
+            std::fs::rename(&aside, scratch.join(file)).expect("put back");
+        }
+
+        let output = cohort.directory.path().join("finished.vcf");
+        crate::cli::resume_calling::run_resume_calling(&resuming(&scratch, &output))
+            .expect("the files as they were finish the run");
+        assert!(records(&comparable(&output)) >= WHAT_THE_FIXTURE_VARIES_AT);
     }
 
     /// **A run that finishes removes its scratch directory even with `--keep-tmp-on-error`**:

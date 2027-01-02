@@ -706,28 +706,41 @@ places:
 **`--tmp-dir <dir>` on every subcommand that writes scratch files.** By default it is the
 directory the output goes to (the working directory when the VCF goes to stdout). Inside it the
 run creates a directory of its own, `pvc_tmp_<random>/`, holds every scratch file there, and
-removes it when the run ends, whether it succeeded or failed. The user's directory itself is never
+removes it when the run ends, except as below. The user's directory itself is never
 removed. A directory of its own per run is what lets several runs share one `--tmp-dir`, a
 cluster's scratch disk for example, without colliding. The log records where the temporary
 directory was and how much the run put in it at most, so a user can size the scratch space for the
 next run.
 
-**`--keep-tmp-on-error` keeps the directory of a run that fails**, and a run that fails after
-calling has ended can be finished from it: **`pvc resume-calling --scratch-dir <dir> --output
-<vcf>`** (2026-11-22). **A run that refinement stops keeps it without the flag** (2026-11-25):
-that stop — a window over its budget at its smallest — comes after calling, so removing the
-directory would throw away the calling for a setting `resume-calling` can change. Refinement
-expected to need more than the run's memory limit allows is a warning, not a stop (2026-11-26); a
-run the system kills for it leaves the directory behind as any killed run does. When calling ends, the run keeps beside its spill what the
+**A run that fails after calling has ended keeps the directory**, whatever its flags, and its error
+gives the command that finishes it without calling again: **`pvc resume-calling --scratch-dir <dir>
+--output <vcf> --log <new log>`** (2026-11-22; without the flag for every such failure since
+2027-01-02, when it was only for a refinement window over its budget). The steps after calling are
+the hidden-duplication filter, genotype refinement and the writing of the VCF, and any of them can
+fail after days of calling: on a full disk, for example. `resume-calling` itself keeps the directory
+when it fails, and only a finished VCF removes it. A run that fails before calling has ended has
+nothing to resume: it removes the directory, or keeps it with **`--keep-tmp-on-error`**. A run the
+system kills leaves the directory in any case, and cannot say anything as it ends, so the command is
+also written to the log at the moment calling ends.
+
+**Three failures still lose the calling**: with the filter off (`--hidden-dup-fdr 0`) the VCF is
+written while calling goes on and there is no scratch directory; a disk that fills while calling
+still goes on stops it unfinished; and a run that cannot write the files below when calling ends
+warns and goes on, and if a later step then fails it has nothing to resume from.
+
+When calling ends, the run forces its spill to the disk and keeps beside it what the
 hidden-duplication filter's passes take besides it — each sample's coverage histogram
 (`coverage-histograms.tsv`, every cell, the bin width by its bit pattern) and a manifest
-(`resume.json`: the spill's entry count and layout number, the ploidy, each sample's inbreeding by
-bit pattern, what was asked of the filter, the header's metadata and the refinement decision),
+(`resume.json`: the spill's entry count and layout number, both files' sizes, the ploidy, each
+sample's inbreeding by bit pattern, what was asked of the filter, the header's metadata and the
+refinement decision),
 the manifest written last so that its presence means the point is complete. `resume-calling`
 reads them back and runs passes two and three through the function a run calls, so it writes what
 the run would have written; it may change only what the writing does — refinement's window budget
 and smallest window, the path agreement, the threads, the output and the log. A spill whose
-layout number differs from the build's is refused. The VCF's header states the stopped run's
+layout number differs from the build's is refused. So is a spill or a histograms' file of
+another size than the manifest gives, before anything is scored; bytes changed inside the spill fail
+its checksums while it is read, and no VCF is left. The VCF's header states the stopped run's
 command line and log, the runs that called. What a resumed run cannot report is calling's own
 report, which the stopped run logged.
 
