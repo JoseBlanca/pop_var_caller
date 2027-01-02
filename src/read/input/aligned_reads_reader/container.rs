@@ -614,7 +614,7 @@ fn decode_container_at(
     // `@RG`/`MD`/`NM`/… field the record carried, and this container is held for as long as it
     // is being served — so those fields would be resident alongside it, once per open file.
     // Measured on the tomato cohort they are 6.2 MiB of the 12.7 MiB an open file costs: the
-    // single largest item (`examples/dhat_ng_open_files.rs`).
+    // single largest item.
     //
     // Nothing in ng reads a tag except `resolve_read_group`, and only the `RG` one.
     // `AlignedRead`, the only thing a record ever becomes, carries no tag field, so no other

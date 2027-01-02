@@ -489,7 +489,7 @@ fn fai_field_error(path: &Path, contig: &str, detail: String) -> ReferenceInfoEr
 // ---------------------------------------------------------------------
 
 /// One read window. Resident memory is one of these regardless of contig size — the pass
-/// never holds a whole contig (spec §4). The same size `compute_contig_md5_streaming` uses.
+/// never holds a whole contig (spec §4).
 const FASTA_PASS_BUFFER_SIZE: usize = 64 * 1024;
 
 /// The `Fasta { fai: None }` arm: read the FASTA from **byte zero**, in one streaming pass,
@@ -965,8 +965,7 @@ impl<'a> FastaPass<'a> {
 ///
 /// It appends `.fai` to the *whole* path — `ref.fa` → `ref.fa.fai`, not `ref.fai` — because
 /// that is what `samtools faidx` writes and what every reader in the tree seeks. (Five lines
-/// copied from `bam/alignment_input.rs`'s private `with_fai_extension`, the standing
-/// copy-what-you-need rule, `ng/mod.rs`.)
+/// copied from production.)
 pub fn sibling_fai_path(fasta: &Path) -> PathBuf {
     let mut buf = fasta.as_os_str().to_owned();
     buf.push(".fai");

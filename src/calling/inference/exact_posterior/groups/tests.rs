@@ -660,7 +660,7 @@ mod beyond_the_dense_grid_cases {
     }
 
     /// **a cohort split into sixteen groups is called**, as fifteen are. The fit itself stops
-    /// at seven groups (six axes, `genetic_groups::mod.rs:192`), so only a parameters file written by
+    /// at seven groups (six axes, `max_axes` in `genetic_groups`), so only a parameters file written by
     /// hand or by another tool reaches this; it should be called or refused when the file is read,
     /// not panic at the first two-allele site.
     #[test]

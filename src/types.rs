@@ -1115,13 +1115,9 @@ impl InbreedingF {
 /// units from a heterozygosity in `[0, 1]`. Not repeating that is why the two are
 /// separate types rather than one shared float.
 ///
-/// Source: the pre-pass, which has two routes and today supplies this from one of them.
-/// The joint fit reads it off its fitted density (`JointFit::expected_heterozygosity`,
-/// `parameter_estimation::joint`) and runs at every cohort size down to one sample. The
-/// per-sample histogram route (`parameter_estimation::generic`) supplies the ingredient
-/// rather than the number — each sample's *observed* heterozygosity, of which `θ` is the
-/// mean of `Hobs / (1 − F)` across samples (`spec/calling_priors.md` §4) — and **nothing
-/// computes that mean yet**. Where no fit exists at all — too few sites, or no `F` for
+/// Source: the joint fit, which reads it off its fitted density
+/// (`JointFit::expected_heterozygosity`, `parameter_estimation::joint`) and runs at every
+/// cohort size down to one sample. Where no fit exists at all — too few sites, or no `F` for
 /// the sample — the caller falls back to [`Self::SPECIES_FALLBACK`] and must say so in
 /// its output.
 #[derive(Copy, Clone, PartialEq, PartialOrd, Debug)]
@@ -1133,15 +1129,13 @@ impl ExpectedHeterozygosity {
     ///
     /// **The value of last resort, and a run that lands on it must say so in its
     /// output** — a run on a species-range guess and a run on a measured diversity are
-    /// otherwise indistinguishable (`spec/calling_priors.md` §4). The thing that will
-    /// carry that is the genotype prior's `SeedRegime::FallbackDiversity`
+    /// otherwise indistinguishable (`spec/calling_priors.md` §4). The genotype prior's
+    /// `SeedRegime::FallbackDiversity` carries that
     /// (`arch/calling_priors.md` §2.3), and **any code path that reads this constant
-    /// owes it**. Nothing reads it yet.
+    /// owes it**.
     ///
-    /// **It must be overridable, and no door exists yet.** No command-line flag or
-    /// configuration field sets it; the run configuration that will is the calling
-    /// loop's (`doc/devel/ng/impl_plan/calling_loop.md`). Until then a run on an
-    /// unusual species has no way to correct it.
+    /// **No command-line option sets it.** A run on an unusual species corrects it by editing
+    /// the seed in the parameters file.
     ///
     /// **It is a human figure, and it is not a starting point for another species.**
     /// Which way it is wrong is not fixed: this project's own tomato panel fits *below*
@@ -1278,11 +1272,11 @@ pub enum DomainError {
 
     /// A per-base error rate is not a probability in `[0, 1]`.
     ///
-    /// **Three constructors raise this one variant** — [`ErrorRate::try_new`],
-    /// `FlatEmission::try_new` and `SsrSequenceMarginal::try_new` — so the message
-    /// names the quantity but not which of them rejected the value. Deliberate
-    /// reuse rather than an oversight: all three mean the same thing. If a log line
-    /// ever needs to tell them apart, that is a variant split, not a message edit.
+    /// **Two constructors raise this one variant** — [`ErrorRate::try_new`] and
+    /// `FlatEmission::try_new` — so the message names the quantity but not which of
+    /// them rejected the value. Deliberate reuse rather than an oversight: both mean
+    /// the same thing. If a log line ever needs to tell them apart, that is a variant
+    /// split, not a message edit.
     #[error("per-base error rate {0} is not a finite probability in [0, 1]")]
     ErrorRate(f64),
     /// An [`InbreedingF`] was built from a value outside `[0, 1)` — and not from

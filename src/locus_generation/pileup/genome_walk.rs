@@ -856,7 +856,7 @@ struct WalkerState {
     /// Reusable per-step buffer for the contributors list. Hoisted
     /// here so the per-walker-step `Vec<ReadContribution>` is
     /// allocated once and reused via `clear()` between steps. L6
-    /// in `ia/reviews/perf_pileup_2026-05-10.md`.
+    /// in `doc/devel/reports/reviews/perf_pileup_2026-05-10.md`.
     contributors_buf: Vec<ReadContribution>,
     /// Reusable per-step buffer for the read ids the column-depth cap removed. Hoisted for
     /// the same reason as `contributors_buf`: this runs once per covered reference base,
@@ -889,7 +889,7 @@ struct WalkerState {
     /// records. Paired with `OpenPileupRecordTable::closing_keys_buf`;
     /// together they remove the two per-walker-step `Vec` allocations
     /// `drain_aged` paid in round-1. H2 in
-    /// `ia/reviews/perf_pileup_2026-05-12.md`.
+    /// `doc/devel/reports/reviews/perf_pileup_2026-05-12.md`.
     drained_buf: Vec<OpenPileupRecord>,
     /// Reusable buffers for the ordinary-column path — see [`fast_column`](super::fast_column).
     fast_column_buf: FastColumnScratch,
@@ -1074,7 +1074,7 @@ impl WalkerState {
     ///
     /// `last_admitted_locus` is deliberately preserved across
     /// chromosome boundaries (Mi14 in
-    /// `ia/reviews/pileup_2026-05-11.md`): the per-read tuple
+    /// `doc/devel/reports/reviews/pileup_2026-05-11.md`): the per-read tuple
     /// comparison in `admit_read` correctly admits a forward
     /// chrom change (`(new_chrom, _) > (old_chrom, _)` holds
     /// whenever `new_chrom > old_chrom`), and keeping the locus
@@ -2244,7 +2244,7 @@ fn resolve_mate_overlap_at_pos(
     // ahash::AHashMap matches the rest of the module — std HashMap's
     // RandomState would make iteration non-deterministic between runs
     // and is also slower for this hot path. Mi4 in
-    // `ia/reviews/pileup_2026-05-09.md`.
+    // `doc/devel/reports/reviews/pileup_2026-05-09.md`.
     //
     // EXPERIMENT E2: built as a sorted `(chain_id, index)` list in a reused buffer
     // rather than an `AHashMap<ChainId, Vec<usize>>` rebuilt per column. Groups are

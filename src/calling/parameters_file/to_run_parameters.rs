@@ -695,8 +695,8 @@ fn a_measured_view(measurement: &ContaminationMeasurement) -> ContaminationView 
 /// **The unit is dropped here and nowhere else.** `Estimate<T>`'s count is a bare `u64` whose unit
 /// follows the quantity; the file names the unit because a reader cannot be sent to the source to
 /// find it. The projection out puts the right one back, per quantity, so the trip is lossless —
-/// the file's own `every_evidence_count_names_the_unit_its_quantity_is_fitted_over` is what holds
-/// that.
+/// the file's own `an_evidence_count_names_its_unit_and_is_absent_where_there_is_none` is what
+/// holds that.
 fn an_evidence_count(count: Option<EvidenceCount>) -> u64 {
     count.map_or(0, EvidenceCount::count)
 }
@@ -1377,19 +1377,14 @@ mod the_north_star_round_trip {
     //! # What this is built on, and what is owed
     //!
     //! **The plan asks for a `RunParameters` assembled from the joint fit on real tomato records.
-    //! This is not that**, by the owner's ruling of 2026-08-30, and the reason is that no program
-    //! in this tree produces one: `examples/ng_joint_records_walk.rs` stops at a `JointFit` and
-    //! never calls `RunParameters::assemble`; all thirty-three calls to `assemble` are inside
-    //! `#[cfg(test)]` modules; and `assemble` needs the per-read-group minted-error totals, which the joint route
-    //! does not fit — they come from the generic calibration pre-pass, whose only real-data
-    //! program is `examples/ng_minted_error_means.rs`. Joining the two is a new program.
+    //! This is not that**, by the owner's ruling of 2026-08-30, and the reason was that no program
+    //! then produced one. `estimate-parameters` produces one now; this test was not moved onto it.
     //!
     //! **So what is built here is a run shaped like a fit's output**: the maps keyed as the
     //! pre-pass keys them, every one of them through the fit's own doors — `StratumFits::over`
     //! takes `StratumOutcome`s, `RunParameters::assemble` takes the raw per-read-group maps — with
     //! many strata carrying mixed origins and the substitution rates at the
-    //! `(read group × stratum × ploidy)` grain §9 prices. **⚑ The real-fit round trip is owed**,
-    //! and it is owed a program rather than a test.
+    //! `(read group × stratum × ploidy)` grain §9 prices. **⚑ The round trip of a real fit is owed.**
     //!
     //! # Why the comparison is on the file and not on `RunParameters`
     //!

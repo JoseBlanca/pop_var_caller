@@ -616,9 +616,7 @@ mod tests {
     // --- Mismatch-fraction helper: pure-logic tests ---------------
     //
     // These exercise `read_exceeds_mismatch_fraction` directly, with
-    // synthetic inputs (no Repository, no CRAM). Integration of the
-    // filter into the alignment_input pipeline is covered by the
-    // `default_config_*` tests below.
+    // synthetic inputs (no Repository, no CRAM).
 
     fn m_only(len: u32) -> Vec<CigarOp> {
         vec![CigarOp::Match(len)]

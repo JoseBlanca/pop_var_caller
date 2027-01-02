@@ -1814,8 +1814,7 @@ mod tests {
     /// a store defect that is left/right-symmetric — a flank swap, a byte reversal — because
     /// the tract's two flanks are identical bytes here (measured: a mutant swapping them on
     /// write passed this test). That class is pinned where the sequence differs:
-    /// `psp::record`'s `every_locus_kind_round_trips` uses asymmetric flanks, and
-    /// `examples/ng_psp_gather_oracle.rs` runs on real sequence.
+    /// `psp::record`'s `every_locus_kind_round_trips` uses asymmetric flanks.
     #[test]
     fn tract_bearing_ground_round_trips_the_walk() {
         use crate::locus_generation::LocusKind;

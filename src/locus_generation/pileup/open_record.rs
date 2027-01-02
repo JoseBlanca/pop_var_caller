@@ -85,9 +85,9 @@ pub(super) struct ClipEvidenceScratch {
 /// pay 4–5 grow reallocations as contributors accumulate.
 /// Previously the largest remaining alloc site by bytes (228 MB
 /// on `pileup_walker_multi_op/L=5000`); see L6 in
-/// `ia/reviews/perf_pileup_2026-05-10.md`.
+/// `doc/devel/reports/reviews/perf_pileup_2026-05-10.md`.
 ///
-/// H1 in `ia/reviews/perf_pileup_2026-05-12.md` tried swapping
+/// H1 in `doc/devel/reports/reviews/perf_pileup_2026-05-12.md` tried swapping
 /// the `AHashMap` for a sorted `Vec<(u32, FoldedReadState)>` —
 /// the cumulative bench regressed 1.3 % on the mean with four of
 /// eight fixtures regressing 3–12 % (worst on `multi_op/5000`,
@@ -593,7 +593,7 @@ pub(super) struct OpenPileupRecord {
     /// Match events at every position inside an open record's
     /// footprint would be re-folded once per walker step inside
     /// that footprint, multiplying every five-scalar value by
-    /// `ref_span` (B1 in `ia/reviews/pileup_2026-05-06.md`).
+    /// `ref_span` (B1 in `doc/devel/reports/reviews/pileup_2026-05-06.md`).
     ///
     folded_reads: FoldedReads,
     /// **How far a read must reach before it can tell this record's alleles apart**, when that
@@ -907,7 +907,7 @@ impl OpenPileupRecord {
     /// covers. `saturating_add` defends against `pos` near
     /// `u32::MAX` on multi-Gbp chromosomes — without it the
     /// returned end wraps and `drain_aged` misreads it. Mi8 in
-    /// `ia/reviews/pileup_2026-05-11.md`.
+    /// `doc/devel/reports/reviews/pileup_2026-05-11.md`.
     pub fn footprint_end_exclusive(&self) -> u32 {
         self.pos.saturating_add(self.ref_span())
     }
@@ -1785,7 +1785,7 @@ pub(super) struct OpenPileupRecordTable {
     /// here so the inner-fold's allele-equality check can run
     /// against a borrowed `&[u8]` and only `clone()` when adding a
     /// genuinely new allele. See L10/L11 in
-    /// `ia/reviews/perf_pileup_2026-05-10.md`.
+    /// `doc/devel/reports/reviews/perf_pileup_2026-05-10.md`.
     allele_seq_buf: Vec<u8>,
     /// Reusable scratch buffer for the per-(record, contributor) **witnessed runs**
     /// [`apply_events_into`] accumulates, the witness's counterpart to `allele_seq_buf`
@@ -1804,7 +1804,7 @@ pub(super) struct OpenPileupRecordTable {
     /// remove" list. Sized to ~1 entry per call at steady state;
     /// cleared between calls so a per-call `Vec` allocation is not
     /// paid each walker step. H2 in
-    /// `ia/reviews/perf_pileup_2026-05-12.md`.
+    /// `doc/devel/reports/reviews/perf_pileup_2026-05-12.md`.
     closing_keys_buf: Vec<u32>,
     /// Reusable destination for [`RefSeq::fetch_into`] in `widen` —
     /// the buffer that came free with A0's move off
@@ -1848,7 +1848,7 @@ pub(super) struct OpenPileupRecordTable {
     spare: Vec<RecordStorage>,
     /// Per-instance cap on per-record reference span, mirrors
     /// `WalkerConfig::max_record_span`. M11 in
-    /// `ia/reviews/pileup_2026-05-11.md`.
+    /// `doc/devel/reports/reviews/pileup_2026-05-11.md`.
     max_record_span: u32,
     /// **The first base of the region being walked**, or `None` when the table was never
     /// pointed at one (unit tests). Region-scoped: set by
@@ -2038,7 +2038,7 @@ impl OpenPileupRecordTable {
     /// perf-hoisted `allele_seq_buf`. The caller is expected to
     /// have drained `records` already (via `drain_all`); the
     /// debug-assert pins that contract. Mi11 in
-    /// `ia/reviews/pileup_2026-05-11.md`.
+    /// `doc/devel/reports/reviews/pileup_2026-05-11.md`.
     pub fn reset(&mut self) {
         debug_assert!(
             self.records.is_empty(),
@@ -2076,7 +2076,7 @@ impl OpenPileupRecordTable {
     /// `walker_pos` (a wide deletion still in flight) does *not*
     /// imply later keys are also not-aged: a narrower record
     /// opened after it may have closed already. See finding Mi6
-    /// in `ia/reviews/pileup_2026-05-11.md`. Iteration is bounded
+    /// in `doc/devel/reports/reviews/pileup_2026-05-11.md`. Iteration is bounded
     /// to keys strictly less than `walker_pos` — a record at
     /// `pos ≥ walker_pos` has `footprint_end_exclusive ≥ pos + 1
     /// > walker_pos`, so it cannot be aged this step.
@@ -2148,7 +2148,7 @@ impl OpenPileupRecordTable {
         // The range bound `lo..=event_start` already guarantees
         // `q ≤ event_start`, and the precondition gives
         // `event_start < event_end`, so `q < event_end` is
-        // implied. Mi8 in `ia/reviews/pileup_2026-05-09.md`.
+        // implied. Mi8 in `doc/devel/reports/reviews/pileup_2026-05-09.md`.
         let lo = event_start.saturating_sub(self.max_record_span);
         for (q, rec) in self.records.range_inclusive_rev(lo, event_start) {
             if rec.footprint_end_exclusive() > event_start {
@@ -3077,7 +3077,7 @@ fn evict_unsupported_alleles(alleles: &mut Vec<OpenAllele>, folded_reads: &mut F
 /// so the caller can hold an independent borrow on the record's
 /// `ref_seq` (e.g. for [`apply_events_into`]) at the same time.
 /// This is what lets `process_position` avoid cloning `ref_seq` per
-/// affected record. Mi6 in `ia/reviews/pileup_2026-05-09.md`.
+/// affected record. Mi6 in `doc/devel/reports/reviews/pileup_2026-05-09.md`.
 #[cfg(test)]
 pub(super) fn find_or_create_allele_index(alleles: &mut Vec<OpenAllele>, seq: Vec<u8>) -> usize {
     if let Some(idx) = alleles.iter().position(|a| a.seq == seq) {
@@ -3092,7 +3092,7 @@ pub(super) fn find_or_create_allele_index(alleles: &mut Vec<OpenAllele>, seq: Ve
 /// without taking ownership. Used by the hot-path fold so the
 /// caller can run an equality check against a reusable buffer and
 /// only `clone()` the bytes when a genuinely new allele is added.
-/// L10 in `ia/reviews/perf_pileup_2026-05-10.md`.
+/// L10 in `doc/devel/reports/reviews/perf_pileup_2026-05-10.md`.
 pub(super) fn find_allele_index(alleles: &[OpenAllele], seq: &[u8]) -> Option<usize> {
     // **One base is the case, not a case.** A record is one reference base wide unless an
     // indel widened it, and a read folding into it presents one base — so this comparison
@@ -4126,7 +4126,7 @@ fn subtract_contribution(support: &mut AlleleSupportStats, c: &AlleleSupportStat
     // through tests.
     //
     // `debug_assert!` peer per Mi7 in
-    // `ia/reviews/pileup_2026-05-11.md`: in debug builds (and
+    // `doc/devel/reports/reviews/pileup_2026-05-11.md`: in debug builds (and
     // tests) we trip loudly on an underflow rather than letting
     // it saturate silently. `q_sum` is signed `f64` and is left
     // as a raw subtract — negatives are legal there by design.
@@ -5004,7 +5004,7 @@ mod tests {
         // suppressing the would-be REF anchor push. The cursor's
         // CIGAR walk satisfies this order by construction (M op
         // before I op at the same anchor). Mi9 in
-        // `ia/reviews/pileup_2026-05-09.md`.
+        // `doc/devel/reports/reviews/pileup_2026-05-09.md`.
         let ref_seq = b"ACGTA";
         let m = ReadEvent::Match {
             ref_pos: 100,

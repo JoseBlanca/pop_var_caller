@@ -373,9 +373,7 @@ pub enum ParametersFileError {
         /// named `source` as the chain's next link, so a message that also printed it would
         /// render the parser's whole diagnostic twice under any chain-walking reporter — and
         /// this crate has one ([`format_error_chain`](crate::error_render::format_error_chain)).
-        /// The house pattern for exactly this type is
-        /// `SampleSummaryError::ParseToml`, which
-        /// names the failure and leaves the detail to the source.
+        /// So it names the failure and leaves the detail to the source.
         #[source]
         source: toml::de::Error,
         /// **What the parser said, in the file's own vocabulary** — and `None` wherever it said
@@ -615,14 +613,13 @@ pub struct WarrantedValue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EvidenceCount {
-    /// Reads — what a per-read rate is fitted over, as
-    /// `parameter_estimation::generic::fallback` counts them.
+    /// Reads — what a per-read rate is fitted over.
     Reads(u64),
     /// Reference positions the sample's reads covered — what an inbreeding coefficient is fitted
-    /// over (`parameter_estimation::generic::runs`, summed across windows of 100,000 bases).
+    /// over.
     CoveredPositions(u64),
     /// Bases inside repeat tracts that were compared against the reference — what a repeat-tract
-    /// substitution rate is fitted over (`parameter_estimation::ssr`).
+    /// substitution rate is fitted over (`parameter_estimation::joint::ssr_fit`).
     BasesCompared(u64),
 }
 
@@ -1249,10 +1246,7 @@ pub struct InbreedingRow {
     /// The sample's name, as the run's read-group table spells it.
     pub sample: String,
     /// The coefficient itself, a fraction in `[0, 1)`. Its evidence count is in **covered
-    /// reference positions** — `chain.covered_positions_total()`, summed across windows of
-    /// 100,000 bases (`parameter_estimation/generic/runs.rs`,
-    /// `parameter_estimation/generic/fallback.rs`). **Not a window count**, which the runs model
-    /// keeps separately and which is smaller by up to five orders of magnitude.
+    /// reference positions**, not in windows or segments.
     ///
     /// **The warrant exists upstream and the seam into calling drops it.** The pre-pass produces
     /// an `Estimate<InbreedingF>`; the seam is

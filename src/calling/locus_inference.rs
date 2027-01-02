@@ -479,15 +479,14 @@ pub struct LocusInference {
     /// time; for sixteen days its `--min-qual` gate compared the engine's baseline while
     /// the *corrected* number went into the `QUAL` column, so sites were emitted `PASS`
     /// carrying a written quality of zero — 40 false positives at 30× on GIAB HG002 and 64
-    /// at 50×, against 14 and 14 once both read one function (§3.5). ng carries one field:
-    /// the worker writes the baseline here, the correction stage overwrites it in place,
-    /// and there is never a second quality for anything to read by mistake.
+    /// at 50×, against 14 and 14 once both read one function (§3.5). ng carries one field
+    /// here, the baseline; the corrected quality exists only on the record the correction
+    /// stage makes from it ([`Self::uncorrected_site_quality`]).
     ///
     /// **Which is why this field is private and has no public reader.** §3.5's other half
     /// is that nothing between the worker and that stage may read it, and visibility is
     /// what enforces it: [`Self::uncorrected_site_quality`] is `pub(crate)`, so no consumer
-    /// outside this crate can see the uncorrected number at all. The public accessor
-    /// arrives with the stage that makes the value public-worthy. The check that the value
+    /// outside this crate can see the uncorrected number at all. The check that the value
     /// came from the function that owns the ceiling is [`Self::new`]'s.
     pub(super) site_quality: Phred,
     /// The nine pooled read counts the artifact correction consumes — or `None` at a locus
@@ -719,14 +718,11 @@ impl LocusInference {
     /// `doc/devel/ng/spec/calling_quality.md` §3.5 rather than a default choice of
     /// visibility**: the rule is that nothing between the worker and the correction stage
     /// may read this number, and the two that legitimately do — that stage, and this
-    /// crate's tests — are both inside the crate. When the stage lands it overwrites the
-    /// field in place and publishes a reader for the corrected value; there is no moment at
-    /// which two qualities exist.
+    /// crate's tests — are both inside the crate.
     ///
-    /// **That stage now exists and this is read by it** (2026-09-01):
-    /// [`evidence_for_output`](crate::run::records::evidence_for_output) takes this as the
-    /// baseline, applies `correct_site_quality`, and the record carries the corrected number.
-    /// The `dead_code` waiver this carried until then is spent.
+    /// That stage is [`evidence_for_output`](crate::run::records::evidence_for_output): it takes
+    /// this as the baseline, applies `correct_site_quality`, and the record carries the corrected
+    /// number.
     #[inline]
     #[must_use]
     pub(crate) fn uncorrected_site_quality(&self) -> Phred {

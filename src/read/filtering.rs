@@ -53,8 +53,7 @@ use crate::types::{BaseQual, Bp, ContigId, MapQual, MismatchFraction};
 /// by design — one field per active filter, no dormant levers (downsampling,
 /// read pooling enter only when they enter the pipeline). [`Default`] is the
 /// production policy the lab runs with, its thresholds the reused `DEFAULT_*`
-/// constants from [`crate::bam::alignment_input`]. Mirrors the filtering subset
-/// of the existing `AlignmentMergedReaderConfig`.
+/// constants from [`crate::bam::alignment_input`].
 ///
 /// `Option<T>` is the "no threshold" state, never a sentinel: `None` means *no
 /// minimum*, `Some(q)` means *drop below `q`* — so `Some(0)` (drop nothing, but

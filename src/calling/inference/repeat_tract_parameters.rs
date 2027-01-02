@@ -110,8 +110,7 @@ use std::num::NonZeroU32;
 /// **0.001**.
 ///
 /// **Soft, and the only rung below the fit for this parameter.** The pre-pass emits the rate as
-/// [`Provenance::FittedHere`] or not at all
-/// (`parameter_estimation::ssr::substitution_rate_of`), so a `(read group, candidate stratum)`
+/// [`Provenance::FittedHere`] or not at all, so a `(read group, candidate stratum)`
 /// the fit never accumulated — ordinarily a candidate several repeats from its tract's length,
 /// whose stratum is not in the fit — has nowhere to fall. This is that floor, and a cell that
 /// reaches it is marked [`Provenance::Defaulted`].
@@ -1085,9 +1084,8 @@ fn default_substitution_rate() -> ErrorRate {
 /// already measured and get the interrupted case wrong (spec §7, and
 /// [`SsrCandidate::repeat_count`]'s own contract).
 ///
-/// **Today they come from a fixture**, because the repeat-tract half of candidate selection is
-/// unwritten (`candidate_alleles_ssr.md`). When it lands, they come from it, and this signature
-/// does not change.
+/// They come from candidate selection
+/// ([`SsrLocusSelection::repeat_counts`](crate::calling::allele_candidates::ssr::SsrLocusSelection::repeat_counts)).
 ///
 /// # Panics
 ///

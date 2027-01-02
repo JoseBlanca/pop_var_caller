@@ -407,8 +407,8 @@ impl ActiveReads {
         let read_id = self.next_read_id;
         // `checked_add` guards against the 4-billion-read case
         // where `next_read_id` would otherwise wrap silently in
-        // release mode and collide with an active-set entry via
-        // the `by_read_id` index. Implausible at routine
+        // release mode and collide with an active-set entry in
+        // `get_by_read_id`. Implausible at routine
         // workloads but cheap to defend against.
         self.next_read_id =
             self.next_read_id

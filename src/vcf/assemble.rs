@@ -1,33 +1,16 @@
 //! **A called locus becomes a record** — the mapper the output stream runs, and the seam where
 //! this module meets the rest of the run.
 //!
-//! # This module is written against an interface that does not exist yet
+//! # Where its two inputs come from
 //!
-//! The run will be a stream: variants come off the caller, pass through filters and through
-//! mappers that attach genotypes and annotations, and are written. This is one of those
-//! mappers — the last one, turning what the caller produced into what the file states.
-//!
-//! **The part being assumed is small and named.** [`LocusInference`] already carries the calls,
-//! the fitted copies, the allele table and whether the loop converged, and this reads all four
-//! from the real type. What no type carries today is per-sample evidence that has outlived the
-//! locus: how many reads matched each allele, how many the written alleles do not explain, the
-//! cohort-pooled mapping qualities, the reference base beside the span, the tract's motif, and —
-//! the one that is a genuine open question — **whether a sample's reads said anything at all**.
-//! Those arrive in [`LocusEvidenceForOutput`], which is this module's guess at the shape the
-//! stream will hand over.
-//!
-//! **What is settled and what is provisional**, so the next person can tell them apart:
-//!
-//! - *Settled* — everything the record does with these inputs. The no-call rule (spec §7.1), the
-//!   `AF` denominator, the padding rule, the field set. Those are design decisions with
-//!   documents behind them and they will not move when the interface does.
-//! - *Provisional* — the shape of [`LocusEvidenceForOutput`] and [`SampleEvidenceForOutput`].
+//! [`LocusInference`] carries the calls, the fitted copies, the allele table and whether the loop
+//! converged. What it does not carry is the evidence read from the locus's observation: how many
+//! reads matched each allele, how many the written alleles do not explain, the cohort-pooled
+//! mapping qualities, the reference base beside the span and the tract's motif. Those arrive in
+//! [`LocusEvidenceForOutput`], which `run::records::evidence_for_output` fills.
 //!
 //! **Whether a sample's reads tell the genotypes apart is read off the likelihoods on its call**
 //! ([`written_genotypes`]), the ones its `PL` is written from.
-//!
-//! When the stream lands, expect to rewrite the *construction* of these two structs and nothing
-//! below them.
 
 use super::TractWidening;
 use super::encode::pl_is_zero_throughout;

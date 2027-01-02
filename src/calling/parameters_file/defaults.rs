@@ -628,7 +628,7 @@ mod tests {
     /// writes, and the file's own reader accepts that.**
     ///
     /// **Contamination's absence is already held elsewhere** — `to_run_parameters`'s
-    /// `an_absent_contamination_table_is_not_a_table_of_zeros` is spec §5's first-row fixture and
+    /// `an_absent_contamination_table_gives_an_uncontaminated_run` is spec §5's first-row fixture and
     /// covers what the run then scores and reports, and `to_toml` pins that no section is
     /// written. What no test held is the pair above: that a file naming **no slippage row and no
     /// substitution-rate row at all** is a legal file rather than a broken one, which is what a

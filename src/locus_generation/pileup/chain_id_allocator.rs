@@ -6,7 +6,7 @@
 //! identifier space is per-`.psp` file, monotonically allocated from
 //! zero, and never recycled. Overflow at `u64::MAX + 1` is caught and
 //! surfaced as [`WalkerError::ChainIdSpaceExhausted`] — see
-//! `ia/feature_implementation_plans/unique_chain_ids.md` §"Overflow
+//! `doc/devel/implementation_plans/unique_chain_ids.md` §"Overflow
 //! guard".
 //!
 //! With unique ids there is no chain lifecycle to track downstream:
@@ -369,7 +369,7 @@ impl ChainIdAllocator {
         // workload, but silent wrap-around would silently merge
         // two distinct molecules into one chain id with no way to
         // detect the collision after the fact — see
-        // `ia/feature_implementation_plans/unique_chain_ids.md`
+        // `doc/devel/implementation_plans/unique_chain_ids.md`
         // §"Overflow guard".
         self.next_id = self
             .next_id

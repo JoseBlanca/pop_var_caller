@@ -2551,7 +2551,8 @@ mod tests {
 
     /// The fixture: two kept reads plus one read per *mapped* drop reason (#1–#4,
     /// #6–#9), all on a single all-`A` contig. The #5 unmapped drop is covered
-    /// separately (`read_filter_charges_an_unmapped_read_end_to_end`): a realistic
+    /// separately (`an_unmapped_read_that_clears_the_mapping_quality_filter_is_charged_to_unmapped`):
+    /// a realistic
     /// unmapped read has MAPQ 0 and is charged to #2 first, and a fake MAPQ does
     /// not survive a CRAM round-trip. Returns the records and the
     /// `ReadFilterCounts` a correct pass must produce; the counts are asserted, not

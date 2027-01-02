@@ -467,7 +467,7 @@ fn a_seed_of_the_wrong_width_is_refused() {
 /// would then sum into the cohort's copies and carry to every other sample's next prior.
 ///
 /// So the two checks are not redundant, and this is the test that separates them:
-/// `a_non_finite_score_is_refused` reaches the finiteness check with an all-`NaN` row
+/// `a_row_with_no_usable_score_is_refused` reaches the finiteness check with an all-`NaN` row
 /// that arrives there as the `−∞` the maximum started from, and this one reaches the
 /// total-weight check, which is the only `NaN` detector in the function.
 #[test]

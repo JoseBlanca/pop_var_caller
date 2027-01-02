@@ -2572,10 +2572,8 @@ mod tests {
     /// **A run whose error rates were themselves defaulted writes a multiplier of 1, warranted
     /// `recalibrated`, with no count, and its own reader accepts the file.**
     ///
-    /// **The state, and how a run reaches it.**
-    /// [`resolve_error_rates`](crate::parameter_estimation::generic::fallback::resolve_error_rates)
-    /// hands a read group with too few sites to fit, no sibling above the floor to borrow from
-    /// and nothing supplied the pre-pass's own constant —
+    /// **The state, and how a run reaches it.** A read group with too few sites to fit, no sibling
+    /// above the floor to borrow from and nothing supplied gets the pre-pass's own constant —
     /// [`DEFAULT_ERROR_RATE`](crate::parameter_estimation::DEFAULT_ERROR_RATE) at
     /// 0.001, marked `Defaulted`. That is the low-data corner `CLAUDE.md` commits this caller to:
     /// one gene, a panel, a shallow single sample.

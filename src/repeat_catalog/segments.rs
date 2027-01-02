@@ -3,7 +3,7 @@
 //! **Every gate below is step 3's own**, reached through the file instead of through a
 //! scan: the same pre-screen, the same bundling, the same admission, the same feature
 //! resolution. That is not tidiness — it is the only way the differential of
-//! `catalog_differential.rs` can come out *identical* rather than merely close (spec §5.1).
+//! `tests/ng_repeat_catalog_differential.rs` can come out *identical* rather than merely close (spec §5.1).
 //!
 //! What the file replaces is exactly the three values that needed the bases — the
 //! whole-motif cut, the motif and the purity — which the builder computed once and every

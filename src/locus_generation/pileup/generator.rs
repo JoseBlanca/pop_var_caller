@@ -3926,7 +3926,7 @@ mod tests {
 
     /// A reference that records what it was told to release, and delegates everything else.
     ///
-    /// The fixture reference is in memory, so it holds no window and `resident_reference_bases`
+    /// The fixture reference is in memory, so it holds no window and `resident_bases`
     /// reads zero however badly the release is wired. Asking *what was released, and when* is
     /// falsifiable where asking *how much is held* is not.
     struct ReleaseSpy {

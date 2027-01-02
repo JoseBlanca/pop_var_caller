@@ -1114,7 +1114,7 @@ fn chromosome_id_regression_is_a_hard_error() {
     // because `flush_chromosome` reset `last_admitted_locus = None`
     // and the regressing read then admitted as a fresh start on
     // the smaller chrom_id. See finding M2 in
-    // `ia/reviews/pileup_2026-05-09.md`.
+    // `doc/devel/reports/reviews/pileup_2026-05-09.md`.
     let fa = MockFasta::with_chromosomes(&["ACGTA", "ACGTA"]);
     let mut r1 = snp_read("a", 1, b"AC", &[30; 2]);
     r1.chrom_id = 1;
@@ -1583,7 +1583,7 @@ fn g1_walker_drops_match_observations_past_adaptor_boundary() {
 
 // --- Error-variant coverage --------------------------------------
 //
-// M14–M17 of `ia/reviews/pileup_2026-05-11.md`: every `WalkerError`
+// M14–M17 of `doc/devel/reports/reviews/pileup_2026-05-11.md`: every `WalkerError`
 // variant must have a regression test pinning the exact variant
 // returned. Without these, a swallowed or mis-mapped error could
 // silently degrade to `None` / `Ok(())` (data loss) or to the wrong
