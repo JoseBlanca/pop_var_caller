@@ -498,9 +498,10 @@ of the sample:
 > 6. **A read group's reads are counted once**, so a class with fewer than 100 reads of its own
 >    still borrows, as §3.2 says.
 > 7. **A read group with fewer than 100 reads of the top class at alternative homozygotes gets no
->    floor**, as before (`no_floor`): calling uses its stated MAPQ and no foreign share. Lending it the
->    sample's floor was measured and not built: with 24 read groups of 0.2% of HG002's reads beside one
->    with the rest, both ways lose 3 of 4,089 true heterozygous SNPs, all three of `QUAL` 3 to 6.
+>    floor**, as before (`no_floor`): calling uses its stated MAPQ and no foreign share. HG002 at 17.5
+>    reads with 24 such read groups, each 0.2% of its reads, loses 1 of 4,089 true heterozygous SNPs.
+>    Lending them the sample's floor was tried before point 5 was built, and as many were lost with it
+>    as without it, 3.
 >
 > **A read group that is another individual's altogether** is marked `floor_not_credible`. Until now
 > it was fitted alone, agreed with itself and looked clean. It is marked, not taken out of the calls.
