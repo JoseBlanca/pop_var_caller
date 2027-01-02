@@ -514,8 +514,6 @@ fn psps_without_a_summary_are_refused_first() {
         log: None,
         ploidy: 2,
         inbreeding: None,
-        str_param_estimates_at_once: None,
-        skip_contamination: false,
         sequencing_batches: None,
         start_from: None,
         segments: None,

@@ -190,13 +190,6 @@ pub struct EstimateParametersArgs {
     #[arg(long, value_name = "FILE")]
     pub sequencing_batches: Option<PathBuf>,
 
-    /// **Removed; a run that gives it is refused** with
-    /// [`EstimateParametersCliError::RemovedOption`]. Contamination is off unless
-    /// `--sequencing-batches` names the samples to estimate it for, so there is nothing left to
-    /// skip. Hidden from `--help`, and kept so that a script still passing it is told why.
-    #[arg(long, hide = true)]
-    pub skip_contamination: bool,
-
     /// A parameters file an earlier run of this command wrote, to start the SNP/indel fit from.
     ///
     /// For a cohort that has grown by a few samples since that run: the fit starts from the earlier
@@ -230,16 +223,6 @@ pub struct EstimateParametersArgs {
     /// estimated after the fits. This is what is always done with fewer than five samples.
     #[arg(long, help_heading = "Advanced")]
     pub no_duplicated_segments: bool,
-
-    /// **Removed; a run that gives it is refused** with
-    /// [`EstimateParametersCliError::RemovedOption`]. It chose how many repeat-tract strata the
-    /// earlier fit held a per-stratum likelihood table for at once. The penalised fit builds a
-    /// table for each class (the class's distinct rows of read counts) but holds only one class's
-    /// table at a time, whatever the thread count, so its memory is fixed and there is nothing
-    /// left for the option to choose. Hidden from `--help`, and kept so that a script still
-    /// passing it is told why rather than told the option does not exist.
-    #[arg(long, value_name = "N", hide = true)]
-    pub str_param_estimates_at_once: Option<String>,
 }
 
 /// Everything that can stop an `estimate-parameters` run.
@@ -432,18 +415,6 @@ pub enum EstimateParametersCliError {
     NotDiploid {
         /// What was typed.
         ploidy: u8,
-    },
-
-    /// An option this command no longer has was given.
-    ///
-    /// **Refused rather than ignored**, so that a run cannot believe it chose something that no
-    /// longer exists.
-    #[error("{option} was removed: {why}; run again without it")]
-    RemovedOption {
-        /// The option, as typed.
-        option: &'static str,
-        /// Why it went, in a phrase.
-        why: &'static str,
     },
 
     /// The output is already there and `--force` was not given.
@@ -682,25 +653,6 @@ fn repeat_tract_config() -> PenalisedFitConfig {
     PenalisedFitConfig::production()
 }
 
-/// **Refuse an option this command no longer has**, before anything is read.
-fn refuse_removed_options(args: &EstimateParametersArgs) -> Result<(), EstimateParametersCliError> {
-    if args.str_param_estimates_at_once.is_some() {
-        return Err(EstimateParametersCliError::RemovedOption {
-            option: "--str-param-estimates-at-once",
-            why: "the repeat-tract fit now holds one class's table of read counts at a time, \
-                  whatever the thread count, so there is no number to choose",
-        });
-    }
-    if args.skip_contamination {
-        return Err(EstimateParametersCliError::RemovedOption {
-            option: "--skip-contamination",
-            why: "contamination is estimated only for the samples --sequencing-batches lists, so \
-                  without that option it is already skipped",
-        });
-    }
-    Ok(())
-}
-
 /// Where a run takes its duplicated and inbred segments from, before its fits.
 enum SegmentsFrom<'a> {
     /// They are looked for in the psps' summaries.
@@ -747,7 +699,6 @@ fn fit_and_assemble(
 fn fit_the_cohort(
     args: &EstimateParametersArgs,
 ) -> Result<FittedCohort, EstimateParametersCliError> {
-    refuse_removed_options(args)?;
     let ploidy =
         Ploidy::try_new(args.ploidy).map_err(|_| EstimateParametersCliError::NotAValue {
             what: "--ploidy",
