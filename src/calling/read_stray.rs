@@ -33,9 +33,9 @@ pub const UNCLASSED: ReadClassCode = ReadClassCode(u8::MAX);
 pub struct ReadStrayParameters {
     read_groups: Vec<ReadGroupStray>,
     /// `δ`, the chance the other copy carries a variant at a site; `None` scores reads placed here
-    /// from elsewhere at `u = 1` (spec §3.1, amended 2026-12-14).
+    /// from elsewhere at `u = 1`, which only tests ask for ([`Self::with_uniform_elsewhere`]).
     site_divergence: Option<f64>,
-    /// `q`, the chance a foreign read shows a variant; `None` scores it at `u = 1`.
+    /// `q`, the chance a foreign read shows a variant; `None` scores it at `u = 1`, in tests only.
     foreign_variant_frequency: Option<f64>,
 }
 
@@ -90,42 +90,22 @@ pub enum ReadStrayParametersError {
     FileOlderThanItsDeepRows { format: u32, wanted: u32 },
 }
 
-/// `δ` by default: the misplacement model's divergence between copies (3 in 100).
-/// `PVC_READ_STRAY_SITE=off` gives `u = 1`, and `=<δ>` another value; for measurement, not an
-/// interface.
-fn default_site_divergence() -> Option<f64> {
-    match std::env::var("PVC_READ_STRAY_SITE") {
-        Ok(v) if v == "off" => None,
-        Ok(v) => v.parse::<f64>().ok().filter(|v| *v > 0.0 && *v < 1.0),
-        Err(_) => Some(crate::read::misplacement::DEFAULT_MODEL.divergence),
-    }
-}
-
-/// **`q` by default, where no batches are declared: 1 in 3.** Not fitted: without batches the
-/// contaminant's frequency at the site is unknown, and 1 in 3 is the value measured (spec §3.1,
-/// amended 2026-12-14). `PVC_READ_STRAY_FOREIGN_Q=off` gives `u = 1`, and `=<q>` another value;
-/// for measurement, not an interface.
-fn default_foreign_variant_frequency() -> Option<f64> {
-    match std::env::var("PVC_READ_STRAY_FOREIGN_Q") {
-        Ok(v) if v == "off" => None,
-        Ok(v) => v.parse::<f64>().ok().filter(|v| (0.0..=1.0).contains(v)),
-        Err(_) => Some(FOREIGN_VARIANT_FREQUENCY),
-    }
-}
-
-/// [`default_foreign_variant_frequency`]'s value.
+/// **`q`, the chance a foreign read shows a variant, where no batches are declared: 1 in 3.** Not
+/// fitted: without batches the contaminant's frequency at the site is unknown, and 1 in 3 is the
+/// value measured (spec §3.1, amended 2026-12-14).
 pub const FOREIGN_VARIANT_FREQUENCY: f64 = 1.0 / 3.0;
 
 impl ReadStrayParameters {
     /// Every table and every foreign share absent: each read's aligner share at its stated MAPQ,
-    /// and no foreign share. What a run without a `[misplacement]` section calls with, and the
+    /// and no foreign share; `δ` is the misplacement model's divergence between copies, 3 in 100,
+    /// and `q` is [`FOREIGN_VARIANT_FREQUENCY`]. What a run without a `[misplacement]` section calls with, and the
     /// starting point [`Self::from_section`] fills in.
     #[must_use]
     pub fn absent(read_group_count: usize) -> Self {
         Self {
             read_groups: vec![ReadGroupStray::default(); read_group_count],
-            site_divergence: default_site_divergence(),
-            foreign_variant_frequency: default_foreign_variant_frequency(),
+            site_divergence: Some(crate::read::misplacement::DEFAULT_MODEL.divergence),
+            foreign_variant_frequency: Some(FOREIGN_VARIANT_FREQUENCY),
         }
     }
 

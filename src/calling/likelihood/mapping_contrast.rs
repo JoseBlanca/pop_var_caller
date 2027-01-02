@@ -110,43 +110,11 @@ pub const LOCUS_SPREAD_FLOOR: f64 = 10.0;
 /// The number of mapping-quality values a read placed here from elsewhere is spread over, 0 to 60.
 pub const MAPQ_VALUES: f64 = 61.0;
 
-/// The spread floor in force: [`LOCUS_SPREAD_FLOOR`] unless `PVC_FIXA_SPREAD` names another, and
-/// `None` when `PVC_FIXA=off` switches the term off. **An experiment's switches, not an
-/// interface** — kept so the term can be measured against its absence in the same build.
-fn spread_floor_in_force() -> Option<f64> {
-    static FLOOR: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
-    *FLOOR.get_or_init(|| {
-        if std::env::var("PVC_FIXA").is_ok_and(|v| v == "off" || v == "0") {
-            return None;
-        }
-        Some(
-            std::env::var("PVC_FIXA_SPREAD")
-                .ok()
-                .and_then(|v| v.parse::<f64>().ok())
-                .filter(|v| *v > 0.0)
-                .unwrap_or(LOCUS_SPREAD_FLOOR),
-        )
-    })
-}
-
 /// Fill `out` — one entry per observation in `supported`, cleared first — with each complete
 /// observation's chance of having come from elsewhere, `m` in the module's formula.
 pub fn fill_mismapped_shares(supported: &[GenericObservation], out: &mut Vec<f64>) {
     out.clear();
     out.resize(supported.len(), 0.0);
-    let Some(spread_floor) = spread_floor_in_force() else {
-        return;
-    };
-    fill_mismapped_shares_with(supported, spread_floor, out);
-}
-
-/// [`fill_mismapped_shares`] at a given spread floor, into an `out` already sized and zeroed.
-pub(crate) fn fill_mismapped_shares_with(
-    supported: &[GenericObservation],
-    spread_floor: f64,
-    out: &mut [f64],
-) {
-    debug_assert_eq!(out.len(), supported.len());
     // **The most-read allele, pooled over read groups.** Observations arrive ascending on
     // `(allele, read group)`, but nothing below relies on it: an allele is summed wherever its
     // rows are, which costs one pass per distinct allele and a sample shows few.
@@ -189,7 +157,7 @@ pub(crate) fn fill_mismapped_shares_with(
     } else {
         0.0
     };
-    let spread = measured_variance.sqrt().max(spread_floor);
+    let spread = measured_variance.sqrt().max(LOCUS_SPREAD_FLOOR);
     // ln f_M − ln of the normal density's constant: the ratio at zero deficit, in logs.
     let ln_ratio_at_zero_deficit =
         float::ln(spread * (2.0 * std::f64::consts::PI).sqrt()) - float::ln(MAPQ_VALUES);
@@ -240,8 +208,8 @@ mod tests {
     }
 
     fn shares(rows: &[GenericObservation]) -> Vec<f64> {
-        let mut out = vec![0.0; rows.len()];
-        fill_mismapped_shares_with(rows, LOCUS_SPREAD_FLOOR, &mut out);
+        let mut out = Vec::new();
+        fill_mismapped_shares(rows, &mut out);
         out
     }
 

@@ -972,8 +972,9 @@ const LEAST_CHANCE_PLACED_HERE: f64 = 1e-300;
 /// What reads placed here from elsewhere show, under the read-stray model (`read_stray.md` §3.1).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Elsewhere {
-    /// `u = 1` for every allele: the row without the read-stray model, or with the site mixture
-    /// switched off.
+    /// `u = 1` for every allele: the row without the read-stray model. The read's own allele is
+    /// fully explained, as the mapping-quality contrast takes it ([`super::mapping_contrast`]);
+    /// spec `read_likelihoods.md` §2.1, amended 2026-12-11, says why.
     Uniform,
     /// The other copy carries the reference here: such a read shows the reference.
     ShowsReference,
@@ -982,21 +983,21 @@ enum Elsewhere {
 }
 
 impl Elsewhere {
-    /// What a misplaced read showing `allele` scores; `uniform` is the as-built value.
-    fn shows(self, allele_is_reference: bool, uniform: f64) -> f64 {
+    /// What a misplaced read showing the reference, or a variant, scores.
+    fn shows(self, allele_is_reference: bool) -> f64 {
         match self {
-            Self::Uniform => uniform,
+            Self::Uniform => 1.0,
             Self::ShowsReference => f64::from(u8::from(allele_is_reference)),
             Self::ShowsVariant => f64::from(u8::from(!allele_is_reference)),
         }
     }
 }
 
-/// What a foreign read showing the reference (or a variant) scores: `1 − q` (or `q`), or `uniform`
-/// where `q` is `None`.
-fn foreign_shows(q: Option<f64>, allele_is_reference: bool, uniform: f64) -> f64 {
+/// What a foreign read showing the reference (or a variant) scores: `1 − q` (or `q`), or 1 where
+/// `q` is `None`.
+fn foreign_shows(q: Option<f64>, allele_is_reference: bool) -> f64 {
     match q {
-        None => uniform,
+        None => 1.0,
         Some(q) if allele_is_reference => 1.0 - q,
         Some(q) => q,
     }
@@ -1147,13 +1148,17 @@ fn assemble_row_with(
         // **And each read's own chance of having come from elsewhere**, from its differences
         // against its columns (`read::misplacement`), pooled in three groups (spec §2.3). Each
         // group is scored at its geometric mean of `1 − m`. A read from elsewhere shows
-        // `u(o)` whatever the genotype ([`read_from_elsewhere_shows`]).
+        // `u(o)` whatever the genotype ([`Elsewhere`]).
         //
         // **Under the read-stray model the groups are per read class**, each with the aligner's
         // share `ln(1 − a_k)` added to the unseen copy's `ln(1 − d)` the psp pooled
         // (`read_stray.md` §3.1): `ln(1 − m) = ln(1 − a) + ln(1 − d)`.
         let groups: ReadGroupsOfAnObservation = match stray {
-            None => read_weight_groups(observation).into_iter().collect(),
+            None => observation
+                .misplacement
+                .groups(observation.num_reads)
+                .into_iter()
+                .collect(),
             Some(tables) => read_stray_groups(
                 tables,
                 observation.read_group,
@@ -1171,15 +1176,13 @@ fn assemble_row_with(
         // contamination fit did not measure. A foreign read shows `u` whatever the genotype, and
         // no read counts in both slots.
         let foreign_share = stray.and_then(|tables| tables.foreign_share(observation.read_group));
-        let shown_from_elsewhere = read_from_elsewhere_shows(observation.allele);
         let is_reference = observation.allele.get() == 0;
-        let misplaced_shows = elsewhere.shows(is_reference, shown_from_elsewhere);
+        let misplaced_shows = elsewhere.shows(is_reference);
         let foreign_shown = foreign_shows(
             stray.and_then(
                 crate::calling::read_stray::ReadStrayParameters::foreign_variant_frequency,
             ),
             is_reference,
-            shown_from_elsewhere,
         );
         // The same, unscaled — what an indel error is charged (spec §3.5, amended 2026-10-21).
         let minted_error = scratch.minted_error_of_supported(at).min(MAX_CHARGED_ERROR);
@@ -1243,61 +1246,6 @@ fn assemble_row_with(
     );
 }
 
-/// **Whether the per-read weight is in force** — `PVC_READ_WEIGHT=off` scores every read as
-/// belonging here (`m = 0`), so the term can be measured against its absence in one build. An
-/// experiment's switch, not an interface.
-fn read_weight_in_force() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !std::env::var("PVC_READ_WEIGHT").is_ok_and(|v| v == "off" || v == "0"))
-}
-
-/// What a read placed here from elsewhere shows, `u(o)` in spec §2.1: **1 for every allele** — the
-/// read's own allele fully explained, as the mapping-quality contrast takes it
-/// ([`super::mapping_contrast`]) — unless `PVC_READ_WEIGHT_U=reference` asks for the reference
-/// copy's view, `1 − X` for the reference allele and `X/3` for any other, `X` the misplacement
-/// model's divergence (3 in 100). An experiment's switch; spec §2.1 as amended 2026-12-11 says
-/// why the default is 1.
-fn read_from_elsewhere_shows(allele: AlleleId) -> f64 {
-    static REFERENCE_VIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let reference_view = *REFERENCE_VIEW
-        .get_or_init(|| std::env::var("PVC_READ_WEIGHT_U").is_ok_and(|v| v == "reference"));
-    if !reference_view {
-        return 1.0;
-    }
-    let divergence = crate::read::misplacement::DEFAULT_MODEL.divergence;
-    if allele.get() == 0 {
-        1.0 - divergence
-    } else {
-        divergence / 3.0
-    }
-}
-
-/// [`read_from_elsewhere_shows`] for a partial read: under the reference copy's view, `1 − X`
-/// where the reference allele is compatible with what the read showed and `X/3` where it is not;
-/// 1 otherwise.
-fn partial_from_elsewhere_shows(partial_at: usize, scratch: &super::GenericRowScratch) -> f64 {
-    if read_from_elsewhere_shows(AlleleId(1)) == 1.0 {
-        return 1.0;
-    }
-    let reference = AlleleId(0);
-    read_from_elsewhere_shows(if scratch.is_compatible(partial_at, reference) {
-        reference
-    } else {
-        AlleleId(1)
-    })
-}
-
-/// An observation's reads in the three groups its misplacement sums keep, each as
-/// `(reads, mean ln(1 − m))` ([`MisplacementSums::groups`](crate::types::MisplacementSums::groups));
-/// one group of every read at `m = 0` when the weight is switched off.
-fn read_weight_groups(observation: &super::GenericObservation) -> [(u32, f64); 3] {
-    if read_weight_in_force() {
-        observation.misplacement.groups(observation.num_reads)
-    } else {
-        [(0, 0.0), (0, 0.0), (observation.num_reads, 0.0)]
-    }
-}
-
 /// An observation's reads as `(reads, ln(1 − m))` groups: three under principled's model, up to
 /// three per read class under the read-stray model. Inline for the common case of one class.
 type ReadGroupsOfAnObservation = smallvec::SmallVec<[(u32, f64); 3]>;
@@ -1330,12 +1278,7 @@ fn read_stray_groups(
     let mut add =
         |class, reads: u32, mapq_sum: u32, misplacement: crate::types::MisplacementSums| {
             let ln_aligner = tables.ln_aligner_placed(read_group, class, reads, mapq_sum);
-            let groups = if read_weight_in_force() {
-                misplacement.groups(reads)
-            } else {
-                [(0, 0.0), (0, 0.0), (reads, 0.0)]
-            };
-            for (group_reads, ln_unseen) in groups {
+            for (group_reads, ln_unseen) in misplacement.groups(reads) {
                 if group_reads > 0 {
                     out.push((group_reads, ln_unseen + ln_aligner));
                 }
@@ -1414,13 +1357,11 @@ fn score_partials(
         // from elsewhere. Every partial a walk under the read-stray model writes has classes.
         let groups: ReadGroupsOfAnObservation = match stray.filter(|_| !partial.classes.is_empty())
         {
-            None => if read_weight_in_force() {
-                partial.misplacement.groups(partial.num_reads)
-            } else {
-                [(0, 0.0), (0, 0.0), (partial.num_reads, 0.0)]
-            }
-            .into_iter()
-            .collect(),
+            None => partial
+                .misplacement
+                .groups(partial.num_reads)
+                .into_iter()
+                .collect(),
             Some(tables) => read_stray_groups(
                 tables,
                 partial.read_group,
@@ -1430,10 +1371,9 @@ fn score_partials(
         };
         // Per read group, as for a complete observation.
         let foreign_share = stray.and_then(|tables| tables.foreign_share(partial.read_group));
-        let shown_from_elsewhere = partial_from_elsewhere_shows(partial_at, scratch);
         let reference_compatible = scratch.is_compatible(partial_at, AlleleId(0));
         let misplaced_shows = match elsewhere {
-            Elsewhere::Uniform => shown_from_elsewhere,
+            Elsewhere::Uniform => 1.0,
             Elsewhere::ShowsReference => f64::from(u8::from(reference_compatible)),
             Elsewhere::ShowsVariant => f64::from(u8::from(
                 (1..allele_count).any(|a| scratch.is_compatible(partial_at, AlleleId(a as u16))),
@@ -1444,7 +1384,6 @@ fn score_partials(
                 crate::calling::read_stray::ReadStrayParameters::foreign_variant_frequency,
             ),
             reference_compatible,
-            shown_from_elsewhere,
         );
         let contamination_fraction = contamination.fraction_of(partial.read_group);
         let from_this_individual = 1.0 - contamination_fraction;
@@ -2341,12 +2280,8 @@ mod tests {
         );
         assert!(scored[hom_alt] > scored[het] + 5.0, "{scored:?}");
 
-        let mut m = vec![0.0; 2];
-        super::super::mapping_contrast::fill_mismapped_shares_with(
-            &contrast,
-            super::super::mapping_contrast::LOCUS_SPREAD_FLOOR,
-            &mut m,
-        );
+        let mut m = Vec::new();
+        super::super::mapping_contrast::fill_mismapped_shares(&contrast, &mut m);
         let (reference_error, variant_error) = (float::powf(10.0, -2.8), float::powf(10.0, -6.5));
         let expected_hom_alt = 3.0 * float::ln((1.0 - m[0]) * reference_error / 3.0 + m[0])
             + 13.0 * float::ln(1.0 - variant_error);
@@ -5644,7 +5579,7 @@ mod tests {
             let tables = fitted(&[(ReadClassCode::TOP_IN_PLACE, 1.0)]);
             assert!(
                 tables.site_divergence().is_some(),
-                "run without PVC_READ_STRAY_SITE: the mixture is the default"
+                "the other copy's base is mixed in, the case this test is about"
             );
 
             // As before the amendment: reads from elsewhere at `u`, a finite row.

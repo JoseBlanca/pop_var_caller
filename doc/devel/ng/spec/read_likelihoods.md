@@ -284,7 +284,8 @@ differently in the two cases:
 >   a placed one: at `m = 0.9` such a read still favours the heterozygote over `0/0` by 1.9 units,
 >   more than the misread treatment it replaces (0.69). That is the read that makes a false
 >   heterozygote in a segmental duplication, which the misplacement term was built for. Measured
->   behind `PVC_READ_WEIGHT_U=reference` (the implementation report, §5).
+>   (the implementation report, §5) and removed on 2027-01-02; its code is in 50d5d9f3, with the
+>   switches that turned the read weight and the mapping-quality contrast off.
 > - *Other samples' frequency* — the contamination term's `q(o)`. It has the same defect at a
 >   variant only this sample shows, which is where a paralog's difference is, and needs the
 >   frequency loop at every locus. Not built.

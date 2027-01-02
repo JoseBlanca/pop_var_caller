@@ -37,12 +37,10 @@ enum Takes {
         to: u32,
         or_nothing: bool,
     },
-    /// A finite number from `from` to `to`, or one of `words`. `ends_included` says whether
-    /// `from` and `to` themselves are taken.
+    /// A finite number from `from` to `to`, both included, or one of `words`.
     Number {
         from: f64,
         to: f64,
-        ends_included: bool,
         words: &'static [&'static str],
     },
     /// What the switch's own parser takes.
@@ -80,22 +78,11 @@ const SWITCHES: &[(&str, Takes)] = &[
         "PVC_FINGERPRINT_SET_ASIDE",
         Takes::Words(&["whole", "unfingerprinted"]),
     ),
-    ("PVC_FIXA", ON_OR_OFF_OR_DIGIT),
-    (
-        "PVC_FIXA_SPREAD",
-        Takes::Number {
-            from: 0.0,
-            to: f64::INFINITY,
-            ends_included: false,
-            words: &[],
-        },
-    ),
     (
         "PVC_FOREIGN_GATE",
         Takes::Number {
             from: 0.0,
             to: 1.0,
-            ends_included: true,
             words: &["off"],
         },
     ),
@@ -122,26 +109,6 @@ const SWITCHES: &[(&str, Takes)] = &[
     ("PVC_PARITY_CASES", Takes::Anything),
     ("PVC_READ_STRAY", Takes::Words(&["", "on", "off"])),
     (
-        "PVC_READ_STRAY_FOREIGN_Q",
-        Takes::Number {
-            from: 0.0,
-            to: 1.0,
-            ends_included: true,
-            words: &["off"],
-        },
-    ),
-    (
-        "PVC_READ_STRAY_SITE",
-        Takes::Number {
-            from: 0.0,
-            to: 1.0,
-            ends_included: false,
-            words: &["off"],
-        },
-    ),
-    ("PVC_READ_WEIGHT", ON_OR_OFF_OR_DIGIT),
-    ("PVC_READ_WEIGHT_U", Takes::Words(&["reference"])),
-    (
         "PVC_SHIFT_MIN_SPAN",
         Takes::Whole {
             from: 1,
@@ -154,7 +121,6 @@ const SWITCHES: &[(&str, Takes)] = &[
         Takes::Number {
             from: 0.0,
             to: f64::INFINITY,
-            ends_included: true,
             words: &["", "off"],
         },
     ),
@@ -207,22 +173,11 @@ impl Takes {
                         .parse::<u32>()
                         .is_ok_and(|number| (from..=to).contains(&number))
             }
-            Takes::Number {
-                from,
-                to,
-                ends_included,
-                words,
-            } => {
+            Takes::Number { from, to, words } => {
                 words.contains(&value)
+                    // `inf` parses as a number, and no switch takes it.
                     || value.parse::<f64>().is_ok_and(|number| {
-                        // `inf` parses as a number, and no switch takes it.
-                        if !number.is_finite() {
-                            false
-                        } else if ends_included {
-                            number >= from && number <= to
-                        } else {
-                            number > from && number < to
-                        }
+                        number.is_finite() && (from..=to).contains(&number)
                     })
             }
             Takes::ReadBy(parse) => parse(value).is_ok(),
@@ -255,17 +210,11 @@ impl Takes {
                 "a whole number from {from} to {to}{}",
                 if or_nothing { ", or nothing" } else { "" }
             ),
-            Takes::Number {
-                from,
-                to,
-                ends_included,
-                words,
-            } => {
-                let range = match (to.is_finite(), ends_included) {
-                    (true, true) => format!("a number from {from} to {to}"),
-                    (true, false) => format!("a number above {from} and below {to}"),
-                    (false, true) => format!("a number, {from} or more"),
-                    (false, false) => format!("a number above {from}"),
+            Takes::Number { from, to, words } => {
+                let range = if to.is_finite() {
+                    format!("a number from {from} to {to}")
+                } else {
+                    format!("a number, {from} or more")
                 };
                 if words.is_empty() {
                     range
@@ -395,8 +344,7 @@ mod tests {
     fn a_value_a_switch_does_not_take_is_refused() {
         for (name, value, takes) in [
             ("PVC_FOREIGN_SHARE", "x", "`off`, `nocall`, `ref`"),
-            ("PVC_READ_STRAY_SITE", "x", "above 0 and below 1, or `off`"),
-            ("PVC_READ_STRAY_SITE", "1", "above 0 and below 1"),
+            ("PVC_FOREIGN_GATE", "x", "a number from 0 to 1, or `off`"),
             ("PVC_SHIFT_REACH", "6o", "a whole number from 1 to 2000"),
             ("PVC_SHIFT_REACH", "0", "a whole number from 1 to 2000"),
             (
@@ -405,7 +353,6 @@ mod tests {
                 "a number, 0 or more, or nothing, `off`",
             ),
             ("PVC_MIN_MAPQ", "300", "a whole number from 0 to 255"),
-            ("PVC_FIXA", "ref-only", "`on`, `1`, `off`, `0`"),
             ("PVC_READ_STRAY", "yes", "nothing, `on`, `off`"),
             ("PVC_INDEL_READ_END", "reed", "names no setting"),
             ("PVC_EXP_PARTIAL", "off", "`0`, `1`"),
@@ -474,11 +421,6 @@ mod tests {
             ("PVC_SHIFT_PRIOR_PHRED", "off"),
             ("PVC_SHIFT_RESTORE", "on"),
             ("PVC_SHIFT_RESTORE", "off"),
-            ("PVC_FIXA", "off"),
-            ("PVC_FIXA_SPREAD", "12.5"),
-            ("PVC_READ_STRAY_SITE", "0.03"),
-            ("PVC_READ_STRAY_SITE", "off"),
-            ("PVC_READ_STRAY_FOREIGN_Q", "0"),
             ("PVC_FOREIGN_GATE", "0.5"),
             ("PVC_FOREIGN_SHARE", "nocall"),
             ("PVC_AUTOZYGOSITY_PRIOR", "not_inbred"),
