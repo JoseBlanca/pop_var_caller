@@ -46,14 +46,15 @@ Program code, without tests and comments, grew from about 75,000 to 102,000 line
 |---|---|
 | 1.1 **Experiment switches**: table of the 45 `PVC_*` environment variables pvc reads (3 of them only in tests), and of any other variable read by the program. For each: what it does, the default, whether its question is settled and where, keep or delete. `reports/reviews/environment_switches_2027-01-02.md`: delete 31, keep 10, ask about 4 | done |
 | 1.2 The owner looks over the table of 1.1 | done 2027-01-02: every recommendation agreed (decisions below) |
-| 1.3 Delete the settled switches, with the code only they reach. Packages A to K of the report, in its order. The 13 settings a psp header records go on being written, as constants, so that psps do not change. First pvc refuses a `PVC_…` name it does not know | in progress, except K |
-| 1.4 **Unreachable code**: ask the compiler what the `pvc` command cannot reach, as on 2026-10-31, and delete it | open, after 1.3 |
+| 1.3 Delete the settled switches, with the code only they reach. Packages A to K of the report, in its order. The 13 settings a psp header records go on being written, as constants, so that psps do not change. First pvc refuses a `PVC_…` name it does not know | in progress: D, G, H, I, J done (c2a88985, 8a479cb4, 0d0f14af, 7c0a1a0a, f43ce220); A, B, C, E, F being done; K after the next accuracy suite |
+| 1.3b Calling stops carrying the read-pair marks that only the deleted `PVC_FOREIGN_SHARE` read: same output, less memory. Dropping them from the psp waits for the next psp format | open, after 1.3 A |
+| 1.4 **Unreachable code**: ask the compiler what the `pvc` command cannot reach, as on 2026-10-31, and delete it . Known already: `CallingLoopConfig::validate` and its error are reached only by tests | open, after 1.3 |
 | 1.5 **Programs in `examples/`**: survey done (`reports/reviews/leftover_programs_2027-01-02.md`, part 1): 43 programs, 27 to delete and 16 to keep | done (c148f484) |
 | 1.6 **Scripts and tests of the deleted caller**: which one-off scripts, comparisons with the old caller and research probes still protect something. Survey done (same report, parts 2 and 3): keep every comparison with the old caller; delete 7 ignored tests that only measure, and 14 scripts. `CLAUDE.md` names one of the scripts, the owner agreed on 2027-01-02 to change that line and delete it too | done (6b683b73, 3473f6bf, 35d4ef17): 7 tests and 12 scripts; `attribute_peak.py` kept, a kept example needs it |
 | 1.6b Copy into `main` the 14 reports that exist only on unmerged branches; `todo.md` cites 11 of them | done (1f3643a5, edf9fb32, e692bbfe, 22db5b52) |
 | 1.6c The reports of 19 to 23 December that code and specs cite are only on `dv-gap`: bring them into `main` when that branch's work is finished | waiting for owner |
 | 1.7 **Worktrees and branches**: remove the merged ones; archive tag for an unmerged one before its branch goes. Survey done (same report, part 4): 7 merged worktrees can go, 7 more after an archive tag, 4 stay | done 2027-01-02, agreed by the owner: 14 worktrees and 21 branches removed. The unmerged ones are kept as tags `archive/<branch>` |
-| 1.8 **Two checks that already failed on `main`**: `cargo test --examples --all-features`, a CI step, does not compile (`examples/ng_generic_loci_dump.rs`); `cargo doc` with warnings as errors stops on 6 broken links | in progress |
+| 1.8 **Two checks that already failed on `main`**: `cargo test --examples --all-features`, a CI step, does not compile (`examples/ng_generic_loci_dump.rs`); `cargo doc` with warnings as errors stops on 6 broken links | done (bde166db, 3700e348) |
 
 **The owner's decisions of 2027-01-02** (numbers as in the switch report's summary):
 
@@ -67,7 +68,7 @@ Program code, without tests and comments, grew from about 75,000 to 102,000 line
 
 | item | status |
 |---|---|
-| 2.1 Go through the open findings in `todo.md` (topics 14, 15, 17, 20), mark those already solved, rank the rest | open |
+| 2.1 Go through the open findings in `todo.md` (topics 14, 15, 17, 20), mark those already solved, rank the rest | in progress |
 | 2.2 The hidden-duplication filter's frequency grids were sized for tens of samples: at 5,000 samples a duplication carried by one sample scores −30.3 where a grid reaching 1 in 10,000 gives about +2.9. Changes calls | open |
 | 2.3 Give deliberately damaged files to the readers of the segments files, which `fuzz/` does not cover | open |
 | 2.4 The comparisons that must not change a call: sample order, thread count, regions split or whole, psp route against direct route (`scripts/run_invariance_oracle.sh`, `scripts/read_transform_oracle.sh`), on today's code | open |
@@ -81,7 +82,7 @@ Program code, without tests and comments, grew from about 75,000 to 102,000 line
 |---|---|
 | 3.1 Look for the same logic written twice in the code added since 2026-12-01 | open |
 | 3.2 Split or reorder a file only where a reader gains by it. First candidate: `src/parameter_estimation/joint/fit.rs`, about 2,550 lines of program code | open |
-| 3.3 Comments and specs that describe deleted code, switches or branches as current | open |
+| 3.3 Comments and specs that describe deleted code, switches or branches as current . Known: `ng/arch/calling_em_loop.md` still names `DiscoveryConfig` and `DiscoveryMode` | open |
 | 3.4 `doc/devel/todo.md`: move finished topics to Closed. Known to be out of date: topic 9 says parked, but recalibration per base quality is built; topic 1 keeps an old "next: merge"; "Smaller items" lists the overlapping mates that disagree as open (changed by 24fb193f); `ng/spec/base_quality_recalibration.md` says "not built". Topics 2, 5, 3 and 7: ask the owner whether to drop them | open |
 
 ## Log
