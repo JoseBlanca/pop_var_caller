@@ -27,7 +27,7 @@ use rayon::prelude::*;
 
 use super::first_pass_misplacement::{self, MisplacementPlan};
 use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
-use crate::calling::inference::RunnableCallingLoopConfig;
+use crate::calling::inference::CallingLoopConfig;
 use crate::calling::local_inbreeding::emission_file::{
     EmissionFileError, EmissionFileStats, EmissionFileWriter, LARGEST_PHRED, SiteHeader, SiteRow,
     likelihoods_of, read_samples,
@@ -414,7 +414,7 @@ fn first_pass_over_the_psps(
         },
         walked.segmentation,
         numbers.parameters,
-        RunnableCallingLoopConfig::default(),
+        CallingLoopConfig::default(),
         candidate_selection,
         merge_parameters,
     )

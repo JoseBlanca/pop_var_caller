@@ -81,6 +81,7 @@
 //! qualities overstate quality by roughly that much. A defaulted scale is a compromise with a
 //! size, not a placeholder.
 
+#[cfg(test)]
 use crate::float;
 use crate::locus_generation::{LocusKind, SampleLocusObservations};
 use crate::types::ReadGroupId;
@@ -234,6 +235,7 @@ impl MintedReadErrors {
     ///
     /// `None` where no read was seen, which is the honest answer: a scale needs a denominator and
     /// there is none. A caller that treated it as one would divide the fitted rate by nothing.
+    #[cfg(test)]
     #[must_use]
     pub fn mean_error_probability(self) -> Option<f64> {
         self.mean_log_error().map(float::exp)
@@ -245,6 +247,7 @@ impl MintedReadErrors {
     /// and back costs a few units in the last place — the same reason §3.6's identity with §3.3
     /// is stated to a tolerance rather than bitwise. (§3.3's own aggregation identity *is*
     /// bitwise; it is the contamination mixture's that is not.)
+    #[cfg(test)]
     #[must_use]
     pub fn mean_log_error(self) -> Option<f64> {
         (self.reads > 0)

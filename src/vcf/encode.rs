@@ -561,6 +561,7 @@ pub fn format_keys(record: &VcfRecord) -> &'static str {
 /// sample's ploidy is the length of its genotype, but a **refused locus writes every sample as
 /// a no-call** (spec §8), so there is no sibling to read it from. One ploidy per run is what
 /// the run's frozen parameters hold.
+#[cfg(test)]
 #[must_use]
 pub fn sample_columns(record: &VcfRecord, ploidy: Ploidy) -> String {
     let mut out = String::new();

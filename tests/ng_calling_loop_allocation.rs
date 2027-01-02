@@ -174,12 +174,8 @@ fn the_loop_allocates_the_same_at_two_passes_and_at_four() {
     let capped_at_two = CallingLoopConfig {
         max_passes: NonZeroU32::new(2).expect("a cap of two passes"),
         ..the_loop_everywhere
-    }
-    .validate()
-    .expect("only the cap moved");
-    let shipped = the_loop_everywhere
-        .validate()
-        .expect("the shipped configuration, with the loop everywhere, runs");
+    };
+    let shipped = the_loop_everywhere;
 
     // **One scratch, warmed on this locus's shape before either reading.** The first call a
     // worker ever makes grows every buffer from empty, and that is an allocation of the

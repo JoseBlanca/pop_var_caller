@@ -326,8 +326,8 @@ pub fn seed_from_population_moments(
 /// **Sharing the total out rather than giving each allele the whole of it keeps a site's total
 /// polymorphism independent of how many alleles it happens to carry** — a triallelic site is not
 /// twice as polymorphic as a biallelic one merely for holding a third allele
-/// (`doc/devel/ng/spec/calling_priors.md` §4). That is the shape of production's
-/// `alpha_from_diversity` (`genetics.rs`), ported with
+/// (`doc/devel/ng/spec/calling_priors.md` §4). That is the shape of the older
+/// caller's `alpha_from_diversity`, ported with
 /// the fitted pair as input instead of `α_ref = 1` and `α_alt = θ` hard-coded, and filling a
 /// caller's buffer instead of returning a fresh `Vec` per locus.
 ///
@@ -347,8 +347,7 @@ pub fn seed_from_population_moments(
 /// not only the alternatives. Production never had to check it: its `α_ref` was the constant 1.
 ///
 /// **A monomorphic locus is an answer, not an error**: a buffer of length one gets the reference
-/// concentration and nothing else, which is what `alpha_from_diversity` does with a
-/// single-allele shape.
+/// concentration and nothing else.
 ///
 /// ## Why it hands back a [`Concentration`] rather than only filling the buffer
 ///
@@ -1023,7 +1022,7 @@ mod locus_concentration_tests {
     }
 
     /// **A locus with no alternative allele gets only the reference** — an answer rather than an
-    /// error, and what `alpha_from_diversity` does with a single-allele shape.
+    /// error.
     #[test]
     fn a_locus_with_no_alternative_allele_gets_only_the_reference() {
         assert_eq!(locus_concentration(neutral_seed(6e-4), 1), vec![1.0]);

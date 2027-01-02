@@ -30,7 +30,7 @@
 //!   [`call-from-alignments`](crate::cli::call_from_alignments) takes.
 //! - [`PspVariantCaller::call_cohort_preparing_each_record`] does the same from a cohort of psps,
 //!   for `call-from-psps`.
-//! - [`SampleObservationGatherer::write_psp`] stores one sample's walk as a psp, calling nothing —
+//! - [`SampleObservationGatherer::write_psp_and_report`] stores one sample's walk as a psp, calling nothing —
 //!   psp mode's walk half.
 //!
 //! `AlignedFilesVariantCaller::call_cohort`, which collects every called locus and hands them
@@ -102,8 +102,6 @@ pub use psp_caller::{
     OpenPspCohort, PspVariantCaller, SampleMisplacementShape, StoredCohortInputs,
     StoredCohortTallies, StoredSample,
 };
-#[cfg(test)]
-pub use psp_source::PspObservationSource;
 pub use psp_source::{PspSourceError, StoredSampleTallies};
 pub use report::RunReport;
 pub use segments::{

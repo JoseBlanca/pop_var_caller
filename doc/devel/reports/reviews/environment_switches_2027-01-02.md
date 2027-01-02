@@ -206,7 +206,9 @@ with no other use: the only program code that reads it to decide anything is
 
 - **calling can stop carrying it**, with the same output and less memory. I recommend doing this as a
   second commit of D (`cohort_observation.rs`, `run/cohort_merge/build.rs`, `run/records.rs`,
-  `vcf/assemble.rs`, `vcf/mod.rs`, `run/paralog_filter/spill.rs`; about 100 lines);
+  `vcf/assemble.rs`, `vcf/mod.rs`, `run/paralog_filter/spill.rs`; about 100 lines). **Done
+  2027-01-02**: the positions stay, which the live shared-difference rule reads; the pairs go, and
+  the filter's temporary file is layout 6, so `resume-calling` refuses an older one;
 - **the psp can stop storing it** only with a new psp format. Leave it for the next one.
 
 ## Details

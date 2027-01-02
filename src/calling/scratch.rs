@@ -611,6 +611,7 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
     ///
     /// On an unprepared scratch, or a sample past the count
     /// [`prepare_for_locus`](Self::prepare_for_locus) was given.
+    #[cfg(test)]
     #[inline]
     #[must_use]
     pub fn sample_expected_copies(&self, sample: usize) -> &[f64] {
@@ -623,6 +624,7 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
     /// # Panics
     ///
     /// As [`sample_expected_copies`](Self::sample_expected_copies).
+    #[cfg(test)]
     #[inline]
     pub fn sample_expected_copies_mut(&mut self, sample: usize) -> &mut [f64] {
         let range = self.allele_row_range(sample);

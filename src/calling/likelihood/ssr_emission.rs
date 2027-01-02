@@ -72,8 +72,7 @@ pub struct SsrCandidate<'a> {
     /// substitution term compare them once the stutter factor has equalised their lengths.
     pub bases: &'a [u8],
     /// How many repeats this candidate's tract holds. **Non-zero**: a candidate whose tract
-    /// holds no repeats is not a candidate, which is the same contract
-    /// [`StutterModel::unreachable_mass`] states from the distribution's side.
+    /// holds no repeats is not a candidate.
     pub repeat_count: NonZeroU32,
     /// **The flank bases this allele's deletion takes beside the tract** — none but for an
     /// allele that is a deletion running from the repeat into a flank (`str_edge_deletion_alleles.md`
@@ -134,13 +133,6 @@ pub struct SsrScoringContext<'a> {
     /// its own model cannot otherwise explain, and forcing one number to carry both would
     /// make each model wrong in a way neither could report.
     pub substitution_rate: ErrorRate,
-    /// The mass the stutter distribution cannot place for this candidate
-    /// ([`StutterModel::unreachable_mass`]) — computed and carried, never assumed negligible.
-    ///
-    /// **It travels because the row compares candidates.** A model that loses mass on some
-    /// candidates and not others is comparing them on different scales, and at period 1 the
-    /// loss is 2 in 100 rather than the 1-in-10¹³ a cutoff tail costs (spec §4.2).
-    pub unreachable_mass: f64,
     /// **At an STR bundle, one stutter model per reference run**, in hull order, each looked up by
     /// this read group, the run's period and the run's count in this candidate
     /// (`str_bundle_loci.md` §7.3); empty at a segment, whose one model is
@@ -187,19 +179,15 @@ pub struct SsrScoringContext<'a> {
 }
 
 impl<'a> SsrScoringContext<'a> {
-    /// Build a context for one candidate, taking the unreachable mass from the distribution
-    /// rather than from the caller.
+    /// Build a context for one candidate.
     ///
-    /// **The mass and the model must agree**, and letting a caller pass both separately is
-    /// two chances to disagree. The only inputs that are genuinely the caller's are the
-    /// parameters' warrants, which come from the fits the numbers were read out of —
+    /// The parameters' warrants come from the fits the numbers were read out of, and are
     /// combined here with [`Provenance::weaker_of`], because a context resting on one fitted
     /// number and one borrowed number is a borrowed context.
     #[must_use]
     pub fn new(
         motif: &'a Motif,
         stutter: &'a StutterModel,
-        candidate: &SsrCandidate<'_>,
         substitution_rate: ErrorRate,
         parameter_warrants: impl IntoIterator<Item = Provenance>,
     ) -> Self {
@@ -210,7 +198,6 @@ impl<'a> SsrScoringContext<'a> {
             motif,
             stutter,
             substitution_rate,
-            unreachable_mass: stutter.unreachable_mass(period_of(motif), candidate.repeat_count),
             run_stutter: &[],
             run_substitution_rates: &[],
             fixed_substitution_rate: substitution_rate,
@@ -225,10 +212,6 @@ impl<'a> SsrScoringContext<'a> {
     /// model per reference run, `run_stutter`, in hull order, and `stutter` the model a flank
     /// length change is priced under (see [`Self::run_stutter`]). `motif` is not read by the
     /// bundle emission; it is carried because the field is shared with segments.
-    ///
-    /// **The unreachable mass is the chance that some run slips where it cannot**, from each run's
-    /// own: `1 − Π (1 − loss of run r)` over the runs that hold a copy. It is reported, never read
-    /// by the scoring, as for a segment.
     ///
     /// # Panics
     ///
@@ -253,21 +236,10 @@ impl<'a> SsrScoringContext<'a> {
         let weakest_provenance = parameter_warrants
             .into_iter()
             .fold(Provenance::FittedHere, Provenance::weaker_of);
-        let kept = bundle
-            .runs
-            .iter()
-            .zip(bundle.parse.runs())
-            .zip(run_stutter)
-            .filter_map(|((run, placed), model)| {
-                NonZeroU32::new(placed.copies)
-                    .map(|copies| 1.0 - model.unreachable_mass(period_of(&run.motif()), copies))
-            })
-            .product::<f64>();
         Self {
             motif,
             stutter,
             substitution_rate,
-            unreachable_mass: (1.0 - kept).max(0.0),
             run_stutter,
             run_substitution_rates: &[],
             fixed_substitution_rate: substitution_rate,
@@ -498,8 +470,7 @@ pub trait SsrEmissionModel {
 /// part-repeat share (spec §4.2).
 ///
 /// **A slip that cannot be reached at all scores zero** — contracting away more repeats than
-/// a run holds. The mass that costs is not assumed away: it is what
-/// [`SsrScoringContext::unreachable_mass`] reports.
+/// a run holds.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StutterSubstitutionEmission;
 
@@ -761,7 +732,6 @@ impl SsrEmissionModel for StutterSubstitutionEmission {
             scratch,
         ) else {
             // Unreachable from this candidate — more repeats contracted than any run holds.
-            // `SsrScoringContext::unreachable_mass` is what accounts for it.
             return 0.0;
         };
 
@@ -1470,7 +1440,7 @@ fn agreeing_prefix_len(one: &[u8], other: &[u8]) -> usize {
 /// A run that cannot absorb the change contributes nothing, and a candidate where **no** run
 /// can yields an empty list, which the caller reads as unreachable. Two limits make a run
 /// unable to: it cannot go below zero repeats, and **the tract as a whole must keep at least
-/// one** — the same rule [`StutterModel::unreachable_mass`] applies from the distribution's
+/// one** — the same rule `StutterModel::unreachable_mass` applies from the distribution's
 /// side, so the mass the report calls unplaced is the mass the scoring actually declines to
 /// place.
 ///
@@ -1547,7 +1517,7 @@ fn place_slip_in_each_run(
             continue;
         };
         // **The tract must keep a repeat**, which is the same rule
-        // [`StutterModel::unreachable_mass`] applies from the distribution's side: a tract
+        // `StutterModel::unreachable_mass` applies from the distribution's side: a tract
         // holding none is not this locus any more. Without it the two halves disagree by one
         // step on a pure tract — the report would call a total contraction unreachable while
         // the scoring placed mass on it.
@@ -2739,69 +2709,6 @@ mod tests {
         })
     }
 
-    /// **The context takes its unreachable mass from the distribution, not from the caller.**
-    /// Two ways in would be two chances to disagree, and the row compares candidates on the
-    /// strength of this number.
-    #[test]
-    fn the_context_reads_the_unreachable_mass_off_the_distribution() {
-        let motif = a_motif(b"CAG");
-        let model = a_model();
-        let candidate = SsrCandidate {
-            bundle: None,
-            reference_flanks: (&[], &[]),
-            flank_deletion: crate::locus_generation::FlankDeletion::NONE,
-            bases: b"AAACAGCAGCAGCAGTTT",
-            repeat_count: repeats(4),
-        };
-        let context = SsrScoringContext::new(
-            &motif,
-            &model,
-            &candidate,
-            ErrorRate::try_new(0.001).expect("a valid rate"),
-            [Provenance::FittedHere],
-        );
-        assert_eq!(
-            context.unreachable_mass,
-            model.unreachable_mass(period_of(&motif), repeats(4))
-        );
-    }
-
-    /// **The mass differs between candidates at one locus**, which is the whole reason a
-    /// context is per candidate rather than per locus. A four-repeat tract cannot lose as
-    /// many repeats as a thirty-repeat one, so it leaves more unplaced.
-    #[test]
-    fn two_candidates_at_one_locus_get_different_contexts() {
-        let motif = a_motif(b"CAG");
-        let model = a_model();
-        let rate = ErrorRate::try_new(0.001).expect("a valid rate");
-
-        let short = SsrCandidate {
-            bundle: None,
-            reference_flanks: (&[], &[]),
-            flank_deletion: crate::locus_generation::FlankDeletion::NONE,
-            bases: b"AAACAGCAGCAGCAGTTT",
-            repeat_count: repeats(4),
-        };
-        let long = SsrCandidate {
-            bundle: None,
-            reference_flanks: (&[], &[]),
-            flank_deletion: crate::locus_generation::FlankDeletion::NONE,
-            bases: b"AAACAGCAGCAGCAGTTT",
-            repeat_count: repeats(30),
-        };
-        let short_context =
-            SsrScoringContext::new(&motif, &model, &short, rate, [Provenance::FittedHere]);
-        let long_context =
-            SsrScoringContext::new(&motif, &model, &long, rate, [Provenance::FittedHere]);
-
-        assert!(
-            short_context.unreachable_mass > long_context.unreachable_mass,
-            "four repeats left {} unplaced, thirty left {}",
-            short_context.unreachable_mass,
-            long_context.unreachable_mass
-        );
-    }
-
     /// **The weakest warrant wins, and one borrowed parameter is enough.** A context resting
     /// on a fitted rate and a borrowed slippage row is a borrowed context; stamping it
     /// `FittedHere` would launder the weaker of the two.
@@ -2809,13 +2716,6 @@ mod tests {
     fn the_context_carries_the_weakest_warrant_that_entered_it() {
         let motif = a_motif(b"CA");
         let model = a_model();
-        let candidate = SsrCandidate {
-            bundle: None,
-            reference_flanks: (&[], &[]),
-            flank_deletion: crate::locus_generation::FlankDeletion::NONE,
-            bases: b"AACACACATT",
-            repeat_count: repeats(3),
-        };
         let rate = ErrorRate::try_new(0.001).expect("a valid rate");
 
         for (warrants, expected) in [
@@ -2840,8 +2740,7 @@ mod tests {
                 Provenance::Defaulted,
             ),
         ] {
-            let context =
-                SsrScoringContext::new(&motif, &model, &candidate, rate, warrants.clone());
+            let context = SsrScoringContext::new(&motif, &model, rate, warrants.clone());
             assert_eq!(
                 context.weakest_provenance, expected,
                 "warrants {warrants:?} gave {:?}",
@@ -2858,17 +2757,9 @@ mod tests {
     fn a_context_with_no_weakening_warrant_is_fitted() {
         let motif = a_motif(b"CA");
         let model = a_model();
-        let candidate = SsrCandidate {
-            bundle: None,
-            reference_flanks: (&[], &[]),
-            flank_deletion: crate::locus_generation::FlankDeletion::NONE,
-            bases: b"AACACACATT",
-            repeat_count: repeats(3),
-        };
         let context = SsrScoringContext::new(
             &motif,
             &model,
-            &candidate,
             ErrorRate::try_new(0.001).expect("a valid rate"),
             [],
         );
@@ -2895,7 +2786,6 @@ mod tests {
         let context = SsrScoringContext::new(
             &motif,
             model,
-            &candidate,
             ErrorRate::try_new(substitution_rate).expect("a valid rate"),
             [Provenance::FittedHere],
         );
@@ -3050,8 +2940,7 @@ mod tests {
     }
 
     /// **A contraction no single run can absorb is unreachable, and scores exactly zero** —
-    /// not a small number. The mass that costs is what `SsrScoringContext::unreachable_mass`
-    /// reports, which is why it is reported rather than assumed away.
+    /// not a small number.
     ///
     /// **It takes an interrupted tract to reach this branch through `emission` at all**, and
     /// that is worth stating: a slip lands in *one* run, so a tract of two runs of two
@@ -3177,7 +3066,6 @@ mod tests {
         let context = SsrScoringContext::new(
             &motif,
             model,
-            &candidate,
             ErrorRate::try_new(substitution_rate).expect("a valid rate"),
             [Provenance::FittedHere],
         );
@@ -3625,17 +3513,9 @@ mod tests {
                 );
                 let mut stretched = Vec::new();
                 resize_at_the_end(&candidate, motif_bytes, smallest_bp_diff, &mut stretched);
-                let candidate_view = SsrCandidate {
-                    bundle: None,
-                    reference_flanks: (&[], &[]),
-                    flank_deletion: crate::locus_generation::FlankDeletion::NONE,
-                    bases: &candidate,
-                    repeat_count: repeats(repeat_count),
-                };
                 let context = SsrScoringContext::new(
                     &motif,
                     &model,
-                    &candidate_view,
                     ErrorRate::try_new(epsilon).expect("a valid rate"),
                     [Provenance::FittedHere],
                 );
@@ -4014,7 +3894,6 @@ mod tests {
         let context = SsrScoringContext::new(
             &motif,
             model,
-            &candidate,
             ErrorRate::try_new(1e-3).expect("a valid rate"),
             [Provenance::FittedHere],
         );
@@ -6004,7 +5883,6 @@ mod tests {
         let context = SsrScoringContext::new(
             &motif,
             model,
-            &candidate,
             ErrorRate::try_new(1e-3).expect("a valid rate"),
             [Provenance::FittedHere],
         );

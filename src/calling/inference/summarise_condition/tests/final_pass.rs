@@ -629,7 +629,7 @@ fn the_cohort_expected_copies_are_the_loops_and_not_recomputed_from_the_calls() 
         &[1.0, 0.5],
         &alleles,
         &view,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
     );
     assert_eq!(
         inference.cohort_expected_copies().copies(),
@@ -736,7 +736,7 @@ fn a_repeat_tract_carries_a_site_quality_and_no_artifact_summary() {
     alleles.admit(Box::from(b"ATATAT".as_slice()));
     let table = GenotypeTable::build(diploid(), 2);
     let view = table.view();
-    let per_sample = [SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN)];
+    let per_sample = [SsrSampleEvidence::new(&[], TEST_TRACT_LEN)];
     let repeat_counts = tract_repeat_counts();
     let evidence = LocusEvidence::ssr(locus_region(), &per_sample, &detail, &repeat_counts);
 
@@ -1171,7 +1171,7 @@ fn the_pass_carries_the_region_the_outcome_and_the_provenance_onto_the_record() 
         &[1.0, 0.5],
         &alleles,
         &view,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
     );
 
     assert_eq!(inference.region, locus_region());

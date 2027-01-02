@@ -63,7 +63,7 @@ use std::collections::BTreeMap;
 
 use crate::calling::genotype_prior::SpectrumSeed;
 use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
-use crate::calling::inference::RunnableCallingLoopConfig;
+use crate::calling::inference::CallingLoopConfig;
 use crate::calling::inference::summarise_condition::two_allele_site_likelihoods;
 use crate::calling::likelihood::{GenericObservation, GenericSampleEvidence};
 use crate::calling::read_stray::ReadStrayParameters;
@@ -148,7 +148,7 @@ pub struct CensusSiteScorer {
         crate::parameter_estimation::Estimate<crate::types::ErrorRate>,
     >,
     alleles: CandidateAlleles,
-    config: RunnableCallingLoopConfig,
+    config: CallingLoopConfig,
     scratch: CallingScratch<()>,
     rows: Vec<SupportedAllele>,
     supported: Vec<GenericObservation>,
@@ -195,7 +195,7 @@ impl CensusSiteScorer {
             strata: StratumFits::over(&[], BTreeMap::new()),
             substitution: BTreeMap::new(),
             alleles,
-            config: RunnableCallingLoopConfig::default(),
+            config: CallingLoopConfig::default(),
             scratch: CallingScratch::default(),
             rows: Vec::new(),
             supported: Vec::new(),
@@ -208,13 +208,14 @@ impl CensusSiteScorer {
     /// # Panics
     ///
     /// When `read_group` is not one of the sample's.
+    #[cfg(test)]
     pub fn alternative_copies(&mut self, read_group: ReadGroupId, site: CensusSite<'_>) -> f64 {
         self.site_likelihoods(read_group, site).alternative_copies
     }
 
     /// **Whether the first pass would have offered this site**:
     /// [`carries_the_alternative`](crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods::carries_the_alternative)
-    /// on the site's likelihoods ([`Self::alternative_copies`]).
+    /// on the site's likelihoods (`Self::alternative_copies`).
     pub fn carries_the_alternative(
         &mut self,
         read_group: ReadGroupId,

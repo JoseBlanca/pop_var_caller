@@ -1516,7 +1516,7 @@ mod the_north_star_round_trip {
     /// **One read group's fitted rate is zero**, which is how assembly reaches
     /// `ReadGroupCalibration::defaulted` — a multiplier of exactly 1.0 whose warrant is
     /// `Defaulted`, spec §5's third row and the one a reader must not read as a fitted answer.
-    /// A zero rate is a probability and the fit can emit one; what `from_fitted_rate` refuses is
+    /// A zero rate is a probability and the fit can emit one; what is refused is
     /// the *scale* it would give, which charges every read of the library the error floor.
     /// **The others' multipliers differ from one another**, because the minted mean is built from
     /// a different rate than the one fitted: a fixture whose minted total is `rate.ln() · reads`

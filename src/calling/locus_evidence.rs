@@ -578,8 +578,8 @@ mod tests {
         let (tract_alleles, _) = str_two_allele_locus();
         let detail = ssr_detail();
         let tract_samples = [
-            SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN),
-            SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN),
+            SsrSampleEvidence::new(&[], TEST_TRACT_LEN),
+            SsrSampleEvidence::new(&[], TEST_TRACT_LEN),
         ];
         let counts = two_repeat_counts();
         let tract = LocusEvidence::ssr(region(), &tract_samples, &detail, &counts);
@@ -624,7 +624,7 @@ mod tests {
             LocusKind::SsrBundle(crate::locus_generation::SsrBundleDetail::default()),
         );
         let detail = crate::locus_generation::SsrBundleDetail::default();
-        let per_sample = [SsrSampleEvidence::of_bundle(&[], TEST_TRACT_LEN)];
+        let per_sample = [SsrSampleEvidence::new(&[], TEST_TRACT_LEN)];
         // One parse, because a bundle built from a reference alone is called over one allele.
         let parses = [RunParse::default()];
         let evidence = LocusEvidence::ssr_bundle(region(), &per_sample, &detail, &parses);
@@ -654,7 +654,7 @@ mod tests {
             LocusKind::SsrBundle(crate::locus_generation::SsrBundleDetail::default()),
         );
         let detail = ssr_detail();
-        let per_sample = [SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN)];
+        let per_sample = [SsrSampleEvidence::new(&[], TEST_TRACT_LEN)];
         let counts = [NonZeroU32::new(6).expect("six repeats")];
         let evidence = LocusEvidence::ssr(region(), &per_sample, &detail, &counts);
         evidence.assert_matches_locus_and_run(&bundle, &parameters);
@@ -718,7 +718,7 @@ mod tests {
     #[should_panic(expected = "supplied no candidate repeat counts")]
     fn ssr_evidence_with_no_candidate_repeat_counts_is_refused() {
         let detail = ssr_detail();
-        let per_sample = [SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN)];
+        let per_sample = [SsrSampleEvidence::new(&[], TEST_TRACT_LEN)];
         let _ = LocusEvidence::ssr(region(), &per_sample, &detail, &[]);
     }
 
@@ -751,7 +751,7 @@ mod tests {
             LocusKind::Ssr(ssr_detail()),
         );
         alleles.admit(Box::from(b"ATATATAT".as_slice()));
-        let per_sample = [SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN)];
+        let per_sample = [SsrSampleEvidence::new(&[], TEST_TRACT_LEN)];
         // Two candidates, one count.
         let counts = [NonZeroU32::new(6).expect("six repeats")];
         let evidence = LocusEvidence::ssr(region(), &per_sample, &detail, &counts);

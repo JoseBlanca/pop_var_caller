@@ -897,6 +897,7 @@ pub struct MapqSpan {
 
 impl MapqSpan {
     /// A read group whose reads go from MAPQ 0 to `top`: no read was dropped for its MAPQ.
+    #[cfg(test)]
     #[must_use]
     pub fn up_to(top: u8) -> Self {
         Self { lowest: 0, top }
@@ -1128,6 +1129,7 @@ impl SiteSample {
     }
 
     /// The kept sites, each weighted by how many it stands for.
+    #[cfg(test)]
     #[must_use]
     pub fn into_sites(self) -> Vec<FitSite> {
         let mut out = Vec::new();
@@ -1167,7 +1169,7 @@ fn weight_of_a_site_kept_below(cutoff: Option<u64>) -> f64 {
 /// offered, without the keys that chose them.
 ///
 /// **The cutoff and not the weight**, so that the weight [`fit_sites`](Self::fit_sites) gives is
-/// computed by the same expression as [`SiteSample::into_sites`]'s and is the same to the bit.
+/// computed by the same expression as `SiteSample::into_sites`'s and is the same to the bit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SampledSites {
     /// Sites with every read at the top MAPQ, then sites with a read below it.
@@ -1205,7 +1207,7 @@ impl SampledSites {
     }
 
     /// **The fit's sites**: the shared prior, each site weighted by how many sites of its tier it
-    /// stands for. The same values, in the same order, as [`SiteSample::into_sites`] gives for the
+    /// stands for. The same values, in the same order, as `SiteSample::into_sites` gives for the
     /// same offers.
     #[must_use]
     pub fn fit_sites(&self) -> Vec<FitSite> {

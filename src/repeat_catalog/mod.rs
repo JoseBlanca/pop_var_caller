@@ -546,24 +546,6 @@ pub enum RepeatCatalogError {
     )]
     NoBundleRadius,
 
-    /// The reader wants tracts scored with different weights. Not a filter over the file:
-    /// the weights decide where each segment starts and stops, so a tract can grow, shrink
-    /// or vanish (spec §4.2).
-    #[error(
-        "catalog was scored with match {built_match_reward}/mismatch {built_mismatch_penalty}, \
-         reader asked for match {wanted_match_reward}/mismatch {wanted_mismatch_penalty}"
-    )]
-    ScoringWeightsDiffer {
-        /// Match reward the file was built with.
-        built_match_reward: i32,
-        /// Mismatch penalty the file was built with.
-        built_mismatch_penalty: i32,
-        /// Match reward the reader asked for.
-        wanted_match_reward: i32,
-        /// Mismatch penalty the reader asked for.
-        wanted_mismatch_penalty: i32,
-    },
-
     /// The file was written by a different version of the detector, so its rows are not
     /// necessarily the ones this build would produce.
     #[error("catalog was written by tool version {built}, this is {running}")]

@@ -104,7 +104,7 @@ fn the_shipped_settings_call_a_two_allele_site_by_the_exact_posterior() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -201,7 +201,7 @@ fn call_locus_scores_each_row_against_the_sample_that_claimed_it_when_the_gap_co
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -249,7 +249,7 @@ fn call_locus_reports_the_weakest_warrant_of_the_parameters_that_reached_the_loc
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -283,7 +283,7 @@ fn a_locus_no_read_reached_has_no_weaker_warrant_to_report() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -360,7 +360,7 @@ fn call_locus_claims_each_row_with_its_own_samples_inbreeding_coefficient() {
         &evidence,
         &parameters,
         alleles.clone(),
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
     let (outbred_exact, inbred_exact) = (called(&exact, 0).1.get(), called(&exact, 1).1.get());
@@ -421,7 +421,7 @@ fn emission_evaluations_sum_each_samples_own_observation_count() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -477,7 +477,7 @@ fn emission_evaluations_charge_the_partial_observations_too() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -592,7 +592,7 @@ fn call_locus_calls_a_cohort_of_one() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
     assert_eq!(called(&exact, 0).0, called(&inference, 0).0);
@@ -632,7 +632,7 @@ fn call_locus_calls_a_cohort_of_one() {
 #[should_panic(expected = "reached the SNP/indel path's evidence")]
 fn a_tract_handed_to_the_snp_paths_evidence_accessor_is_refused() {
     let detail = tract_detail();
-    let per_sample = [SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN)];
+    let per_sample = [SsrSampleEvidence::new(&[], TEST_TRACT_LEN)];
     let repeat_counts = tract_repeat_counts();
     let evidence = LocusEvidence::ssr(locus_region(), &per_sample, &detail, &repeat_counts);
     let _ = generic_evidence_of(&evidence);
@@ -662,8 +662,8 @@ fn is_callable_rules_no_sample_out_on_a_repeat_tract() {
         right_flank: Box::from(b"TTTAAA".as_slice()),
     };
     let per_sample = [
-        SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN),
-        SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN),
+        SsrSampleEvidence::new(&[], TEST_TRACT_LEN),
+        SsrSampleEvidence::new(&[], TEST_TRACT_LEN),
     ];
     let repeat_counts = tract_repeat_counts();
     let evidence = LocusEvidence::ssr(locus_region(), &per_sample, &detail, &repeat_counts);

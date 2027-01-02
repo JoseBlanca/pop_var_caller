@@ -1496,13 +1496,27 @@ impl Misplacement {
     /// tables, floors and foreign shares (`read_stray_floor_in_census.md` §4.6).
     #[must_use]
     pub fn fitted_by_estimate_parameters(&self) -> Misplacement {
-        self.fitted_by(FITTED_BY_ESTIMATE_PARAMETERS)
-    }
-
-    /// **The rows `estimate-parameters`' first pass wrote, with their classes.**
-    #[must_use]
-    pub fn fitted_by_first_pass(&self) -> Misplacement {
-        self.fitted_by(FITTED_BY_FIRST_PASS)
+        let read_groups: Vec<MisplacementReadGroupRow> = self
+            .read_groups
+            .iter()
+            .filter(|row| row.fitted_by == FITTED_BY_ESTIMATE_PARAMETERS)
+            .cloned()
+            .collect();
+        // A set, not a scan of the rows for each class ([`classes_by_read_group`] says why).
+        let kept: std::collections::HashSet<(&str, u32)> = read_groups
+            .iter()
+            .map(|row| (row.sample.as_str(), row.read_group))
+            .collect();
+        let classes = self
+            .classes
+            .iter()
+            .filter(|class| kept.contains(&(class.sample.as_str(), class.read_group)))
+            .cloned()
+            .collect();
+        Misplacement {
+            read_groups,
+            classes,
+        }
     }
 
     /// **Each read group's class rows, in the section's order**, keyed by sample name and the
@@ -1522,31 +1536,6 @@ impl Misplacement {
                 .push(class);
         }
         by_group
-    }
-
-    /// The rows whose `fitted_by` is `by`, and the classes of their read groups.
-    fn fitted_by(&self, by: &str) -> Misplacement {
-        let read_groups: Vec<MisplacementReadGroupRow> = self
-            .read_groups
-            .iter()
-            .filter(|row| row.fitted_by == by)
-            .cloned()
-            .collect();
-        // A set, not a scan of the rows for each class ([`classes_by_read_group`] says why).
-        let kept: std::collections::HashSet<(&str, u32)> = read_groups
-            .iter()
-            .map(|row| (row.sample.as_str(), row.read_group))
-            .collect();
-        let classes = self
-            .classes
-            .iter()
-            .filter(|class| kept.contains(&(class.sample.as_str(), class.read_group)))
-            .cloned()
-            .collect();
-        Misplacement {
-            read_groups,
-            classes,
-        }
     }
 }
 
@@ -3035,8 +3024,8 @@ pub(crate) mod tests {
     }
 
     /// **A format-14 section reads its rows as the first pass's**: written without `fitted_by`,
-    /// every row reads back `first_pass`, and the first pass's own filter keeps all of them while
-    /// `estimate-parameters`'s keeps none.
+    /// every row reads back `first_pass`, and the filter for `estimate-parameters`'s rows keeps
+    /// none of them.
     #[test]
     fn a_row_without_fitted_by_reads_as_the_first_pass() {
         let mut file = a_file_using_every_shape();
@@ -3057,15 +3046,14 @@ pub(crate) mod tests {
                 .iter()
                 .all(|row| row.fitted_by == FITTED_BY_FIRST_PASS)
         );
-        assert_eq!(section.fitted_by_first_pass(), section);
         let none = section.fitted_by_estimate_parameters();
         assert!(none.read_groups.is_empty() && none.classes.is_empty());
     }
 
-    /// **Each command's filter keeps its own rows and their classes**: a section holding one row
-    /// of each, with a class under each, splits into two sections of one row and one class.
+    /// **The filter for `estimate-parameters`'s rows keeps those and their classes**, out of a
+    /// section that also holds a first-pass row with a class of its own.
     #[test]
-    fn the_rows_split_by_the_command_that_wrote_them() {
+    fn the_rows_estimate_parameters_wrote_are_kept_with_their_classes() {
         let mut section = super::tests_support::a_misplacement_section();
         section
             .read_groups
@@ -3079,9 +3067,6 @@ pub(crate) mod tests {
             vec![super::tests_support::an_estimate_parameters_row()]
         );
         assert_eq!(estimated.classes, vec![theirs]);
-        let first = section.fitted_by_first_pass();
-        assert_eq!(first.read_groups.len(), 2);
-        assert_eq!(first.classes, vec![section.classes[0].clone()]);
     }
 
     /// **`[autozygosity]` survives the text**: written by `to_toml` and read back by

@@ -134,14 +134,13 @@ pub mod stutter_rates;
 use crate::calling::genotype_prior::{COUNT_PATH_DESYNC_THRESHOLD, SampleAlleleCopies};
 use crate::cohort_observation::{PartialObservation, SupportedAllele};
 use crate::float;
-use crate::locus_generation::{LocusLen, ReadWitness, SequenceObservation, SsrDetail};
-use crate::parameter_estimation::calibration::MintedReadErrors;
+use crate::locus_generation::{LocusLen, ReadWitness, SequenceObservation};
+use crate::parameter_estimation::Provenance;
 use crate::parameter_estimation::joint::contamination::{
     ContaminationEstimate, ContaminationSource,
 };
-use crate::parameter_estimation::{Estimate, Provenance};
 use crate::types::{
-    AlleleId, BatchId, BatchOfEachReadGroup, BatchOfEachSample, ErrorRate, Ploidy, ReadGroupId,
+    AlleleId, BatchId, BatchOfEachReadGroup, BatchOfEachSample, Ploidy, ReadGroupId,
 };
 
 /// The widest ploidy either row builds a copy-share table for.
@@ -243,7 +242,7 @@ pub const ROW_ROUNDING_ALLOWANCE: f64 = 1e-9;
 /// that exist and that a fit could in principle measure —
 /// [`DEFAULT_OUTLIER_WEIGHT`](ssr::DEFAULT_OUTLIER_WEIGHT), and the tract ladder's
 /// [`STATED_FLAT_CONCENTRATION`](crate::parameter_estimation::joint::stratum_fits::STATED_FLAT_CONCENTRATION).
-/// This one is a ratio a fit measures directly ([`ReadGroupCalibration::from_fitted_rate`]), and
+/// This one is a ratio a fit measures directly, and
 /// the default stands in for that ratio, chosen for the calls it gives rather than as an estimate
 /// of it: the fitted values above are three to eight times larger.
 ///
@@ -253,10 +252,8 @@ pub const ROW_ROUNDING_ALLOWANCE: f64 = 1e-9;
 /// value the two spellings can come to disagree about.
 ///
 /// **⚑ Unlike the other two, a `defaulted` multiplier in the file is not held to this number, and
-/// cannot be.** [`ReadGroupCalibration::defaulted`] is not the only way to a
-/// `Provenance::Defaulted` calibration:
-/// [`ReadGroupCalibration::from_fitted_rate`] copies the *rate's* warrant onto a ratio, and the
-/// pre-pass's
+/// cannot be.** Before 2026-12-09 assembly divided each fitted rate by its read group's mean
+/// minted error and copied the *rate's* warrant onto the ratio, and the pre-pass's
 /// error-rate ladder has a defaulted bottom rung of its own —
 /// [`DEFAULT_ERROR_RATE`](crate::parameter_estimation::DEFAULT_ERROR_RATE) — so a
 /// read group the fit could not measure gets a multiplier of `0.001 / its own mean minted error`,
@@ -376,57 +373,6 @@ pub struct ReadGroupCalibration {
 }
 
 impl ReadGroupCalibration {
-    /// The calibration for a read group the parameter fit measured, from its fitted rate and
-    /// the two sums the accumulator kept.
-    ///
-    /// **`None` for any of three reasons, and they are one answer: there is no scale to be
-    /// had.** The accumulator saw no read, so there is no average to divide by; or that
-    /// average underflowed to zero, which no real base quality reaches but a hand-built
-    /// fixture can; or the fitted rate itself is zero, which would make the scale zero and
-    /// charge every read of the library the floor — maximal confidence about every base,
-    /// from a number that says the fit found no errors at all. Take
-    /// [`defaulted`](Self::defaulted) in all three, which is the honest answer and says so in
-    /// the provenance.
-    ///
-    /// **A zero fitted rate is refused here rather than trusted**, on the same reasoning
-    /// [`ContaminationView`] uses for a fraction that could not be identified: *absent* and
-    /// *zero* are different answers, and only one of them is safe to multiply by.
-    ///
-    /// The accumulator is `parameter_estimation::calibration`'s, which sums the
-    /// per-read log error in fixed point precisely so that merging shards in different
-    /// orders gives the same denominator — the same determinism requirement the row itself
-    /// works under (spec §8).
-    ///
-    /// **The calibrated property holds to the accumulator's quantum, not exactly, and the
-    /// difference is the fixed point.** In real arithmetic, scaling every read by one
-    /// multiplier multiplies their geometric mean by it, so the calibrated average *is* the
-    /// fitted rate with nothing to bound. The denominator that reaches this function has been
-    /// rounded to units of 2⁻²⁰ nats, and [`MintedReadErrors`]'s own documentation bounds the
-    /// resulting miss on the **mean** at 2⁻²¹ ≈ 4.768 × 10⁻⁷ nats — a bound that is attained
-    /// rather than approached, and that does not grow with the length of the run. A relative
-    /// shift of that size in the mean log error is a relative shift of that size in the rate,
-    /// so the average the model charges sits within **five parts in ten million** of the
-    /// fitted rate. Measured at 4 in a thousand over three reads spanning Phred 40 to Phred
-    /// 13: **4.7 × 10⁻¹⁰ against a rate of 4 × 10⁻³**, a quarter of the bound.
-    /// `tests::the_scale_makes_the_charged_average_the_fitted_rate` asserts against the bound
-    /// rather than against zero, and names where it comes from.
-    #[must_use]
-    pub fn from_fitted_rate(rate: &Estimate<ErrorRate>, minted: MintedReadErrors) -> Option<Self> {
-        let mean_minted_error = minted.mean_error_probability()?;
-        (mean_minted_error > 0.0 && rate.value.get() > 0.0).then(|| Self {
-            scale: rate.value.get() / mean_minted_error,
-            // **The multiplier's error is the rate's, over the same divisor**: the qualities'
-            // claimed mean is counted, not fitted, so all the uncertainty is the rate's.
-            scale_standard_error: rate.standard_error.map(|error| error / mean_minted_error),
-            // **The rate's own provenance and not `FittedHere`.** A rate borrowed from a
-            // sibling read group makes a *borrowed* calibration, and stamping this one
-            // `FittedHere` would launder it — which is the failure `Provenance`'s own
-            // documentation says it exists to prevent. The scale adds no warrant of its own:
-            // it is a ratio, so it is exactly as well founded as its numerator.
-            provenance: rate.provenance,
-        })
-    }
-
     /// A read group the parameter fit emitted no rate for: **its reads are charged
     /// [`DEFAULT_ERROR_PROBABILITY_MULTIPLIER`] times their reported error**, and the provenance
     /// says so.
@@ -440,6 +386,7 @@ impl ReadGroupCalibration {
     /// What must not happen is that a defaulted calibration be invisible: a run calibrated
     /// against a measurement and a run on the stated default are otherwise indistinguishable in
     /// the output (spec §3.2).
+    #[cfg(test)]
     #[must_use]
     pub fn defaulted() -> Self {
         Self {
@@ -464,14 +411,14 @@ impl ReadGroupCalibration {
     }
 
     /// **A calibration of exactly one, which leaves every read's reported error as it is** —
-    /// marked `Defaulted`, as [`defaulted`](Self::defaulted) is.
+    /// marked `Defaulted`, as `defaulted` is.
     ///
     /// **No run takes this; it is for fixtures.** Until 2026-10-22 the default multiplier was
     /// one, and the tests that score reads by hand were written against it: their expected
     /// numbers are the minted errors themselves. Those tests are about the row's arithmetic, not
     /// about what a run without a fit is charged, so they take this rather than follow
     /// [`DEFAULT_ERROR_PROBABILITY_MULTIPLIER`] wherever it moves. A test of what an unfitted
-    /// run is charged takes [`defaulted`](Self::defaulted).
+    /// run is charged takes `defaulted`.
     ///
     /// Public rather than test-only because the integration tests under `tests/` use it too.
     #[must_use]
@@ -554,7 +501,7 @@ impl ReadGroupCalibration {
     ///   `MIN_BASE_ERROR` — the most confident error probability this module admits** rather
     ///   than as a `NaN` anything downstream could see.
     /// - **A scale that is not finite and positive.** [`scale`](Self::scale) is a public
-    ///   field, so [`from_fitted_rate`](Self::from_fitted_rate)'s own guard can be bypassed
+    ///   field, so the constructors can be bypassed
     ///   by building the struct literally, which the tests in this file do.
     #[must_use]
     pub fn charged_error(&self, q_sum: f64, num_reads: u32) -> f64 {
@@ -1916,10 +1863,6 @@ pub struct SsrSampleEvidence<'a> {
     /// that scoring a partial as complete has to be written rather than fallen into, and
     /// that the split has one spelling instead of one per caller.
     pub observations: &'a [SequenceObservation],
-    /// The tract's motif and flanks — which repeat it is scored against. `None` at an STR
-    /// bundle, whose runs and flanks travel on the locus's evidence instead
-    /// ([`SsrLocusShape`](crate::calling::SsrLocusShape)). The row reads neither.
-    pub detail: Option<&'a SsrDetail>,
     /// **The locus's reference length in positions** — a segment's tract or a bundle's hull: the
     /// axis a partial witness is on, and what says which flank a partial read held
     /// ([`HeldFlank::of_witness`]). The one source of that length for the row.
@@ -1935,29 +1878,13 @@ pub struct SsrSampleEvidence<'a> {
 pub(crate) const TEST_TRACT_LEN: LocusLen = LocusLen::from_positions(1_000);
 
 impl<'a> SsrSampleEvidence<'a> {
-    /// A sample's observations at one tract of `tract_len` reference positions, against that
-    /// tract's repeat detail.
+    /// A sample's observations at a locus of `locus_len` reference positions: a segment's tract or
+    /// a bundle's hull.
     #[must_use]
-    pub fn new(
-        observations: &'a [SequenceObservation],
-        detail: &'a SsrDetail,
-        tract_len: LocusLen,
-    ) -> Self {
+    pub fn new(observations: &'a [SequenceObservation], locus_len: LocusLen) -> Self {
         Self {
             observations,
-            detail: Some(detail),
-            locus_len: tract_len,
-        }
-    }
-
-    /// A sample's observations at one STR bundle whose hull spans `hull_len` reference
-    /// positions.
-    #[must_use]
-    pub fn of_bundle(observations: &'a [SequenceObservation], hull_len: LocusLen) -> Self {
-        Self {
-            observations,
-            detail: None,
-            locus_len: hull_len,
+            locus_len,
         }
     }
 
@@ -2651,7 +2578,6 @@ mod tests {
     use super::*;
     use crate::cohort_observation::AlleleSupport;
     use crate::locus_generation::WitnessedLocusPositions;
-    use crate::types::Motif;
 
     /// A merge row with every field distinguishable, so a field crossed with another one
     /// changes an answer. `num_fwd`, the mapping moments and `placed_left` are deliberately
@@ -2708,15 +2634,6 @@ mod tests {
             q_sum,
             sequence_may_run_on_past: None,
             classes: crate::read::read_class::ReadClassSplit::none(),
-        }
-    }
-
-    /// The tract's repeat detail, shared by the repeat-path fixtures.
-    fn ssr_detail() -> SsrDetail {
-        SsrDetail {
-            motif: Motif::new(b"AC").expect("AC is a motif"),
-            left_flank: b"GGTT"[..].into(),
-            right_flank: b"TTGG"[..].into(),
         }
     }
 
@@ -2990,8 +2907,7 @@ mod tests {
             ssr_observation(b"ACAC", ran_out_after(4), 5),
             ssr_observation(b"ACACAC", ReadWitness::Complete, 3),
         ];
-        let detail = ssr_detail();
-        let evidence = SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(&observations, TEST_TRACT_LEN);
 
         let complete: Vec<(usize, u32)> = evidence
             .complete_observations()
@@ -3004,9 +2920,6 @@ mod tests {
 
         assert_eq!(complete, vec![(0, 12), (2, 3)]);
         assert_eq!(partial, vec![(1, 5)]);
-        // The tract's own detail is the whole of what the emission is told about which
-        // repeat it is scoring against, and nothing else here reads it back.
-        assert_eq!(evidence.detail, Some(&detail));
         assert_eq!(evidence.observations, &observations[..]);
     }
 
@@ -3021,8 +2934,7 @@ mod tests {
             ssr_observation(b"ACACAC", ReadWitness::Complete, 9),
             ssr_observation(b"ACACAC", ran_out_after(6), 4),
         ];
-        let detail = ssr_detail();
-        let evidence = SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(&observations, TEST_TRACT_LEN);
 
         assert_eq!(
             evidence
@@ -3052,8 +2964,7 @@ mod tests {
             ssr_observation(b"ACAC", ran_out_after(4), 5),
             ssr_observation(b"ACACAC", ReadWitness::Complete, 3),
         ];
-        let detail = ssr_detail();
-        let evidence = SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(&observations, TEST_TRACT_LEN);
 
         let mut seen: Vec<usize> = evidence
             .complete_observations()
@@ -3108,29 +3019,6 @@ mod tests {
         const { assert!(GEOM_MIN > 0.0 && GEOM_MIN < GEOM_MAX && GEOM_MAX < 1.0) };
     }
 
-    /// A rate the pre-pass fitted from this read group's own sites, with the read count it
-    /// stood on. `observations` is deliberately not zero: it travels on the estimate and a
-    /// consumer reading it off the wrong field would be invisible against a zero.
-    fn fitted_rate(rate: f64) -> Estimate<ErrorRate> {
-        Estimate {
-            value: ErrorRate::try_new(rate).expect("a fixture rate is a probability"),
-            provenance: Provenance::FittedHere,
-            observations: 84_113,
-            standard_error: None,
-        }
-    }
-
-    /// The same rate, borrowed from the sample's other read groups because this one had too
-    /// little data — the case the calibration must not launder into a measurement.
-    fn borrowed_rate(rate: f64) -> Estimate<ErrorRate> {
-        Estimate {
-            value: ErrorRate::try_new(rate).expect("a fixture rate is a probability"),
-            provenance: Provenance::Borrowed,
-            observations: 311,
-            standard_error: None,
-        }
-    }
-
     /// The log error of a read whose mapping quality is Phred 60, which is where BWA tops out.
     /// Every base quality this file's fixtures use is worse than that, so the base quality is
     /// what the mint returns — which is the ordinary case and the one worth exercising.
@@ -3159,260 +3047,6 @@ mod tests {
             })
             .sum();
         (q_sum, base_qualities.len() as u32)
-    }
-
-    /// **The multiplier's error is the rate's, over the same divisor**: the qualities' claimed mean
-    /// is counted, not fitted, so the multiplier is exactly as uncertain as its numerator, in
-    /// proportion. A rate with no error gives a multiplier with none.
-    #[test]
-    fn the_multipliers_error_is_the_rates_over_the_claimed_mean() {
-        let (q_sum, num_reads) = minted_reads_at_phred(&[40, 30, 13]);
-        let minted = MintedReadErrors::of_observation(q_sum, num_reads);
-        let mean = minted
-            .mean_error_probability()
-            .expect("three reads are a denominator");
-        let mut fitted = fitted_rate(0.004);
-        fitted.standard_error = Some(0.0003);
-        let calibration = ReadGroupCalibration::from_fitted_rate(&fitted, minted).expect("a scale");
-        assert_eq!(calibration.scale_standard_error, Some(0.0003 / mean));
-        let shares = (
-            calibration.scale_standard_error.expect("an error") / calibration.scale,
-            0.0003 / 0.004,
-        );
-        assert!(
-            (shares.0 - shares.1).abs() <= 1e-12 * shares.1,
-            "the same share of the multiplier as of the rate: {shares:?}"
-        );
-        fitted.standard_error = None;
-        let without = ReadGroupCalibration::from_fitted_rate(&fitted, minted).expect("a scale");
-        assert_eq!(without.scale_standard_error, None);
-    }
-
-    /// **The property the scale exists for** (spec §12 test 10): after scaling, the average
-    /// error the model charges that read group's reads is the rate the fit measured.
-    ///
-    /// **To the accumulator's quantum, and not exactly** — and **both** bounds asserted below
-    /// are needed. In real arithmetic the identity is exact: scaling every read by one
-    /// multiplier multiplies their geometric mean by it, and the geometric mean is what both
-    /// the denominator and the charge are. What moves the last few digits is that the
-    /// denominator arrives rounded to units of `MintedReadErrors::LOG_ERROR_QUANTUM`, which
-    /// shifts the mean log error by at most half a unit and the charged rate by that relative
-    /// amount. Measured here: 4.7 × 10⁻¹⁰ against a rate of 4 × 10⁻³.
-    ///
-    /// **The derived bound alone would not have caught the accumulator getting coarser**,
-    /// because it scales with the quantum it is derived from — a review mutation making the
-    /// accumulator four times coarser left every test in this file and in `calibration.rs`
-    /// green while pushing the real gap past the figure this module's own documentation
-    /// quotes. So the absolute bound is asserted beside it, and it is the number in that
-    /// documentation.
-    #[test]
-    fn the_scale_makes_the_charged_average_the_fitted_rate() {
-        let (q_sum, num_reads) = minted_reads_at_phred(&[40, 30, 13]);
-        let fitted = fitted_rate(0.004);
-        let rate = fitted.value.get();
-        let calibration = ReadGroupCalibration::from_fitted_rate(
-            &fitted,
-            MintedReadErrors::of_observation(q_sum, num_reads),
-        )
-        .expect("three reads are a denominator");
-
-        // **Through `charged_error`, which is what the row charges.** Spec §3.2's calibrated
-        // property is *the average charged error equals the measured rate*, and a cap at a half
-        // would break it. (This test once went through a capped reading of the same error, which
-        // the row stopped using on 2026-08-24; this fixture's reads sit well inside the cap, so
-        // the test passed either way, which is why it had to be moved.)
-        let charged = calibration.charged_error(q_sum, num_reads);
-        let relative_gap = (charged - rate).abs() / rate;
-
-        assert!(
-            relative_gap <= MintedReadErrors::LOG_ERROR_QUANTUM,
-            "the calibrated average is {charged} and the fitted rate {}, {relative_gap} apart \
-             relatively, against the accumulator's own quantum",
-            rate
-        );
-        assert!(
-            relative_gap <= 5e-7,
-            "the module documents this as within five parts in ten million; it is \
-             {relative_gap}"
-        );
-        assert_eq!(calibration.provenance, Provenance::FittedHere);
-    }
-
-    /// The identity is about **a read group's** average, not about one observation's charge,
-    /// and those come apart the moment a group has more than one observation. Three
-    /// observations of one read group here, at three different qualities, folded into the
-    /// denominator the way the accumulator folds them — and it is the read-weighted geometric
-    /// mean of the three charges that has to come back as the fitted rate, not any one of
-    /// them.
-    ///
-    /// Nothing else in this file exercises that: the test above builds the calibration from a
-    /// single observation carrying the whole group, where "the group's mean is the rate" and
-    /// "this observation's charge is the rate" are the same sentence.
-    #[test]
-    fn the_average_is_the_groups_and_not_one_observations() {
-        let observations = [
-            minted_reads_at_phred(&[40, 40, 38]),
-            minted_reads_at_phred(&[30]),
-            minted_reads_at_phred(&[13, 15]),
-        ];
-        let mut group = MintedReadErrors::default();
-        for &(q_sum, num_reads) in &observations {
-            group.add(MintedReadErrors::of_observation(q_sum, num_reads));
-        }
-        let fitted = fitted_rate(0.004);
-        let rate = fitted.value.get();
-        let calibration = ReadGroupCalibration::from_fitted_rate(&fitted, group)
-            .expect("six reads are a denominator");
-
-        // The read-weighted geometric mean of the charges: Σ n·ln(charge) ÷ Σ n, exponentiated.
-        let mut weighted_log_sum = 0.0;
-        let mut reads = 0u32;
-        for &(q_sum, num_reads) in &observations {
-            let charge = calibration.charged_error(q_sum, num_reads);
-            weighted_log_sum += f64::from(num_reads) * float::ln(charge);
-            reads += num_reads;
-        }
-        let group_average = float::exp(weighted_log_sum / f64::from(reads));
-
-        let relative_gap = (group_average - rate).abs() / rate;
-        assert!(
-            relative_gap <= 5e-7,
-            "the group's charged average is {group_average}, the fitted rate {}",
-            rate
-        );
-        // …and no single observation's charge is the fitted rate, which is the point.
-        let single = calibration.charged_error(observations[1].0, observations[1].1);
-        assert!((single - rate).abs() > 1e-4);
-    }
-
-    /// The residual above is the accumulator's rounding and nothing else, and **a log sum the
-    /// fixed point can hold exactly closes it entirely**: −7 nats is a whole number of
-    /// quanta, so it survives the round trip through 2⁻²⁰ units unchanged and the charged
-    /// average is the fitted rate to the last bits of the double.
-    ///
-    /// That is what says the residual is quantisation rather than a mistake in the algebra.
-    #[test]
-    fn the_identity_is_exact_where_the_accumulators_rounding_does_not_bite() {
-        // e^−7 is about 9 in ten thousand — a read a shade better than Phred 30.
-        let q_sum = -7.0;
-        let fitted = fitted_rate(0.004);
-        let rate = fitted.value.get();
-        let calibration = ReadGroupCalibration::from_fitted_rate(
-            &fitted,
-            MintedReadErrors::of_observation(q_sum, 1),
-        )
-        .expect("one read is a denominator");
-
-        let charged = calibration.charged_error(q_sum, 1);
-
-        assert!(
-            (charged - rate).abs() <= f64::EPSILON * rate,
-            "the calibrated average is {charged}, the fitted rate {}",
-            rate
-        );
-    }
-
-    /// The scale preserves the *shape* — which is the half the fitted rate cannot supply.
-    /// Two observations of the same read group whose reads differ by 27 Phred must still
-    /// differ after calibration, and by the same ratio they differed by before: one
-    /// multiplier cannot flatten them.
-    #[test]
-    fn calibration_moves_the_size_and_leaves_the_ratio_between_reads_alone() {
-        let (group_q_sum, group_reads) = minted_reads_at_phred(&[40, 30, 13]);
-        let fitted = fitted_rate(0.004);
-        let calibration = ReadGroupCalibration::from_fitted_rate(
-            &fitted,
-            MintedReadErrors::of_observation(group_q_sum, group_reads),
-        )
-        .expect("three reads are a denominator");
-
-        let (good_q_sum, good_reads) = minted_reads_at_phred(&[40]);
-        let (poor_q_sum, poor_reads) = minted_reads_at_phred(&[13]);
-        let good = calibration.charged_error(good_q_sum, good_reads);
-        let poor = calibration.charged_error(poor_q_sum, poor_reads);
-
-        // Phred 13 against Phred 40 is a factor of 10^2.7 either side of the scale.
-        assert!(
-            (poor / good - float::powf(10.0, 2.7)).abs() < 1e-6,
-            "ratio {}",
-            poor / good
-        );
-        assert!(good < poor);
-        assert!(calibration.scale != 1.0);
-    }
-
-    /// A read group with no read behind it has no denominator, and a scale needs one. The
-    /// alternative — treating the absence as an average — divides the fitted rate by nothing.
-    #[test]
-    fn a_read_group_with_no_reads_yields_no_scale() {
-        let fitted = fitted_rate(0.004);
-
-        assert!(
-            ReadGroupCalibration::from_fitted_rate(&fitted, MintedReadErrors::default()).is_none()
-        );
-    }
-
-    /// **The other way a denominator can be useless: it underflowed to zero.** No real base
-    /// quality reaches a mean log error of −1,000 nats, but the accumulator's constructor is
-    /// public and a fixture can hand it one — and without the guard the scale comes back
-    /// infinite, which charges every read of the library the ceiling.
-    ///
-    /// The `no reads` test above cannot reach this branch, because it stops at the `?` one
-    /// line earlier.
-    #[test]
-    fn a_denominator_that_underflowed_to_zero_yields_no_scale() {
-        let fitted = fitted_rate(0.004);
-        let underflowed = MintedReadErrors::of_observation(-1000.0, 1);
-
-        assert_eq!(underflowed.mean_error_probability(), Some(0.0));
-        assert!(ReadGroupCalibration::from_fitted_rate(&fitted, underflowed).is_none());
-    }
-
-    /// **A fitted rate of zero is refused, and it is the numerator's turn to be guarded.** A
-    /// scale of zero charges every read of that library `MIN_BASE_ERROR` — maximal confidence
-    /// about every base, from a fit that says it found no errors at all. *Absent* and *zero*
-    /// are different answers here for the same reason they are on the contamination fraction.
-    #[test]
-    fn a_fitted_rate_of_zero_yields_no_scale_rather_than_a_scale_of_zero() {
-        let (q_sum, num_reads) = minted_reads_at_phred(&[30, 30]);
-        let zero = fitted_rate(0.0);
-
-        assert!(
-            ReadGroupCalibration::from_fitted_rate(
-                &zero,
-                MintedReadErrors::of_observation(q_sum, num_reads)
-            )
-            .is_none()
-        );
-    }
-
-    /// **The calibration's warrant is its rate's warrant, and stamping `FittedHere` on a
-    /// borrowed rate would launder it.** A read group with too little data of its own takes
-    /// the mean of the sample's other groups; chemistry differs between libraries, which is
-    /// the whole reason for the read-group grain, so that is a compromise and the output has
-    /// to be able to say so. The scale adds no warrant of its own — it is a ratio, exactly as
-    /// well founded as its numerator.
-    #[test]
-    fn a_borrowed_rate_makes_a_borrowed_calibration() {
-        let (q_sum, num_reads) = minted_reads_at_phred(&[40, 30, 13]);
-        let borrowed = borrowed_rate(0.004);
-
-        let calibration = ReadGroupCalibration::from_fitted_rate(
-            &borrowed,
-            MintedReadErrors::of_observation(q_sum, num_reads),
-        )
-        .expect("three reads are a denominator");
-
-        assert_eq!(calibration.provenance, Provenance::Borrowed);
-        // …and the scale itself is the same number either way: only the warrant differs.
-        let fitted = fitted_rate(0.004);
-        let from_fitted = ReadGroupCalibration::from_fitted_rate(
-            &fitted,
-            MintedReadErrors::of_observation(q_sum, num_reads),
-        )
-        .expect("three reads are a denominator");
-        assert_eq!(calibration.scale, from_fitted.scale);
-        assert_ne!(calibration.provenance, from_fitted.provenance);
     }
 
     /// **Held in every profile.** An observation with no reads behind it is a row the merge
@@ -3631,11 +3265,7 @@ mod tests {
             out: &mut [f64],
             scratch: &mut SsrRowScratch<()>,
         ) {
-            scratch.prepare_emissions(
-                &SsrSampleEvidence::new(&[], &ssr_detail(), TEST_TRACT_LEN),
-                0,
-                f64::NAN,
-            );
+            scratch.prepare_emissions(&SsrSampleEvidence::new(&[], TEST_TRACT_LEN), 0, f64::NAN);
             out[0] = f64::from(evidence.supported.len() as u32);
         }
 
@@ -3667,24 +3297,15 @@ mod tests {
             ssr_observation(b"ACACAC", ReadWitness::Complete, 3),
             ssr_observation(b"ACAC", ran_out_after(4), 2),
         ];
-        let detail = ssr_detail();
         let mut scratch: SsrRowScratch<()> = SsrRowScratch::default();
 
-        scratch.prepare_emissions(
-            &SsrSampleEvidence::new(&three, &detail, TEST_TRACT_LEN),
-            2,
-            f64::NAN,
-        );
+        scratch.prepare_emissions(&SsrSampleEvidence::new(&three, TEST_TRACT_LEN), 2, f64::NAN);
         for (at, slot) in scratch.emissions_mut().iter_mut().enumerate() {
             *slot = at as f64 + 1.0;
         }
         assert_eq!(scratch.emission_count(), 6);
 
-        scratch.prepare_emissions(
-            &SsrSampleEvidence::new(&two, &detail, TEST_TRACT_LEN),
-            3,
-            -1.0,
-        );
+        scratch.prepare_emissions(&SsrSampleEvidence::new(&two, TEST_TRACT_LEN), 3, -1.0);
 
         assert_eq!(scratch.emission_count(), 6);
         assert!(scratch.emissions_mut().iter().all(|&slot| slot == -1.0));
@@ -3705,8 +3326,7 @@ mod tests {
             ssr_observation(b"ACAC", ran_out_after(4), 5),
             ssr_observation(b"ACACAC", ReadWitness::Complete, 3),
         ];
-        let detail = ssr_detail();
-        let evidence = SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(&observations, TEST_TRACT_LEN);
         let mut scratch: SsrRowScratch<()> = SsrRowScratch::default();
 
         scratch.prepare_emissions(&evidence, 4, f64::NAN);
@@ -3729,10 +3349,9 @@ mod tests {
     #[should_panic(expected = "is past the")]
     fn a_candidate_past_the_prepared_width_is_a_caller_bug() {
         let observations = [ssr_observation(b"ACAC", ReadWitness::Complete, 4)];
-        let detail = ssr_detail();
         let mut scratch: SsrRowScratch<()> = SsrRowScratch::default();
         scratch.prepare_emissions(
-            &SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN),
+            &SsrSampleEvidence::new(&observations, TEST_TRACT_LEN),
             2,
             0.0,
         );
@@ -3751,8 +3370,7 @@ mod tests {
             ssr_observation(b"ACAC", ReadWitness::Complete, 4),
             ssr_observation(b"ACACAC", ReadWitness::Complete, 2),
         ];
-        let detail = ssr_detail();
-        let evidence = SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(&observations, TEST_TRACT_LEN);
         let mut scratch: SsrRowScratch<()> = SsrRowScratch::default();
 
         scratch.prepare_emissions(&evidence, 2, f64::NAN);
@@ -3767,25 +3385,20 @@ mod tests {
     #[test]
     fn an_empty_locus_leaves_an_empty_emission_cache() {
         let observations = [ssr_observation(b"ACAC", ReadWitness::Complete, 4)];
-        let detail = ssr_detail();
         let mut scratch: SsrRowScratch<()> = SsrRowScratch::default();
 
         scratch.prepare_emissions(
-            &SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN),
+            &SsrSampleEvidence::new(&observations, TEST_TRACT_LEN),
             4,
             1.0,
         );
         assert_eq!(scratch.emission_count(), 4);
 
-        scratch.prepare_emissions(
-            &SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN),
-            4,
-            1.0,
-        );
+        scratch.prepare_emissions(&SsrSampleEvidence::new(&[], TEST_TRACT_LEN), 4, 1.0);
         assert_eq!(scratch.emission_count(), 0);
 
         scratch.prepare_emissions(
-            &SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN),
+            &SsrSampleEvidence::new(&observations, TEST_TRACT_LEN),
             0,
             1.0,
         );
@@ -3797,15 +3410,10 @@ mod tests {
     /// Nothing else here touches it, and deleting the accessor leaves the tests green.
     #[test]
     fn the_models_own_scratch_is_reachable_and_survives_a_locus() {
-        let detail = ssr_detail();
         let mut scratch: SsrRowScratch<Vec<u8>> = SsrRowScratch::default();
 
         scratch.model_scratch_mut().extend_from_slice(b"ACGT");
-        scratch.prepare_emissions(
-            &SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN),
-            3,
-            0.0,
-        );
+        scratch.prepare_emissions(&SsrSampleEvidence::new(&[], TEST_TRACT_LEN), 3, 0.0);
 
         assert_eq!(scratch.model_scratch_mut().as_slice(), b"ACGT");
     }
@@ -4891,7 +4499,7 @@ mod tests {
         let _ = ReadGroupCalibration::unscaled().charged_error(3.0, 3);
     }
 
-    /// `scale` is a public field, so `from_fitted_rate`'s own guard is bypassable by building
+    /// `scale` is a public field, so the constructors are bypassable by building
     /// the struct literally — which every fixture in this file does.
     #[test]
     #[should_panic(expected = "a finite positive multiplier")]

@@ -82,7 +82,6 @@ fn verdicts_over(ratios: Vec<f64>, target_fdr: f64) -> ParalogVerdicts {
         ratios,
         records_in_the_fit,
         ratios_outside_the_histogram: 0,
-        config: CalibrationConfig::default(),
         lr_histogram,
         windowed: None,
     }
@@ -113,7 +112,6 @@ fn verdicts_that_remove_everything(ratios: Vec<f64>) -> ParalogVerdicts {
         ratios,
         records_in_the_fit,
         ratios_outside_the_histogram: 0,
-        config: CalibrationConfig::default(),
         lr_histogram,
         windowed: None,
     }

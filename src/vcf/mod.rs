@@ -46,11 +46,13 @@ pub mod unrounded_posteriors;
 pub mod writer;
 
 pub use assemble::{LocusEvidenceForOutput, SampleEvidenceForOutput, assemble_record};
+#[cfg(test)]
+pub(crate) use encode::sample_columns;
 pub(crate) use encode::written_position;
 pub use encode::{
     FREQUENCY_DECIMALS, MAPPING_QUALITY_DECIMALS, MISSING_FIELD, PENALTY_DECIMALS,
     QUALITY_DECIMALS, fixed_columns, format_keys, frequency_text, info_column,
-    mapping_quality_text, penalty_text, quality_text, record_line, sample_columns,
+    mapping_quality_text, penalty_text, quality_text, record_line,
 };
 pub use header::{
     FILE_FORMAT, FOREIGN_DIFFERENCE_FILTER_ID, HIDDEN_PARALOG_FILTER_ID, HeaderContig,
@@ -194,10 +196,6 @@ pub struct HetSharedDifferences {
     /// For each of them whose variant read pairs share differences: its index in the run's
     /// sample order and the 1-based positions, ascending. In sample order.
     pub samples: Vec<(u32, Box<[u32]>)>,
-    /// **Beside each entry of `samples`, its variant read pairs' masks over its positions**
-    /// ([`AlleleSharedDifferences::pair_masks`](crate::cohort_observation::AlleleSharedDifferences::pair_masks)),
-    /// which no rule reads. Empty, or as long as `samples`.
-    pub pair_masks: Vec<Box<[u32]>>,
 }
 
 impl VcfRecord {

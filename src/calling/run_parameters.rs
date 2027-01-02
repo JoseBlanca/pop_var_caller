@@ -464,16 +464,14 @@ impl RunParameters {
     ///
     /// When the segments cover a different number of samples than the run has.
     pub fn set_local_inbreeding(&mut self, source: LocalInbreeding) {
-        if let LocalInbreeding::Segments(samples) = &source {
-            assert_eq!(
-                samples.len(),
-                self.inbreeding_coefficient_by_sample.len(),
-                "the segments cover {} samples and the run has {}; they are read by the run's own \
-                 sample index, so the two lists describe different runs",
-                samples.len(),
-                self.inbreeding_coefficient_by_sample.len()
-            );
-        }
+        assert_eq!(
+            source.0.len(),
+            self.inbreeding_coefficient_by_sample.len(),
+            "the segments cover {} samples and the run has {}; they are read by the run's own \
+             sample index, so the two lists describe different runs",
+            source.0.len(),
+            self.inbreeding_coefficient_by_sample.len()
+        );
         self.local_inbreeding = Some(source);
     }
 
@@ -491,12 +489,6 @@ impl RunParameters {
             self.calibration_by_read_group.len()
         );
         self.read_stray = Some(source);
-    }
-
-    /// The read-stray tables, where the run scores under that model.
-    #[must_use]
-    pub fn read_stray(&self) -> Option<&crate::calling::read_stray::ReadStrayParameters> {
-        self.read_stray.as_ref()
     }
 
     /// Each sample's share in each genetic group: one group holding every sample where the

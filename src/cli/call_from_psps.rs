@@ -47,7 +47,7 @@ mod misplacement;
 use thiserror::Error;
 
 use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
-use crate::calling::inference::RunnableCallingLoopConfig;
+use crate::calling::inference::CallingLoopConfig;
 use crate::calling::inference::summarise_condition::SummariseConditionLoop;
 use crate::calling::likelihood::ssr_emission::StutterSubstitutionEmission;
 use crate::cli::calling_run::{self, AdvancedCallingFlags, CallingFlags, CallingRunError};
@@ -717,7 +717,7 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         },
         segmentation,
         numbers.parameters,
-        RunnableCallingLoopConfig::default(),
+        CallingLoopConfig::default(),
         candidate_selection,
         merge_parameters,
     )

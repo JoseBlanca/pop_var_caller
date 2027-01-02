@@ -59,7 +59,7 @@ use std::iter::repeat_n;
 use super::repeat_tract_parameters::{
     TractPrior, TractScoringFits, bundle_candidates, tract_candidates,
 };
-use super::{LocusGenotyper, RunnableCallingLoopConfig};
+use super::{CallingLoopConfig, LocusGenotyper};
 
 /// Which prior one pass scores against — **a value, not a code path**.
 ///
@@ -684,10 +684,7 @@ pub(crate) fn sum_cohort_expected_copies(buffers: CohortSummingBuffers<'_>) {
 ///   [`Ploidy`] and a sample count rather than the product: a `Ploidy` is at least one by
 ///   construction, so the only way to a bad product is a cohort of no samples, and an infinite
 ///   or `NaN` chromosome count is no longer expressible.
-/// - **the threshold must be finite and above zero.**
-///   [`CallingLoopConfig::validate`](super::CallingLoopConfig::validate) already refuses one
-///   that is not, and this is the check that says so where the value is used — the loop is
-///   reachable from tests that build a threshold by hand. `> 0.0` alone refuses zero and `NaN`;
+/// - **the threshold must be finite and above zero.** `> 0.0` alone refuses zero and `NaN`;
 ///   the `is_finite()` half is there for an infinity, which would report every locus settled on
 ///   its first pass.
 #[must_use]
@@ -719,7 +716,7 @@ fn cohort_expected_copies_have_settled(
     assert!(
         threshold.is_finite() && threshold > 0.0,
         "the convergence threshold is a fraction on the frequency scale, so {threshold} is \
-         not one; CallingLoopConfig::validate refuses it where a run sets it"
+         not one"
     );
     // Chromosomes, not samples: it is what puts the movement below on the frequency scale.
     // `u8` widens to `f64` exactly at every value it can hold; `usize` does so up to 2^53, so
@@ -830,7 +827,7 @@ pub(crate) fn run_frequency_loop<SsrEmissionScratch>(
     scratch: &mut CallingScratch<SsrEmissionScratch>,
     genotypes: &GenotypeTableView<'_>,
     model: &dyn GenotypePriorModel,
-    config: &RunnableCallingLoopConfig,
+    config: &CallingLoopConfig,
     reassembly: Option<&TableReassembly<'_>>,
 ) -> FrequencyLoopOutcome {
     let row_count = scratch.row_count();
@@ -2515,7 +2512,7 @@ where
         evidence: &LocusEvidence<'_>,
         parameters: &FrozenParameters<'_>,
         candidates: CandidateAlleles,
-        config: &RunnableCallingLoopConfig,
+        config: &CallingLoopConfig,
         scratch: &mut CallingScratch<Model::Scratch>,
     ) -> LocusInference {
         evidence.assert_matches_locus_and_run(&candidates, parameters);
@@ -2843,7 +2840,7 @@ pub(crate) fn two_allele_site_likelihoods<SsrEmissionScratch>(
     parameters: &FrozenParameters<'_>,
     candidates: &CandidateAlleles,
     prior: &dyn GenotypePriorModel,
-    config: &RunnableCallingLoopConfig,
+    config: &CallingLoopConfig,
     scratch: &mut CallingScratch<SsrEmissionScratch>,
 ) -> crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods {
     evidence.assert_matches_locus_and_run(candidates, parameters);

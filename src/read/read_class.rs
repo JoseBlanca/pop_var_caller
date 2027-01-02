@@ -144,19 +144,6 @@ impl MapqClass {
             MapqClass::Band(mapq / 10)
         }
     }
-
-    /// The MAPQ values this class spans in a read group whose highest is `top_mapq`, inclusive.
-    #[must_use]
-    pub fn span(self, top_mapq: u8) -> (u8, u8) {
-        match self {
-            MapqClass::Top => (top_mapq, top_mapq),
-            MapqClass::Band(band) => {
-                let low = band.saturating_mul(10);
-                let high = low.saturating_add(9).min(top_mapq.saturating_sub(1));
-                (low, high)
-            }
-        }
-    }
 }
 
 /// **A read's class**: its MAPQ class and its mate placement (`read_stray.md` §2).
@@ -223,10 +210,12 @@ impl ReadClassCode {
 
     /// The code of a read group's top class with the mate in place, the class whose stated value
     /// is kept (`read_stray.md` §3.2): what a read prepared without a shape gets at MAPQ 60.
+    #[cfg(test)]
     pub const TOP_IN_PLACE: ReadClassCode = ReadClassCode(Self::TOP_PART * 3);
 
     /// The code of a read group's top class, unpaired: what a test read with no mate and the top
     /// MAPQ gets.
+    #[cfg(test)]
     pub const TOP_UNPAIRED: ReadClassCode = ReadClassCode(Self::TOP_PART * 3 + 2);
 
     /// `class` as a code.
@@ -449,12 +438,6 @@ impl ReadClassSplit {
         self.entries
             .iter()
             .fold(0u32, |sum, entry| sum.saturating_add(entry.mapq_sum))
-    }
-
-    /// The misplacement sums added over every class.
-    #[must_use]
-    pub fn misplacement(&self) -> MisplacementSums {
-        self.entries.iter().map(|entry| entry.misplacement).sum()
     }
 
     /// This split with one more read, of `class` at `mapq` with `ln_placed`, re-rounded — for a
@@ -705,9 +688,6 @@ mod tests {
         assert_eq!(MapqClass::of(70, 70), MapqClass::Top);
         // Bowtie2: top 42, so the band 40 to 49 stops at 41.
         assert_eq!(MapqClass::of(41, 42), MapqClass::Band(4));
-        assert_eq!(MapqClass::Band(4).span(42), (40, 41));
-        assert_eq!(MapqClass::Band(6).span(70), (60, 69));
-        assert_eq!(MapqClass::Top.span(70), (70, 70));
         // Above the top measured on the first pass, and "not available".
         assert_eq!(MapqClass::of(65, 60), MapqClass::Top);
         assert_eq!(MapqClass::of(MAPQ_UNAVAILABLE, 60), MapqClass::Top);
@@ -843,7 +823,6 @@ mod tests {
             .collect();
         assert_eq!(classes, vec![(3, 1, 12), (78, 2, 120)]);
         assert_eq!((split.reads(), split.mapq_sum()), (3, 132));
-        assert_eq!(split.misplacement().likely_misplaced_reads, 1);
 
         // Adding merges a class both sides hold and inserts one only the other side holds.
         let mut sum = split.clone();

@@ -209,6 +209,7 @@ impl GenomeRegions {
     }
 
     /// How many regions there are.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.spans.len()
     }

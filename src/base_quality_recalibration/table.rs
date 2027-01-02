@@ -1014,9 +1014,21 @@ mod tests {
             let class = table_of(|q| if q == 0 { 0.5 } else { 0.006 });
             let all = table_of(|q| if q == 0 { 0.25 } else { 0.002 });
             let corrected = corrected_table(&group, &class, &all);
-            assert!((error(&corrected, 30) - 0.006).abs() < 1e-12, "{}", error(&corrected, 30));
-            assert!((error(&corrected, 5) - 0.75).abs() < 1e-12, "{}", error(&corrected, 5));
-            assert!((error(&corrected, 1) - stated_error(1)).abs() < 1e-12, "{}", error(&corrected, 1));
+            assert!(
+                (error(&corrected, 30) - 0.006).abs() < 1e-12,
+                "{}",
+                error(&corrected, 30)
+            );
+            assert!(
+                (error(&corrected, 5) - 0.75).abs() < 1e-12,
+                "{}",
+                error(&corrected, 5)
+            );
+            assert!(
+                (error(&corrected, 1) - stated_error(1)).abs() < 1e-12,
+                "{}",
+                error(&corrected, 1)
+            );
             assert_eq!(corrected.ln_error(0), 0.0);
         }
 

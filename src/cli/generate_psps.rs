@@ -278,19 +278,6 @@ pub enum GeneratePspsCliError {
         source: ReferenceInfoError,
     },
 
-    /// The reference's FASTA could not be verified against its index.
-    ///
-    /// **Named apart from the read itself** because the read succeeds and the verification
-    /// runs on a second thread: a run reaches this after its contig table is already in hand.
-    #[error("verifying the reference {} against its index", path.display())]
-    ReferenceVerification {
-        /// The FASTA.
-        path: PathBuf,
-        /// What the verification said.
-        #[source]
-        source: ReferenceInfoError,
-    },
-
     /// The ground this walk would cover could not be worked out.
     ///
     /// **Transparent**, so the sentence is the shared one every mode renders: these refusals

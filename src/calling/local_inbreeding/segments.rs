@@ -125,12 +125,6 @@ impl SampleSegments {
         }
     }
 
-    /// Whether calling uses the parameters file's declared coefficient for this sample.
-    #[must_use]
-    pub fn is_declared(&self) -> bool {
-        self.outcome == DECLARED
-    }
-
     /// Whether the decision found no inbred region in the sample.
     #[must_use]
     pub fn is_not_inbred(&self) -> bool {

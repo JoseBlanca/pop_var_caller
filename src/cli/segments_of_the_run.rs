@@ -324,7 +324,7 @@ impl SegmentsOfTheRun {
         if let Some(listing) = untrustworthy_samples_listing(&samples) {
             tracing::warn!("{listing}");
         }
-        LocalInbreeding::Segments(std::sync::Arc::new(
+        LocalInbreeding(std::sync::Arc::new(
             samples.into_iter().map(|it| it.inbreeding).collect(),
         ))
     }

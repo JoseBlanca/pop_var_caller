@@ -58,7 +58,7 @@ fn the_first_pass_reads_calling_s_likelihoods_and_frequency_at_random_mating() {
             &evidence,
             parameters,
             alleles.clone(),
-            &RunnableCallingLoopConfig::default(),
+            &CallingLoopConfig::default(),
             &mut scratch,
         );
         let mut scratch = worker_scratch();
@@ -75,7 +75,7 @@ fn the_first_pass_reads_calling_s_likelihoods_and_frequency_at_random_mating() {
             parameters,
             &alleles,
             &MarginalizedDirichletPrior,
-            &RunnableCallingLoopConfig::default(),
+            &CallingLoopConfig::default(),
             &mut scratch,
         );
         let copies = called_by_the_loop.cohort_expected_copies().copies();
@@ -127,7 +127,7 @@ fn a_fitted_contamination_fraction_moves_the_first_pass_s_likelihoods() {
             parameters,
             &alleles,
             &MarginalizedDirichletPrior,
-            &RunnableCallingLoopConfig::default(),
+            &CallingLoopConfig::default(),
             &mut scratch,
         );
         let row = site.log_likelihoods[2].expect("every sample is callable here");
@@ -175,7 +175,7 @@ fn a_ruled_out_sample_has_no_first_pass_row() {
         &clean,
         &alleles,
         &MarginalizedDirichletPrior,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
     assert!(site.log_likelihoods[0].is_some());
@@ -234,7 +234,7 @@ fn the_first_pass_reads_the_cohort_as_one_group_whatever_the_groups() {
             parameters,
             &alleles,
             &MarginalizedDirichletPrior,
-            &RunnableCallingLoopConfig::default(),
+            &CallingLoopConfig::default(),
             &mut worker_scratch(),
         )
     };
@@ -275,7 +275,7 @@ fn the_first_pass_reads_no_samples_inbreeding_coefficient() {
             &parameters,
             &alleles,
             &MarginalizedDirichletPrior,
-            &RunnableCallingLoopConfig::default(),
+            &CallingLoopConfig::default(),
             &mut worker_scratch(),
         )
     };

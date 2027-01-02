@@ -82,8 +82,8 @@ pub struct SampleEvidenceForOutput {
     /// **Each written allele's shared differences in this sample** — `(written allele,
     /// positions)`, from the merge's
     /// [`SampleSupport::shared_differences`](crate::cohort_observation::SampleSupport::shared_differences)
-    /// renumbered as the locus's table numbers its alleles (`allele` is the written allele),
-    /// with each pair's mask. Empty at most loci.
+    /// renumbered as the locus's table numbers its alleles (`allele` is the written allele).
+    /// Empty at most loci.
     pub shared_differences: Vec<crate::cohort_observation::AlleleSharedDifferences>,
 }
 
@@ -768,8 +768,6 @@ fn het_shared_differences_of(
             // PANIC-FREE: a run's samples are counted in a `u32` everywhere downstream.
             let index = u32::try_from(index).expect("a run's samples are counted in a u32");
             het.samples.push((index, held.positions.clone()));
-            het.pair_masks
-                .push(held.pair_masks.clone().into_boxed_slice());
         }
     }
     het

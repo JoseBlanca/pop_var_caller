@@ -691,7 +691,8 @@ pub struct SequenceObservation {
     /// **Empty wherever the list is**, and on a pair counted at an earlier observation of the
     /// same bases (a pair is listed once per locus). Filled in the walk with the list, for the
     /// share-of-pairs rule (`impl_plan/read_stray_fingerprint.md`, "the share rule"), which was
-    /// measured and removed: no calling rule reads it. Format 1.7.
+    /// measured and removed: no rule reads it, and calling drops it as it takes each record
+    /// (`run::psp_source`, `run::walker`). Format 1.7.
     pub shared_difference_masks: Box<[u32]>,
 }
 

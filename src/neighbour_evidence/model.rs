@@ -121,18 +121,6 @@ impl PerSite {
         }
     }
 
-    /// How many sites it holds.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.starts.len().saturating_sub(1)
-    }
-
-    /// Whether it holds no site.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
     /// Each site's numbers, in order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &[f64]> + '_ {
         self.starts

@@ -97,6 +97,7 @@ impl RecordReadAlleles {
     }
 
     /// One sample's read alleles, in read order.
+    #[cfg(test)]
     #[must_use]
     pub fn of_sample(&self, sample: u32) -> &[SampleReadAllele] {
         let start = self.entries.partition_point(|entry| entry.sample < sample);
