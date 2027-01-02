@@ -335,14 +335,12 @@ quality the ratio of the nearest counted one.
   fitted rate includes the mismatches the read filter excludes.
 - **The parameter fit is unchanged.** It still fits its rates, which it uses for the error-prone
   class, contamination and the allele-frequency spectrum. They no longer set the scale.
-- **Overlapping mates** (built 2026-12-09). Where two mates show the same base, the walk charges
-  the keeper both mates' errors together, each from its own table, and gives it the stated quality
-  its table charges that product (capped at 200); where they disagree, the winner keeps 0.8 of
-  its charged error's Phred value. With identity tables this is the samtools integer rule as
-  before. Summing the stated qualities and looking the sum up once would apply the correction to
-  the pair once instead of to each mate. **Since 2026-12-20 the pair is one read**
-  ([`locus_generation_pileup.md`](locus_generation_pileup.md) §5): the better mate stays, charged
-  by its own table, and the rule above runs only under `PVC_MATE_OVERLAP=sum`.
+- **Overlapping mates.** The pair is one read ([`locus_generation_pileup.md`](locus_generation_pileup.md)
+  §5): the mate charged the smaller error, by its own table, stays. Where the two disagree, the
+  chance that the kept base is the misread one is worked out from the two charged errors, and the
+  kept mate gets the stated quality its table charges that chance. (From 2026-12-09 to 2026-12-20
+  both mates stayed and agreeing ones were charged their errors' product; that code is in commit
+  50d5d9f3.)
 - **The parameters file** moves to format 11 (12 on `principled`, where format 11 had already
   added `[population_structure]`): every run writes the multiplier as 1, `recalibrated`,
   and a file of an earlier format is refused, because its fitted multiplier would count the

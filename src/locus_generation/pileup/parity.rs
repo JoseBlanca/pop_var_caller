@@ -1672,7 +1672,7 @@ fn both_walkers_report_the_same_error_on_the_same_malformed_input() {
             // past it arrive, so a walk that fails first never hands it over; production had no
             // such rule, and its frozen stream is compared with the rule off.
             config: WalkerConfig {
-                clipped_snp_rule: None,
+                clipped_snp_evidence: false,
                 ..WalkerConfig::default()
             },
             reads_with_live_adaptor_boundary: 0,

@@ -1847,19 +1847,6 @@ pub(super) struct OpenPileupRecordTable {
     /// `WalkerConfig::max_record_span`. M11 in
     /// `ia/reviews/pileup_2026-05-11.md`.
     max_record_span: u32,
-    /// **Whether a mate-overlap loser is any pair's worse mate, and not only an indel
-    /// contest's** (`PVC_MATE_OVERLAP=fragment`, and the default rule
-    /// [`FragmentPosterior`](super::MateOverlapRule::FragmentPosterior)).
-    /// Two things in [`process_position`] then change, both because every pair at a position
-    /// now leaves a loser and the better mate is chosen position by position:
-    ///
-    /// - **a record never bars both mates of one pair.** Inside a record several positions
-    ///   wide the pair can lose a different mate at each; barring both would drop the fragment
-    ///   from the record. The first mate barred stays barred and the other stands for the pair;
-    /// - **a mate withdraws what it folded when it is barred**, not only when it next arrives
-    ///   as a contributor: it is out of this position's contributors, so if the record ends
-    ///   here it would otherwise leave its earlier fold beside its mate's.
-    one_read_per_fragment: bool,
     /// **The first base of the region being walked**, or `None` when the table was never
     /// pointed at one (unit tests). Region-scoped: set by
     /// [`begin_region`](Self::begin_region).
@@ -1905,16 +1892,7 @@ impl OpenPileupRecordTable {
             spare: Vec::new(),
             max_record_span,
             region_first_base: None,
-            one_read_per_fragment: false,
         }
-    }
-
-    /// Fold under a mate-overlap rule that leaves one read per fragment
-    /// ([`MateOverlapRule::one_read_per_fragment`](super::MateOverlapRule::one_read_per_fragment)).
-    /// See [`one_read_per_fragment`](Self::one_read_per_fragment).
-    pub fn with_one_read_per_fragment(mut self, one_read_per_fragment: bool) -> Self {
-        self.one_read_per_fragment = one_read_per_fragment;
-        self
     }
 
     /// Point the table at a region beginning at `first_base` (1-based). See
@@ -2771,8 +2749,8 @@ fn fold_read_into_record(
 /// bucket and its `witnessed` extent are recomputed. That is not an optimisation, it is
 /// the correctness argument: a widen changes *which positions the record covers*, not
 /// *what quality evidence a read carried*. `q_sum` in particular encodes decisions the
-/// **walk** took at earlier positions and replayed into the fold — a mate-overlap loser's
-/// zeroed Match, an agree-case keeper's summed BQ — and those live on the `ReadContribution`
+/// **walk** took at earlier positions and replayed into the fold — the quality a disagreement
+/// left the kept mate of an overlapping pair — and those live on the `ReadContribution`
 /// of the position they were taken at, which is long gone by the time a later widen fires.
 /// Recomputing quality here would silently undo every reconciliation made earlier in the
 /// record's footprint, which is exactly the failure spec §5 names: *"forget the replay and
@@ -3481,7 +3459,7 @@ pub(super) fn process_position(
     chrom_id: u32,
     contributors: &[ReadContribution],
     truncated_by_cap: &[u32],
-    // The reads dropped at this position as indel mate-overlap losers — see
+    // The reads dropped at this position as mate-overlap losers — see
     // `OpenPileupRecord::mate_overlap_losers`, which is where they are barred.
     mate_overlap_losers: &[u32],
     active_reads: &ActiveReads,
@@ -3731,9 +3709,7 @@ pub(super) fn process_position(
         spare: _,
         max_record_span: _,
         region_first_base: _,
-        one_read_per_fragment,
     } = open;
-    let one_read_per_fragment = *one_read_per_fragment;
     for key in affected {
         // PANIC-FREE: every key in `affected` was either inserted
         // by `open_new` or returned by `find_overlapping` in the
@@ -3759,31 +3735,35 @@ pub(super) fn process_position(
             if rec.mate_overlap_losers.contains(loser) {
                 continue;
             }
-            if one_read_per_fragment {
-                // See `OpenPileupRecordTable::one_read_per_fragment` for both steps.
-                //
-                // A barred read that has since left the active set has no chain id to
-                // compare, and needs none: its mate can no longer be contested against it.
-                let chain_of = |read_id: u32| {
-                    active_reads
-                        .get_by_read_id(read_id)
-                        .map(|active| active.chain_id)
-                };
-                let chain_id = chain_of(*loser);
-                if chain_id.is_some()
-                    && rec
-                        .mate_overlap_losers
-                        .iter()
-                        .any(|&barred| chain_of(barred) == chain_id)
-                {
-                    continue;
-                }
-                if let Some(previous) = rec.folded_reads.remove(*loser) {
-                    subtract_contribution(
-                        &mut rec.alleles[previous.allele_index].support,
-                        &previous.contribution,
-                    );
-                }
+            // **A record never bars both mates of one pair.** The better mate is chosen position
+            // by position, so inside a record several positions wide the pair can lose a
+            // different mate at each; barring both would drop the fragment from the record. The
+            // first mate barred stays barred and the other stands for the pair.
+            //
+            // A barred read that has since left the active set has no chain id to
+            // compare, and needs none: its mate can no longer be contested against it.
+            let chain_of = |read_id: u32| {
+                active_reads
+                    .get_by_read_id(read_id)
+                    .map(|active| active.chain_id)
+            };
+            let chain_id = chain_of(*loser);
+            if chain_id.is_some()
+                && rec
+                    .mate_overlap_losers
+                    .iter()
+                    .any(|&barred| chain_of(barred) == chain_id)
+            {
+                continue;
+            }
+            // **A mate withdraws what it folded when it is barred**, not only when it next
+            // arrives as a contributor: it is out of this position's contributors, so if the
+            // record ends here it would otherwise leave its earlier fold beside its mate's.
+            if let Some(previous) = rec.folded_reads.remove(*loser) {
+                subtract_contribution(
+                    &mut rec.alleles[previous.allele_index].support,
+                    &previous.contribution,
+                );
             }
             rec.mate_overlap_losers.push(*loser);
         }
@@ -3840,9 +3820,9 @@ pub(super) fn process_position(
             // that could reach in from an earlier anchor. `spans_only_its_anchors` states
             // that condition and proves the equality term by term.
             //
-            // The two BQ rewrites below are why this is a borrow and not a move: they
-            // mutate, and `events_at_pos` belongs to the contributor. A contributor
-            // carrying either one falls back to the cursor, which is the same work as
+            // The BQ rewrite below is why this is a borrow and not a move: it
+            // mutates, and `events_at_pos` belongs to the contributor. A contributor
+            // carrying one falls back to the cursor, which is the same work as
             // before — mate-overlap reconciliation is the case that pays for its own
             // window.
             // **And never for a record on a junction's first base**: its window carries a
@@ -3850,8 +3830,7 @@ pub(super) fn process_position(
             // `events_at_pos` at the record's own position cannot hold — reusing it here
             // would re-fold the carrying read without its insertion and quietly overwrite
             // the observation that had it.
-            let reuse_events_at_pos = !contrib.bq_zero_in_window
-                && contrib.bq_override_at_walker_pos.is_none()
+            let reuse_events_at_pos = contrib.bq_override_at_walker_pos.is_none()
                 && rec_pos == walker_pos
                 && rec_end == walker_pos.saturating_add(1)
                 && junction.is_none_or(|junction| junction.first_base != rec_pos)
@@ -3861,16 +3840,9 @@ pub(super) fn process_position(
             } else {
                 window_of_read(active_read, rec_pos, rec_end, junction)
             };
-            if contrib.bq_zero_in_window {
-                for ev in &mut window_events {
-                    zero_event_bq(ev);
-                }
-            }
             if let Some(override_bq) = contrib.bq_override_at_walker_pos {
-                // S7 mate-overlap math: the agree-case keeper's
-                // walker_pos event carries the summed BQ; the
-                // disagree-case winner's carries the 0.8-scaled
-                // BQ. Apply only at the walker_pos anchor —
+                // The kept mate of a disagreeing pair carries the quality the
+                // disagreement leaves it. Apply only at the walker_pos anchor —
                 // window events at other positions keep cursor-
                 // original BQ.
                 for ev in &mut window_events {
@@ -3941,26 +3913,6 @@ pub(super) struct ProcessOutcome {
     /// Excludes fresh `open_new` calls and re-finds where the
     /// event already fits inside the record's footprint.
     pub widen_count: u64,
-}
-
-/// Zero a `Match` event's `bq_baq` in place; leave indel
-/// `bq_proxy` untouched. Used by the open-record fold when a
-/// contributor is flagged as the match-only mate-overlap loser:
-/// the rule (`pileup_walker.md` §"Mate overlap") zeros the
-/// Match at the overlap *position*, not all events in the
-/// loser's haplotype window. Indels in the same window sit at
-/// different anchors and carry independent evidence.
-///
-/// In today's pipeline the narrowing is invisible — the
-/// haplotype-level `min` in `min_bq_for_read` collapses to 0 via
-/// the zeroed Match regardless. The narrow version is correct
-/// against a wider class of future reductions (median, weighted)
-/// and matches the spec wording. Mi3 in
-/// `ia/reviews/pileup_2026-05-09.md`.
-fn zero_event_bq(ev: &mut ReadEvent) {
-    if let ReadEvent::Match { bq_baq, .. } = ev {
-        *bq_baq = 0;
-    }
 }
 
 fn add_contribution(support: &mut AlleleSupportStats, c: &AlleleSupportStats) {
@@ -4167,22 +4119,11 @@ pub(super) struct ReadContribution {
     /// mate-overlap positions per the spec — not a faithful proxy
     /// for "earlier alignment_start").
     pub mate_role: super::MateRole,
-    /// Set by `resolve_mate_overlap_at_pos` when this contributor
-    /// is the loser of a Match-only mate-overlap. The fold zeroes
-    /// the BQ on every event it pulls from this contributor's
-    /// cursor — equivalent to the eager design's in-place mutation
-    /// of the cloned full-window event list.
-    pub bq_zero_in_window: bool,
-    /// Set by `resolve_mate_overlap_at_pos` (S7) on the surviving
-    /// side of a Match-only mate-overlap pair: the agree-case
-    /// keeper carries the *summed* BQ (capped at 200), and the
-    /// disagree-case winner carries its BQ scaled by 0.8. The fold
-    /// rewrites the BQ on any window event whose anchor is
-    /// walker_pos to this value. Other window-event positions
-    /// keep their cursor-original BQ — the override is per-position,
-    /// matching our per-walker_pos resolution model rather than
-    /// samtools' admission-time mutation of the entire overlap
-    /// region.
+    /// Set by `resolve_mate_overlap_at_pos` on the kept mate of a pair whose mates disagree: the
+    /// quality the disagreement leaves it. The fold rewrites the BQ of a window event whose anchor
+    /// is walker_pos to this value. Other window-event positions keep their cursor-original BQ:
+    /// the override is per-position, matching our per-walker_pos resolution model rather than
+    /// samtools' admission-time mutation of the entire overlap region.
     pub bq_override_at_walker_pos: Option<u8>,
 }
 
@@ -5264,7 +5205,6 @@ mod tests {
                     bq_baq_at_walker_pos: bq,
                     alignment_start: entry.read.alignment_start,
                     mate_role: entry.read.mate_role,
-                    bq_zero_in_window: false,
                     bq_override_at_walker_pos: None,
                 })
             })
@@ -5420,8 +5360,8 @@ mod tests {
     ///
     /// A widen changes which positions the record covers, not what quality evidence a
     /// read carried. `q_sum` in particular encodes decisions the walk took at *earlier*
-    /// positions and replayed into the fold — a mate-overlap loser's zeroed Match, an
-    /// agree-case keeper's summed BQ — and those live on the `ReadContribution` of the
+    /// positions and replayed into the fold — the quality a disagreement left the kept mate
+    /// of an overlapping pair — and those live on the `ReadContribution` of the
     /// position they were taken at, which is gone by the time a later widen fires.
     ///
     /// Here the opener's contribution is stamped with a quality no recomputation could
@@ -6897,65 +6837,6 @@ mod tests {
         assert_eq!(rec.alleles[idx2].support.num_obs, 1);
         // REF + ACT = 2 buckets total.
         assert_eq!(rec.alleles.len(), 2);
-    }
-
-    #[test]
-    fn zero_event_bq_zeros_match_only_preserving_indel_proxies() {
-        // Mate-overlap loser's BQ is zeroed across its haplotype
-        // window. Per `pileup_walker.md` §"Mate overlap", the rule
-        // applies to the Match event at the overlap position — the
-        // loser's *indel* events (which can sit at other positions
-        // in the window) carry independent evidence and must keep
-        // their `bq_proxy`. Today the haplotype-level `min`
-        // collapses to 0 via the zeroed Match regardless, so this is
-        // invisible at output level. Pin the helper's contract here
-        // so a future change to `min_bq_for_read`'s reduction (e.g.
-        // median or weighted) cannot silently corrupt indel BQ
-        // proxies. Mi3 in `ia/reviews/pileup_2026-05-09.md`.
-        let mut m = ReadEvent::Match {
-            ref_pos: 100,
-            base: b'A',
-            bq_baq: 25,
-        };
-        zero_event_bq(&mut m);
-        match m {
-            ReadEvent::Match { bq_baq, .. } => {
-                assert_eq!(bq_baq, 0, "Match BQ must be zeroed on the overlap loser");
-            }
-            _ => panic!("Match shape must survive zeroing"),
-        }
-
-        let mut ins = ReadEvent::Insertion {
-            anchor_ref_pos: 130,
-            seq: vec![b'A', b'C'],
-            bq_proxy: 25,
-        };
-        zero_event_bq(&mut ins);
-        match ins {
-            ReadEvent::Insertion { bq_proxy, .. } => {
-                assert_eq!(
-                    bq_proxy, 25,
-                    "Insertion bq_proxy must survive — the indel sits at a different anchor than the overlap",
-                );
-            }
-            _ => panic!("Insertion shape must survive zeroing"),
-        }
-
-        let mut del = ReadEvent::Deletion {
-            anchor_ref_pos: 130,
-            deleted_len: 3,
-            bq_proxy: 25,
-        };
-        zero_event_bq(&mut del);
-        match del {
-            ReadEvent::Deletion { bq_proxy, .. } => {
-                assert_eq!(
-                    bq_proxy, 25,
-                    "Deletion bq_proxy must survive — the indel sits at a different anchor than the overlap",
-                );
-            }
-            _ => panic!("Deletion shape must survive zeroing"),
-        }
     }
 
     // --- M18: subtract_contribution direct unit tests -----------

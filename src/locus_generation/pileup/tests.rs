@@ -31,7 +31,7 @@ use super::WalkerConfig;
 use super::run;
 use crate::fasta::{ChromRefFetchError, MultiChromRefFetcher};
 use crate::locus_generation::{ReadWitness, SequenceObservation, WitnessedLocusPositions};
-use crate::types::{ReadGroupId, SummedLogError};
+use crate::types::ReadGroupId;
 
 // ---------------------------------------------------------------------
 // MockFasta
@@ -216,20 +216,6 @@ impl Locus {
 }
 
 /// Drive `run` on a fixed input list, collecting the emitted loci.
-/// [`drive_walker`] under the mate-overlap rule in force until 2026-12-20
-/// (`PVC_MATE_OVERLAP=sum`, [`MateOverlapRule::SummedPair`](super::MateOverlapRule)), which the
-/// tests of that rule's arithmetic still exercise.
-pub fn drive_walker_under_the_sum_rule(
-    reads: Vec<PreparedRead>,
-    ref_fetcher: MockFasta,
-) -> Vec<Locus> {
-    let config = WalkerConfig {
-        mate_overlap: super::MateOverlapRule::SummedPair,
-        ..WalkerConfig::default()
-    };
-    drive_walker_with_config(reads, ref_fetcher, &config).0
-}
-
 pub fn drive_walker(reads: Vec<PreparedRead>, ref_fetcher: MockFasta) -> Vec<Locus> {
     drive_walker_with_summary(reads, ref_fetcher).0
 }
@@ -993,212 +979,16 @@ fn mate_overlap_bq_tie_prefers_first_mate_not_earlier_position() {
     // even though both have alignment_start = 1, to make sure the
     // tie-break is decided by `MateRole::FirstOfPair` rather than
     // by stream order or alignment_start.
-    let records = drive_walker_under_the_sum_rule(vec![m_second, m_first], fa);
+    let records = drive_walker(vec![m_second, m_first], fa);
     let rec = &records[0];
-    assert_eq!(rec.reference_observation().num_obs, 2);
-    // Kept mate's contribution = max(ln_BQ(Q=30), -2.0) ≈ -2.0.
-    // Zeroed mate contributes max(ln(1)=0, -10.0) = 0.
-    // Sum ≈ -2.0. If the tie-break wrongly kept mate 2, sum would
-    // be max(0, -10.0) + max(ln_BQ, -2.0) ≈ -2.0 too — but the
-    // distinguishable case here is the chain id count: kept
-    // mate's bq is non-zero, ln_q ≈ -2.0; loser's ln_q = 0 from
-    // its zeroed BQ AND -10 mq, so its contribution to q_sum = 0.
-    // Net q_sum ≈ -2.0, NOT ≈ -10.0 (which would be the case if
-    // the tie-break wrongly kept mate 2).
+    assert_eq!(rec.reference_observation().num_obs, 1);
+    // The kept mate's contribution is max(ln_BQ(Q=30) ≈ -6.9, its mq_log_err): -2.0 for the first
+    // mate, -6.9 for the second.
     assert!(
         rec.reference_observation().q_sum.nats() > -3.0
             && rec.reference_observation().q_sum.nats() < -1.0,
         "q_sum ≈ -2.0 (first mate kept); got {}",
         rec.reference_observation().q_sum
-    );
-}
-
-#[test]
-fn mate_overlap_zeroes_lower_bq_contribution() {
-    // Two paired mates overlapping at the same position with
-    // different BAQ-capped BQs. Match-only agree case under S7:
-    // keeper carries the *summed* BQ (capped at 200), other is
-    // zeroed. Both mates still count as observations.
-    //
-    // Mate 1 at pos 1, BQ=30, length 3.
-    // Mate 2 at pos 1, BQ=10, length 3 (overlapping).
-    let fa = MockFasta::new("ACG");
-    let (m1, mut m2) = paired_snp_reads("p", 1, 1, b"ACG", &[30; 3]);
-    m2.bq_baq = vec![10; 3];
-    let records = drive_walker_under_the_sum_rule(vec![m1, m2], fa);
-    let rec = &records[0];
-    assert_eq!(rec.reference_observation().num_obs, 2, "both mates count");
-    // q_sum at default mq_log_err = -3.0:
-    //   keeper: max(ln_perr(40), -3.0) = -3.0  (MQ dominates)
-    //   other:  max(ln(1)=0, -3.0)     = 0
-    //   sum ≈ -3.0
-    // (the BQ-summing change from S7 is invisible here because MQ
-    // dominates; tests at low MQ_log_err pin the BQ math directly).
-    assert!(
-        rec.reference_observation().q_sum.nats() > -4.0
-            && rec.reference_observation().q_sum.nats() < -2.0,
-        "expected q_sum ≈ -3 (MQ-dominated), got {}",
-        rec.reference_observation().q_sum
-    );
-}
-
-#[test]
-fn mate_overlap_agree_keeper_carries_summed_bq() {
-    // S7 agree case: when both mates' bases agree at walker_pos,
-    // the surviving observation carries the *sum* of BQs (not the
-    // higher mate's BQ as the original walker did). To make BQ
-    // dominate q_sum so the change is observable, set a strongly-
-    // negative mq_log_err so MQ never wins the max.
-    let fa = MockFasta::new("A");
-    let make = |is_first: bool, bq: u8| PreparedRead {
-        ln_placed: 0.0,
-        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
-        differences: Vec::new(),
-        shift_lowered: Vec::new(),
-        chrom_id: 0,
-        alignment_start: 1,
-        alignment_end: 1,
-        cigar: vec![CigarOp::Match(1)],
-        seq: b"A".to_vec(),
-        bq_baq: vec![bq],
-        mq_log_err: -100.0,
-        is_reverse_strand: false,
-        qname: Arc::from("p"),
-        mate_role: if is_first {
-            MateRole::FirstOfPair
-        } else {
-            MateRole::SecondOfPair
-        },
-        mate: crate::read::read_class::MateGeometry::Unpaired,
-        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
-        adaptor_boundary: None,
-        read_group: ReadGroupId(0),
-
-        mapq: 60,
-    };
-    let m1 = make(true, 20);
-    let m2 = make(false, 20);
-    let records = drive_walker_under_the_sum_rule(vec![m1, m2], fa);
-    assert_eq!(records.len(), 1);
-    let rec = &records[0];
-    assert_eq!(rec.reference_observation().num_obs, 2);
-    // Combined BQ = 40. ln_perr(40) = -40 * ln(10) / 10 ≈ -9.21.
-    // Keeper contribution: max(-9.21, -100) = -9.21.
-    // Other contribution: max(ln_perr(0)=0, -100) = 0.
-    // Total q_sum ≈ -9.21. Pre-S7 (Q=20 unsummed): ≈ -4.61.
-    let q = rec.reference_observation().q_sum.nats();
-    assert!(
-        q < -8.5 && q > -10.0,
-        "q_sum should reflect summed BQ (≈ ln_perr(40) ≈ -9.21), got {q}",
-    );
-}
-
-#[test]
-fn mate_overlap_agree_combined_bq_caps_at_200() {
-    // S7 agree case: the combined BQ is clamped to samtools'
-    // MPLP cap of 200 (htslib/sam.c:5919-5921). 150 + 100 = 250
-    // → capped at 200.
-    let fa = MockFasta::new("A");
-    let make = |is_first: bool, bq: u8| PreparedRead {
-        ln_placed: 0.0,
-        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
-        differences: Vec::new(),
-        shift_lowered: Vec::new(),
-        chrom_id: 0,
-        alignment_start: 1,
-        alignment_end: 1,
-        cigar: vec![CigarOp::Match(1)],
-        seq: b"A".to_vec(),
-        bq_baq: vec![bq],
-        mq_log_err: -100.0,
-        is_reverse_strand: false,
-        qname: Arc::from("p"),
-        mate_role: if is_first {
-            MateRole::FirstOfPair
-        } else {
-            MateRole::SecondOfPair
-        },
-        mate: crate::read::read_class::MateGeometry::Unpaired,
-        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
-        adaptor_boundary: None,
-        read_group: ReadGroupId(0),
-
-        mapq: 60,
-    };
-    let m1 = make(true, 150);
-    let m2 = make(false, 100);
-    let records = drive_walker_under_the_sum_rule(vec![m1, m2], fa);
-    let q = records[0].reference_observation().q_sum.nats();
-    // ln_perr(200) ≈ -46.05. Without the cap it would be
-    // ln_perr(250) ≈ -57.56.
-    assert!(
-        q < -45.0 && q > -47.0,
-        "q_sum should reflect cap-200 (≈ -46.05), got {q}",
-    );
-}
-
-#[test]
-fn mate_overlap_disagree_winner_bq_scaled_by_0_8() {
-    // S7 disagree case: when mate bases disagree, the higher-BQ
-    // mate keeps its BQ scaled by 0.8 (samtools' "we trust this
-    // less" haircut at htslib/sam.c:5927); the loser is zeroed.
-    let fa = MockFasta::new("A");
-    let make = |is_first: bool, base: u8, bq: u8| PreparedRead {
-        ln_placed: 0.0,
-        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
-        differences: Vec::new(),
-        shift_lowered: Vec::new(),
-        chrom_id: 0,
-        alignment_start: 1,
-        alignment_end: 1,
-        cigar: vec![CigarOp::Match(1)],
-        seq: vec![base],
-        bq_baq: vec![bq],
-        mq_log_err: -100.0,
-        is_reverse_strand: false,
-        qname: Arc::from("p"),
-        mate_role: if is_first {
-            MateRole::FirstOfPair
-        } else {
-            MateRole::SecondOfPair
-        },
-        mate: crate::read::read_class::MateGeometry::Unpaired,
-        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
-        adaptor_boundary: None,
-        read_group: ReadGroupId(0),
-
-        mapq: 60,
-    };
-    // Mate 1 has REF "A" with higher BQ → winner. Mate 2 has SNP
-    // "G" with lower BQ → loser, zeroed.
-    let m1 = make(true, b'A', 30);
-    let m2 = make(false, b'G', 20);
-    let records = drive_walker_under_the_sum_rule(vec![m1, m2], fa);
-    let rec = &records[0];
-    let ref_allele = rec
-        .observations
-        .iter()
-        .find(|a| a.bases.as_ref() == b"A")
-        .expect("REF allele present");
-    let snp_allele = rec
-        .observations
-        .iter()
-        .find(|a| a.bases.as_ref() == b"G")
-        .expect("SNP allele present");
-    assert_eq!(ref_allele.num_obs, 1);
-    assert_eq!(snp_allele.num_obs, 1);
-    // Winner BQ = (30 * 0.8) as u8 = 24. ln_perr(24) ≈ -5.53.
-    // Pre-S7 (Q=30 unscaled): ≈ -6.91.
-    let q_ref = ref_allele.q_sum.nats();
-    assert!(
-        q_ref < -5.0 && q_ref > -6.0,
-        "REF allele q_sum should reflect scaled BQ=24 (≈ -5.53), got {q_ref}",
-    );
-    // Loser BQ zeroed → ln_perr(0) = 0 → max(0, -100) = 0.
-    assert_eq!(
-        snp_allele.q_sum,
-        SummedLogError::NONE,
-        "SNP allele's BQ was zeroed; q_sum should be 0",
     );
 }
 
@@ -2512,15 +2302,8 @@ fn the_walks_summary_counts_the_spliced_read_and_the_positions_it_was_blind_over
 }
 
 // ---------------------------------------------------------------------
-// One fragment, one read (`MateOverlapRule`; the default is `FragmentPosterior`)
+// One fragment, one read
 // ---------------------------------------------------------------------
-
-fn one_read_per_fragment(rule: super::MateOverlapRule) -> WalkerConfig {
-    WalkerConfig {
-        mate_overlap: rule,
-        ..WalkerConfig::default()
-    }
-}
 
 /// Two mates covering one base, with a mapping error too small to mask the base quality.
 fn mates_at_one_base(bases: (u8, u8), qualities: (u8, u8)) -> Vec<PreparedRead> {
@@ -2536,55 +2319,32 @@ fn phred_to_nats(phred: f64) -> f64 {
     -phred / 10.0 * std::f64::consts::LN_10
 }
 
-/// The defect the rule corrects, stated first under the rule in force until 2026-12-20
-/// (`PVC_MATE_OVERLAP=sum`): mates at Phred 25 and 30 leave two reads carrying Phred 55 between
-/// them, which calling reads as two independent reads at Phred 27.5.
-#[test]
-fn under_the_sum_rule_agreeing_overlapping_mates_count_as_two_reads() {
-    let (records, _) = drive_walker_with_config(
-        mates_at_one_base((b'A', b'A'), (25, 30)),
-        MockFasta::new("A"),
-        &one_read_per_fragment(super::MateOverlapRule::SummedPair),
-    );
-    let reference = records[0].reference_observation();
-    assert_eq!(reference.num_obs, 2);
-    assert!((reference.q_sum.nats() - phred_to_nats(55.0)).abs() < 0.01);
-    assert_eq!(reference.chain_ids.len(), 1);
-}
-
 #[test]
 fn agreeing_overlapping_mates_count_as_one_read_at_the_better_quality() {
-    for rule in [
-        super::MateOverlapRule::Fragment,
-        super::MateOverlapRule::FragmentPosterior,
-    ] {
-        let (records, summary) = drive_walker_with_config(
-            mates_at_one_base((b'A', b'A'), (25, 30)),
-            MockFasta::new("A"),
-            &one_read_per_fragment(rule),
-        );
-        assert_eq!(records.len(), 1);
-        let reference = records[0].reference_observation();
-        assert_eq!(reference.num_obs, 1, "{rule:?}: one fragment, one read");
-        assert!(
-            (reference.q_sum.nats() - phred_to_nats(30.0)).abs() < 0.01,
-            "{rule:?}: the better mate's own quality, got {}",
-            reference.q_sum
-        );
-        assert_eq!(reference.chain_ids.len(), 1);
-        assert_eq!(summary.mate_overlap_positions, 1);
-    }
+    let (records, summary) = drive_walker_with_summary(
+        mates_at_one_base((b'A', b'A'), (25, 30)),
+        MockFasta::new("A"),
+    );
+    assert_eq!(records.len(), 1);
+    let reference = records[0].reference_observation();
+    assert_eq!(reference.num_obs, 1, "one fragment, one read");
+    assert!(
+        (reference.q_sum.nats() - phred_to_nats(30.0)).abs() < 0.01,
+        "the better mate's own quality, got {}",
+        reference.q_sum
+    );
+    assert_eq!(reference.chain_ids.len(), 1);
+    assert_eq!(summary.mate_overlap_positions, 1);
 }
 
 /// **With a measured recalibration table the overlap rule combines the errors the table
 /// charges, not the stated qualities** (`base_quality_recalibration.md` §3.4). Both mates carry
 /// a table that charges every quality 8 Phred units worse than it states.
 ///
-/// - Agreeing mates stated at Phred 30 are charged Phred 22 each, so under the sum rule the pair
-///   is charged Phred 44. Summing the stated qualities first would charge it 60 − 8 = 52.
-/// - Disagreeing mates stated at 20 and 35: the better one is charged Phred 27, and keeps 0.8
-///   of that, 21.6, which the table can charge as 21. Taking 0.8 of the stated 35 first would
-///   charge it 28 − 8 = 20.
+/// - Agreeing mates stated at 25 and 30 leave one read, charged Phred 22, the better mate's.
+/// - Disagreeing mates stated at 20 and 35 are charged Phred 12 and 27, so the better one is the
+///   misread one with chance 0.029, Phred 15.4, which the table can charge as 15. Working from the
+///   stated qualities would give Phred 15.2, and the table would then charge the quality 15 as 7.
 ///
 /// (Added by the review of the tests of 2026-12-25: every walk in the tests ran with the table
 /// that changes nothing, so the rule reading that table in place of each read's own passed.)
@@ -2603,28 +2363,20 @@ fn overlapping_mates_are_combined_by_the_errors_their_table_charges() {
         mates
     };
 
-    let (records, _) = drive_walker_with_config(
-        mates((b'A', b'A'), (30, 30)),
-        MockFasta::new("A"),
-        &one_read_per_fragment(super::MateOverlapRule::SummedPair),
-    );
+    let records = drive_walker(mates((b'A', b'A'), (25, 30)), MockFasta::new("A"));
     let reference = records[0].reference_observation();
-    assert_eq!(reference.num_obs, 2);
+    assert_eq!(reference.num_obs, 1);
     assert!(
-        (reference.q_sum.nats() - phred_to_nats(44.0)).abs() < 0.01,
+        (reference.q_sum.nats() - phred_to_nats(22.0)).abs() < 0.01,
         "agreeing: got {}",
         reference.q_sum
     );
 
-    let (records, _) = drive_walker_with_config(
-        mates((b'C', b'A'), (20, 35)),
-        MockFasta::new("A"),
-        &one_read_per_fragment(super::MateOverlapRule::Fragment),
-    );
+    let records = drive_walker(mates((b'C', b'A'), (20, 35)), MockFasta::new("A"));
     let reference = records[0].reference_observation();
     assert_eq!(reference.num_obs, 1);
     assert!(
-        (reference.q_sum.nats() - phred_to_nats(21.0)).abs() < 0.01,
+        (reference.q_sum.nats() - phred_to_nats(15.0)).abs() < 0.01,
         "disagreeing: got {}",
         reference.q_sum
     );
@@ -2633,10 +2385,9 @@ fn overlapping_mates_are_combined_by_the_errors_their_table_charges() {
 /// The better mate is the second one here, so the choice is by quality and not by mate order.
 #[test]
 fn disagreeing_overlapping_mates_leave_no_observation_of_the_losing_base() {
-    let (records, _) = drive_walker_with_config(
+    let records = drive_walker(
         mates_at_one_base((b'C', b'A'), (20, 35)),
         MockFasta::new("A"),
-        &one_read_per_fragment(super::MateOverlapRule::Fragment),
     );
     let locus = &records[0];
     assert_eq!(
@@ -2645,26 +2396,18 @@ fn disagreeing_overlapping_mates_leave_no_observation_of_the_losing_base() {
         "only the better mate's base: {:?}",
         locus.observations
     );
-    let reference = locus.reference_observation();
-    assert_eq!(reference.num_obs, 1);
-    // 0.8 of Phred 35 is Phred 28.
-    assert!(
-        (reference.q_sum.nats() - phred_to_nats(28.0)).abs() < 0.01,
-        "got {}",
-        reference.q_sum
-    );
+    assert_eq!(locus.reference_observation().num_obs, 1);
 }
 
-/// Under `fragment-posterior` a disagreement is worth what two independent misread chances
+/// A disagreement is worth what two independent misread chances
 /// make it: nothing between two equal mates, nearly the better mate's quality less the other's
 /// when they differ a lot.
 #[test]
 fn a_disagreeing_pair_is_charged_the_chance_that_the_kept_base_is_the_misread_one() {
     let kept_quality = |qualities: (u8, u8)| {
-        let (records, _) = drive_walker_with_config(
+        let records = drive_walker(
             mates_at_one_base((b'A', b'C'), qualities),
             MockFasta::new("A"),
-            &one_read_per_fragment(super::MateOverlapRule::FragmentPosterior),
         );
         let locus = &records[0];
         assert_eq!(locus.observations.len(), 1, "{:?}", locus.observations);
@@ -2694,11 +2437,7 @@ fn a_pair_whose_better_mate_changes_inside_a_record_still_leaves_one_observation
     second.bq_baq[3] = 20;
     first.bq_baq[4] = 10; // position 5: the second mate wins
     second.bq_baq[4] = 40;
-    let (records, _) = drive_walker_with_config(
-        vec![deletion, first, second],
-        MockFasta::new("AAAATTTGG"),
-        &one_read_per_fragment(super::MateOverlapRule::Fragment),
-    );
+    let records = drive_walker(vec![deletion, first, second], MockFasta::new("AAAATTTGG"));
     let anchor = records
         .iter()
         .find(|r| r.anchor() == 4)
@@ -2726,11 +2465,7 @@ fn a_mate_that_loses_at_a_records_last_position_withdraws_what_it_folded() {
     let (_, mut second) = paired_snp_reads("pair", 7, 7, b"TGG", &[40; 3]);
     first.alignment_end = 7;
     second.alignment_end = 9;
-    let (records, _) = drive_walker_with_config(
-        vec![deletion, first, second],
-        MockFasta::new("AAAATTTGG"),
-        &one_read_per_fragment(super::MateOverlapRule::Fragment),
-    );
+    let records = drive_walker(vec![deletion, first, second], MockFasta::new("AAAATTTGG"));
     let anchor = records
         .iter()
         .find(|r| r.anchor() == 4)
@@ -2757,11 +2492,7 @@ fn equal_disagreeing_mates_keep_the_first_mates_base_in_either_stream_order() {
         if reversed {
             reads.reverse();
         }
-        let (records, _) = drive_walker_with_config(
-            reads,
-            MockFasta::new("A"),
-            &one_read_per_fragment(super::MateOverlapRule::FragmentPosterior),
-        );
+        let records = drive_walker(reads, MockFasta::new("A"));
         let locus = &records[0];
         assert_eq!(
             locus.observations.len(),

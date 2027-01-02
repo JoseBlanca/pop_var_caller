@@ -70,7 +70,6 @@ const SWITCHES: &[(&str, Takes)] = &[
     ("PVC_DETERMINISM_CHILD", Takes::Anything),
     ("PVC_DETERMINISM_PARENT", Takes::Anything),
     ("PVC_DUMP_READ_WEIGHTS", Takes::Anything),
-    ("PVC_EXP_PARTIAL", Takes::Words(&["0", "1"])),
     ("PVC_FAST_COLUMN", Takes::Words(&["0", "1"])),
     (
         "PVC_FOREIGN_GATE",
@@ -84,10 +83,6 @@ const SWITCHES: &[(&str, Takes)] = &[
     ("PVC_INDEL_READ_END", Takes::ReadBy(indel_read_end)),
     ("PVC_INDEL_READ_END_LOG", Takes::Anything),
     ("PVC_JOINT_FIT_TRACE", Takes::Anything),
-    (
-        "PVC_MATE_OVERLAP",
-        Takes::Words(&["", "sum", "fragment", "fragment-posterior"]),
-    ),
     (
         "PVC_MIN_MAPQ",
         Takes::Whole {
@@ -127,19 +122,6 @@ const SWITCHES: &[(&str, Takes)] = &[
         },
     ),
     ("PVC_SHIFT_RESTORE", ON_OR_OFF),
-    (
-        "PVC_SOFTCLIP",
-        Takes::Words(&["on", "1", "off", "0", "capped"]),
-    ),
-    ("PVC_SOFTCLIP_ENDS", Takes::Words(&["five", "both"])),
-    (
-        "PVC_SOFTCLIP_MIN_MATCH",
-        Takes::Whole {
-            from: 0,
-            to: 1_000_000,
-            or_nothing: false,
-        },
-    ),
 ];
 
 /// **Variables under the same prefix that the project's own scripts keep for themselves**: the
@@ -349,7 +331,7 @@ mod tests {
             ("PVC_MIN_MAPQ", "300", "a whole number from 0 to 255"),
             ("PVC_READ_STRAY", "yes", "nothing, `on`, `off`"),
             ("PVC_INDEL_READ_END", "reed", "names no setting"),
-            ("PVC_EXP_PARTIAL", "off", "`0`, `1`"),
+            ("PVC_SHIFT_RESTORE", "yes", "`on`, `off`"),
         ] {
             let refused = check(&set(&[(name, value)]))
                 .expect_err(&format!("{name}={value} must be refused"));
@@ -404,9 +386,6 @@ mod tests {
             ("PVC_INDEL_READ_END", "off"),
             ("PVC_INDEL_READ_END_LOG", "each"),
             ("PVC_MIN_MAPQ", "5"),
-            ("PVC_MATE_OVERLAP", "fragment-posterior"),
-            ("PVC_MATE_OVERLAP", "fragment"),
-            ("PVC_MATE_OVERLAP", "sum"),
             ("PVC_CLIP_MISMATCH", "confirmed"),
             ("PVC_SHIFT_REACH", "60"),
             ("PVC_SHIFT_REACH", "2000"),
@@ -418,8 +397,6 @@ mod tests {
             ("PVC_FOREIGN_GATE", "0.5"),
             ("PVC_FOREIGN_SHARE", "nocall"),
             ("PVC_AUTOZYGOSITY_PRIOR", "not_inbred"),
-            ("PVC_SOFTCLIP", "capped"),
-            ("PVC_SOFTCLIP_ENDS", "five"),
             ("PVC_JOINT_FIT_TRACE", "/some/where.tsv"),
             (
                 "NG_TRACT_DISCOVERY",
@@ -463,7 +440,7 @@ mod tests {
     /// (review `coverage_and_remainder_2026-12-24.md`): an infinite prior, which
     /// `read::shift_check::shift_prior_of` refuses with a panic at the first read prepared; `-0`,
     /// which the table read as the whole number 0 and `PVC_MIN_MAPQ`'s reader, parsing a `u8`,
-    /// stopped on, and `PVC_SOFTCLIP_MIN_MATCH`'s, parsing a `usize`, read as unset (1, not 0).
+    /// stopped on.
     /// And the three shift switches read an empty value as unset, which the table refused.
     #[test]
     fn the_table_reads_a_value_as_its_switch_does() {
@@ -471,7 +448,6 @@ mod tests {
             ("PVC_SHIFT_PRIOR_PHRED", "inf"),
             ("PVC_SHIFT_PRIOR_PHRED", "1e999"),
             ("PVC_MIN_MAPQ", "-0"),
-            ("PVC_SOFTCLIP_MIN_MATCH", "-0"),
         ] {
             assert!(
                 check(&set(&[(name, value)])).is_err(),
