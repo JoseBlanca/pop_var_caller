@@ -63,8 +63,9 @@
 //! - every other class's chance is its fitted rate less `φ`, and **never below the aligner's own
 //!   stated value** at the class's middle MAPQ; the top class with its mate in place keeps the
 //!   stated value;
-//! - a class with fewer than [`MIN_CLASS_READS`] reads borrows the rate of its MAPQ class over
-//!   every mate placement, then of the sample's read groups pooled; failing both it is absent.
+//! - a class with fewer than [`MIN_CLASS_READS`] reads borrows the rate of the same class over the
+//!   sample's read groups, then of its MAPQ class over every mate placement; failing both it is
+//!   absent.
 //!
 //! # Classes
 //!
@@ -1095,10 +1096,12 @@ pub fn table_of(
             let over_groups = pooled(sample.iter().map(|f| f.classes[k]));
             let chosen = if fit.reads_seen >= MIN_CLASS_READS {
                 Some((fit, ClassWarrant::Fitted))
+            } else if fit.reads > 0.0 && over_groups.reads_seen >= MIN_CLASS_READS {
+                // The same class in the sample's other read groups before the other mate placement
+                // in this one: where the mate lies moves the rate far more than the lane does.
+                Some((over_groups, ClassWarrant::PooledOverReadGroups))
             } else if fit.reads > 0.0 && over_mates.reads_seen >= MIN_CLASS_READS {
                 Some((over_mates, ClassWarrant::PooledOverMates))
-            } else if fit.reads > 0.0 && over_groups.reads_seen >= MIN_CLASS_READS {
-                Some((over_groups, ClassWarrant::PooledOverReadGroups))
             } else {
                 None
             };
@@ -1389,7 +1392,47 @@ pub fn sites_of_a_sample(read_groups: &[&SampledSites]) -> Option<Vec<FitSite>> 
     }
     // A walk offers no site without reads.
     out.retain(|site| !site.reads.is_empty());
+    if read_groups.len() > 1 {
+        out.iter_mut().for_each(share_the_base_errors);
+    }
     Some(out)
+}
+
+/// **Give every read group's reads of one class at a site the same base error: the mean over all of
+/// them**, as the reads of a class within one read group already share theirs
+/// ([`add_class_reads`]).
+///
+/// With each read group's own mean, the rates depended on how the sample's reads were divided: a
+/// lone read has its own error, so a low-quality misread explained itself, where among 17 reads
+/// it counts as misplaced. The tomato SRS3394685 at 17 reads a position had a floor of 6.4 in
+/// 10,000 in one read group and 0.8 to 3.1 in eight, and gained 278 heterozygous SNPs.
+fn share_the_base_errors(site: &mut FitSite) {
+    // A site has a handful of entries, by read group and then class.
+    for at in 0..site.reads.len() {
+        let class = site.reads[at].1.class;
+        let of_the_class = |(_, r): &&(usize, ClassReads)| r.class == class;
+        if site.reads[..at].iter().any(|entry| of_the_class(&entry)) {
+            continue;
+        }
+        if site.reads[at + 1..]
+            .iter()
+            .any(|entry| of_the_class(&entry))
+        {
+            let (sum, reads) = site.reads[at..].iter().filter(of_the_class).fold(
+                (0.0, 0.0),
+                |(sum, reads), (_, r)| {
+                    let n = f64::from(r.reference + r.alternative);
+                    (sum + r.error * n, reads + n)
+                },
+            );
+            for (_, r) in site.reads[at..]
+                .iter_mut()
+                .filter(|(_, r)| r.class == class)
+            {
+                r.error = sum / reads;
+            }
+        }
+    }
 }
 
 /// **Add one observation's reads to a sample's reads by read group and class** at a two-allele
@@ -2011,7 +2054,91 @@ mod tests {
         );
     }
 
-    /// A thin class borrows its MAPQ class over the mate placements, then over the read groups;
+    /// **The sites of a sample split into read groups teach the same rate as its reads together**:
+    /// every read group's reads of a class at a site get the class's mean base error over the sample.
+    /// 20 reads at each alternative homozygote, one in 50 sites with a low-quality reference read:
+    /// with its own error that read explained itself in its read group of two, and the rates of the
+    /// ten read groups came out below the rate of one.
+    #[test]
+    fn the_base_error_of_a_class_is_the_sample_s_however_its_reads_are_split() {
+        let top = class_index(TOP_MAPQ_PART, IN_PLACE);
+        let sampled = |read_groups: usize| {
+            let mut sample = SiteSample::default();
+            for i in 0..5_000_u64 {
+                let mut reads: Vec<(usize, ClassReads)> = Vec::new();
+                for group in 0..read_groups {
+                    let held = 20 / read_groups as u32;
+                    let low_quality = i % 50 == 0 && group as u64 == (i / 50) % read_groups as u64;
+                    let reference = u32::from(low_quality);
+                    reads.push((
+                        group,
+                        ClassReads {
+                            class: top,
+                            reference,
+                            alternative: held - reference,
+                            // The mean over its reads: one at 0.01, the others at 0.0001.
+                            error: (f64::from(reference) * 0.01
+                                + f64::from(held - reference) * 1e-4)
+                                / f64::from(held),
+                        },
+                    ));
+                }
+                sample.offer(
+                    splitmix64(i),
+                    FitSite {
+                        prior: SitePrior::Shared,
+                        reads,
+                        weight: 1.0,
+                    },
+                );
+            }
+            let of_each = sample.finish(read_groups);
+            let lent: Vec<&SampledSites> = of_each.iter().collect();
+            sites_of_a_sample(&lent).expect("one sample's sites")
+        };
+        let one = sampled(1);
+        let ten = sampled(10);
+        for (one, ten) in one.iter().zip(&ten) {
+            for (_, r) in &ten.reads {
+                assert!((r.error / one.reads[0].1.error - 1.0).abs() < 1e-9);
+            }
+        }
+        let group = ReadGroupToFit {
+            mapqs: MapqSpan::up_to(60),
+            paired: true,
+        };
+        let rate = |sites: &[FitSite], read_groups: usize| {
+            let fits = fit_own_reads(sites, &vec![group; read_groups], 1.0 / 3.0);
+            let (reads, misplaced) = fits.iter().fold((0.0, 0.0), |(r, m), fit| {
+                (r + fit.classes[top].reads, m + fit.classes[top].misplaced)
+            });
+            misplaced / reads
+        };
+        let (of_one, of_ten) = (rate(&one, 1), rate(&ten, 10));
+        assert!(of_one > 1e-4, "{of_one}");
+        assert!((of_ten / of_one - 1.0).abs() < 0.05, "{of_ten} {of_one}");
+    }
+
+    /// **A thin class borrows from the same class in the sample's other read groups before it
+    /// borrows from its own read group's other mate placement**: reads whose mate is elsewhere are
+    /// misplaced several times as often, in every lane.
+    #[test]
+    fn a_thin_class_borrows_the_same_class_of_the_sample_first() {
+        let top = class_index(TOP_MAPQ_PART, IN_PLACE);
+        let (in_place, elsewhere) = (class_index(3, IN_PLACE), class_index(3, 1));
+        let lane = fit_with(&[
+            (top, 100_000.0, 0.001),
+            (in_place, 2_000.0, 0.021),
+            (elsewhere, 60.0, 0.171),
+        ]);
+        let table = table_of(&lane, &[&lane, &lane, &lane], MapqSpan::up_to(60), true);
+        let entry = table.entries[elsewhere].expect("borrowed");
+        assert_eq!(entry.warrant, ClassWarrant::PooledOverReadGroups);
+        assert!((entry.chance - 0.170).abs() < 1e-12, "{}", entry.chance);
+    }
+
+    /// A thin class that the sample's read groups together hold too few reads of borrows its MAPQ
+    /// class over the mate placements;
     /// without a floor nothing is fitted (spec §3.2).
     #[test]
     fn thin_classes_borrow_and_a_read_group_without_a_floor_has_no_table() {

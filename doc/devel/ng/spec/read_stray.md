@@ -234,9 +234,14 @@ The top MAPQ class with the mate in place keeps its stated value: the floor is m
 (§3.3, §5), so it cannot also be read as misplacement.
 
 **Classes are pooled when too thin.** A class with fewer than 100 reads at settled sites borrows
-the rate of the read group's mate-placement total at its MAPQ class, then the sample's read groups
-pooled. If those fall short too, it is absent. This is the same order of fallbacks the run-class
-correction uses (`base_quality_recalibration.md` §3.5).
+the rate of the same class over the sample's read groups, then of its read group's MAPQ class over
+every mate placement. If those fall short too, it is absent. *(Amended 2027-01-02: until then the
+mate placements came first, the order of the run-class correction
+(`base_quality_recalibration.md` §3.5). Where the mate lies moves the rate more than the lane does.
+In the tomato SRS3394685 at 17 reads a position, reads of MAPQ 20 to 29 with the mate elsewhere are
+misplaced 17 times in 100 and those with the mate in place 2. Split in 8 read groups, all eight of these
+classes fell under 100 reads and took the second number.)* A sample with one read group has no
+other read groups to borrow from, so nothing changes for it.
 
 **The table never claims a read is better placed than the aligner says.** Where the fit gives
 `t_k < 10^(−MAPQ_mid/10)` at the class's middle MAPQ, the stated value is kept. The middle is taken
@@ -485,9 +490,14 @@ of the sample:
 >    genotype weights and `v_RR` are the sample's.
 > 4. **A site is set aside on all its reads**, each expected to be misplaced as often as its own read
 >    group's are.
-> 5. **A read group's reads are counted once**, so a class with fewer than 100 reads of its own
+> 5. **The reads of a class at a site share one base error, the sample's mean** (`sites_of_a_sample`).
+>    With a mean for each read group, a lone low-quality misread explained itself, where among 17
+>    reads it counts as misplaced, so the rates fell as the read groups grew in number. In the tomato
+>    SRS3394685 at 17 reads the floor was 6.4 in 10,000 in one read group and 0.8 to 3.1 in eight.
+>    With the shared error it is 2.6 to 7.0.
+> 6. **A read group's reads are counted once**, so a class with fewer than 100 reads of its own
 >    still borrows, as §3.2 says.
-> 6. **A read group with fewer than 100 reads of the top class at alternative homozygotes gets no
+> 7. **A read group with fewer than 100 reads of the top class at alternative homozygotes gets no
 >    floor**, as before (`no_floor`): calling uses its stated MAPQ and no foreign share. Lending it the
 >    sample's floor was measured and not built: with 24 read groups of 0.2% of HG002's reads beside one
 >    with the rest, both ways lose 3 of 4,089 true heterozygous SNPs, all three of `QUAL` 3 to 6.
