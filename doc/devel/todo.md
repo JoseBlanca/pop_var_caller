@@ -38,8 +38,21 @@ removing a worktree loses no commit.
 
 ### 2. em-next2: first batch of the read-error model correction
 
-- **status:** in progress — checks running on rick
-- **branch:** `em-next2` (2cbdf156), on top of `overdispersion` = `mate-overlap` + `lowdepth-gt` (with
+- **status (2027-01-02):** not merged, and nobody is working on it. The base-quality recalibration was
+  built in its place: on 2026-12-12 `principled` had taken it instead of `em-next2`
+  (`handoff_2026-12-12_windowed_priors.md` §2), and `principled` is in `main` since 2027-01-02
+  (93e245b7). No dated decision drops `em-next2`, so the topic is not in Closed.
+- **how it ended:** the checks on rick finished on 2026-12-08, all but tomato's speed. That day the
+  owner decided not to merge until the extra heterozygous calls in tomato were explained. Their cause
+  was traced to the smaller error multiplier, which lets reads from elsewhere weigh as
+  evidence, and the work turned to a proper recalibration. Results and decisions:
+  [`em_next2_checks_2026-12-09.md`](reports/em_next2_checks_2026-12-09.md)
+- **what `main` has of it, by another route:** an error measured for each stated base quality, for
+  samples at 15 reads a position or more, with the multiplier at 1 for all; the misread after a run, as a class of that recalibration (a83f4491); overlapping
+  mates counted once (24fb193f, 2026-12-20). **What it does not have:** calling reads no error-prone
+  class of site, and the low-base-quality test is still on.
+- The fields below are as they stood on 2026-12-07.
+- **branch:** `em-next2` (2cbdf156, later 66b55eda), on top of `overdispersion` = `mate-overlap` + `lowdepth-gt` (with
   the convergence fix) + `em-next` + `candidate-main`; laptop and rick worktrees `pop_var_caller-em-next2`
 - **what it is:** the arithmetic-mean multiplier; the misread after a run; indel errors charged the
   multiplier; the low-base-quality test off; the fit weighing each read by its quality (the 3x
@@ -48,9 +61,9 @@ removing a worktree loses no commit.
   minority at least twice as noisy (interim rule, see topic 3); `--defaults` multiplier 2.0 → 1.0
 - **measured:** HG002 chr20, SNPs missed at candidate-main's false counts 547 / 3,937 / 37,210 at
   30x / 10x / 3x (candidate-main 547 / 4,527 / 37,919); tomato heterozygous calls in homozygous
-  blocks 18,340 (candidate-main 14,837). Reports: `em_next2_build_2026-12-07.md`,
-  `lowdepth_genotype_prior_2026-12-07.md`, `mate_overlap_2026-12-07.md`,
-  `error_model_run_misread_2026-12-06.md`, `multiplier_verification_2026-12-06.md`
+  blocks 18,340 (candidate-main 14,837). Reports: [`em_next2_build_2026-12-07.md`](reports/em_next2_build_2026-12-07.md),
+  [`lowdepth_genotype_prior_2026-12-07.md`](reports/lowdepth_genotype_prior_2026-12-07.md), [`mate_overlap_2026-12-07.md`](reports/mate_overlap_2026-12-07.md),
+  [`error_model_run_misread_2026-12-06.md`](reports/error_model_run_misread_2026-12-06.md), [`multiplier_verification_2026-12-06.md`](reports/multiplier_verification_2026-12-06.md)
 - **next:** rick runs the whole genome at 10x, 30x and 5x, the trio and tandem repeats, simulated
   STRs, the depth series and tomato (`~/run_queue_en2.sh`, logs `~/run_en2_*.log`); then to the owner
 - **bug found by those runs (2026-12-07):** at the trio's 300x the parameter fit refused to write its
@@ -85,7 +98,7 @@ removing a worktree loses no commit.
   Works on the psp's aggregate counts. Replaces topic 2's interim rule.
 - **measured:** the remaining excess is a continuous spread, mostly at poor bases; a gamma fits better
   than two classes with one parameter fewer; the two-class fit is not identified on one sample
-  (`em_next2_build_2026-12-07.md` §3)
+  ([`em_next2_build_2026-12-07.md`](reports/em_next2_build_2026-12-07.md) §3)
 - **next:** build behind a switch on em-next2, measure HG002 chr20 3x/10x/30x and tomato blocks, and
   the cost (expected about twice the class mixture's at 4 points). Owner expects a modest gain.
 
@@ -161,7 +174,17 @@ removing a worktree loses no commit.
 
 ### 5. Reads from another plant in tomato's homozygous blocks
 
-- **status:** in progress — second batch
+- **status (2027-01-02):** the term built on `stray-reads` is not merged, and the branch has not moved
+  since 2026-12-07. `main` treats reads from another individual with the model of topic 13 (merged into
+  `principled` 2026-12-20, in `main` since 2027-01-02): a sample at 15 reads a position or more gets a
+  foreign share fitted from its own reads, without sequencing batches; a shallower one is corrected
+  only when batches are given (`read_stray.md` §5.1).
+- **open:** no report found gives the heterozygous calls in tomato's homozygous blocks under topic 13's
+  model, so whether it does what this term did there is not known. Inside those blocks the
+  earlier weight on misplaced reads (1a460694) took SNPs called heterozygous from 18,113 to 17,336 at
+  about 3 reads a position; the figures below are at full depth, about 10
+  (`implementations/read_weight_2026-12-11.md`).
+- The fields below are as they stood on 2026-12-07.
 - **branch:** `stray-reads` (laptop worktree `pop_var_caller-stray-reads`)
 - **what it is:** a likelihood term for reads that do not come from the sample's own DNA. Measured:
   most are contamination (visible only where the contaminating plant differs from the sample, which
@@ -169,8 +192,8 @@ removing a worktree loses no commit.
   elsewhere; about 690 of 3,285 look like real heterozygotes
 - **measured:** tomato full depth, heterozygous calls in homozygous blocks 18,025 → 13,460;
   simulation: contaminated samples' false heterozygotes 4,060 → 45 at 30x, clean samples unchanged.
-  Reports: `stray_reads_2026-12-07.md`, `stray_reads_simulation_2026-12-07.md`,
-  `duplicated_copy_test_2026-12-07.md`
+  Reports: [`stray_reads_2026-12-07.md`](reports/stray_reads_2026-12-07.md), [`stray_reads_simulation_2026-12-07.md`](reports/stray_reads_simulation_2026-12-07.md),
+  [`duplicated_copy_test_2026-12-07.md`](reports/duplicated_copy_test_2026-12-07.md)
 - **next:** replace the site-level part with the existing contamination term (each plant's own
   frequencies); rename; check against em-next2; calling cost about 1.9x on tomato to revisit in the
   performance review
@@ -180,8 +203,8 @@ removing a worktree loses no commit.
 - **status:** open
 - **what it is:** planted 0.06 comes back 0.085-0.091 at 10x (correct at 30x); one sample planted at
   0.02 came back 0.115 at 10 samples. Not population structure; not mainly the contaminant being
-  modelled as outbred. Reports: `stray_reads_simulation_2026-12-07.md`,
-  `population_structure_2026-12-07.md`
+  modelled as outbred. Reports: [`stray_reads_simulation_2026-12-07.md`](reports/stray_reads_simulation_2026-12-07.md),
+  [`population_structure_2026-12-07.md`](reports/population_structure_2026-12-07.md)
 - **next:** trace the cause
 
 ### 7. Error-prone class fitted on good-quality reads
@@ -189,19 +212,21 @@ removing a worktree loses no commit.
 - **status:** waiting for owner — likely superseded by topic 2's truncated fit and topic 3
 - **branch:** `noisy-hq` (worktree removed; branch kept)
 - **measured:** HG002 chr20 30x 518 missed (best then); tomato heterozygous calls in homozygous blocks
-  rose. Report: `noisy_class_hq_fit_2026-12-07.md` (on the branch)
+  rose. Report: [`noisy_class_hq_fit_2026-12-07.md`](reports/noisy_class_hq_fit_2026-12-07.md)
 - **next:** drop once topic 3 is measured, unless topic 3 fails
 
 ### 8. Population structure in the allele-frequency prior
 
-- **status:** parked — resume after topics 2 and 4
-- **branch:** `pop-structure` (laptop worktree `pop_var_caller-pop-structure`)
+- **status (2027-01-02):** built on branch `cohort-groups` as genetic groups, merged into `principled`
+  (83af2177, 2026-12-10) and in `main` since 2027-01-02 (93e245b7). Questions left by its review: topic 17.
+- **branch:** `pop-structure` (laptop worktree `pop_var_caller-pop-structure`) holds the first
+  measurements and was not merged; `cohort-groups` holds what was built
 - **what it is:** the cohort's pooled allele frequencies describe no group when the cohort has
   groups (Wahlund effect): outbred samples look inbred (0.07-0.26 at F_ST 0.25; 0.77-0.79 with a
   shared donor), costing 1 to 5 in 100 of their heterozygotes. A general prior problem, not an
   inbreeding one.
-- **measured:** report `population_structure_2026-12-07.md`; design note
-  `doc/devel/ng/spec/population_structure_prior.md` (on the branch)
+- **measured:** report [`population_structure_2026-12-07.md`](reports/population_structure_2026-12-07.md); design note
+  [`population_structure_prior.md`](ng/spec/population_structure_prior.md) (not built)
 - **options:** the owner's PCA on two-allele psp observations plus clustering into groups (admixed
   samples need soft membership); the continuous version the contamination fit already uses (each
   sample's frequency from its PCA position). Either way, calling, the inbreeding estimate,
@@ -235,14 +260,14 @@ removing a worktree loses no commit.
 - **step 4 done (plan §11):** simulations, a cohort-size sweep and 100 tomato accessions against
   main. At F_ST 0.25, 48 samples, 3x: +779 of 22,282 outbred true heterozygotes, +210 false.
 - **step 5 done (owner 2026-12-10):** Wigner margin stays 1.5; minimum cohort 15 samples; pull 10.
-- **next:** merge `cohort-groups` into main (owner's call).
+- **merged:** see the status above.
 
 ### 9. Per-quality recalibration
 
 - **status:** parked — after the error model settles
 - **what it is:** a correction per base-quality value instead of one multiplier. With qualities made
   exact from the truth it gained at most about 2 in 100 of missed SNPs at 10x. Owner: try about 4
-  quality buckets. Report: `multiplier_verification_2026-12-06.md` §9 (branch `multiplier-check`)
+  quality buckets. Report: [`multiplier_verification_2026-12-06.md`](reports/multiplier_verification_2026-12-06.md) §9
 
 ### 10. Accuracy page (doc/user/accuracy.md)
 
@@ -985,21 +1010,21 @@ report (footnotes below). Filled 2026-12-07 from the reports; update a cell when
 | **population structure** (pooled frequencies fit no group) | **unknown** | **fails** — pooled frequencies: lowering the coefficient alone buys heterozygotes back at one false for every two or three true [5] | **fails** — outbred samples read 0.07–0.26 (three groups), 0.77–0.79 (shared donor), costing 1 to 5 in 100 of their heterozygotes [5] | **handled, measured** — simulated outbred samples judged not inbred, called as the true coefficient calls them [6]; shared-donor cohort measured only on an older build [5] | **handled, measured** — none invented at 38–48 samples, 0.007 at 10; a same-group contaminant read a third low [5] | **unknown** — only the contamination term reads cohort frequencies | **unknown** |
 | **STR stutter** | **n/a** — the STR path does not use the multiplier [14] | **unknown** | **n/a** — fitted at non-repeat positions | **n/a** — the first pass skips repeat tracts [6] | **n/a** — non-repeat positions | **handled, measured** — simulated stuttering libraries, 93.6 in 100 STR segments right (50 samples, PCR, 15x) [15] | **unknown** |
 
-Reports (branch in brackets where the report is not on `main`; paths under `doc/devel/reports/`
-unless given):
+Reports (in brackets, the branch the figures were measured on; paths under `doc/devel/reports/`
+unless given; all are on `main` but 10, which is on branch `sim-dup-introg`):
 
-1. `em_next2_build_2026-12-07.md` (`em-next2`): §1 the truncated multiplier fit, §3 the repeated
+1. [`em_next2_build_2026-12-07.md`](reports/em_next2_build_2026-12-07.md) (`em-next2`): §1 the truncated multiplier fit, §3 the repeated
    errors by context. HG002 chr20 at 3x/10x/30x; tomato1, 63 accessions.
-2. `multiplier_verification_2026-12-06.md` §5 (`multiplier-check`): simulated 3 Mb library, 30x.
-3. `error_model_run_misread_2026-12-06.md` §1 (`em-next2`).
-4. `lowdepth_genotype_prior_2026-12-07.md` §3–§4 (`em-next2`): HG002 alone, 3x to 30x.
-5. `population_structure_2026-12-07.md` §1, §3 (`pop-structure`): simulated cohorts of 10 to 48 at
+2. [`multiplier_verification_2026-12-06.md`](reports/multiplier_verification_2026-12-06.md) §5 (`multiplier-check`): simulated 3 Mb library, 30x.
+3. [`error_model_run_misread_2026-12-06.md`](reports/error_model_run_misread_2026-12-06.md) §1 (`em-next2`).
+4. [`lowdepth_genotype_prior_2026-12-07.md`](reports/lowdepth_genotype_prior_2026-12-07.md) §3–§4 (`em-next2`): HG002 alone, 3x to 30x.
+5. [`population_structure_2026-12-07.md`](reports/population_structure_2026-12-07.md) §1, §3 (`pop-structure`): simulated cohorts of 10 to 48 at
    3x and 10x; its segment figures are from `windowed-f` at 2e782290, before §12 of [6].
 6. `windowed_inbreeding_2026-12-06.md` §11, §12.3–§12.8 (`windowed-f`): simulation of 1, 10 and 50
    samples at 3x/10x/30x; tomato1; tomato2 (59 samples, about 5x).
-7. `stray_reads_2026-12-07.md` §1 (`stray-reads`).
-8. `stray_reads_simulation_2026-12-07.md` §1, §3 (`stray-reads`): 38 samples over 6 Mb, 3x/10x/30x.
-9. `duplicated_copy_test_2026-12-07.md` §1 (`stray-reads`): tomato1 at about 10x.
+7. [`stray_reads_2026-12-07.md`](reports/stray_reads_2026-12-07.md) §1 (`stray-reads`).
+8. [`stray_reads_simulation_2026-12-07.md`](reports/stray_reads_simulation_2026-12-07.md) §1, §3 (`stray-reads`): 38 samples over 6 Mb, 3x/10x/30x.
+9. [`duplicated_copy_test_2026-12-07.md`](reports/duplicated_copy_test_2026-12-07.md) §1 (`stray-reads`): tomato1 at about 10x.
 10. `sim_dup_introgression_2026-12-06.md` §1, §4 (`sim-dup-introg`): a simulated cohort of 30 and
     single samples, 3x/10x/30x. The filter also costs 171 of 281 true alleles inside the copies.
 11. `ng_dup_filter_misses_2026-11-01.md` §1: HG002 chr20; at 5x it removed more true SNPs than
@@ -1007,7 +1032,7 @@ unless given):
 12. `fixA_badly_mapped_minority_2026-12-05.md` §1 (`candidate-main`).
 13. `doc/devel/ng/reports/contamination_floor_and_duplicated_class_2026-08-13.md` §1–§2: 63 tomato
     accessions, August fit.
-14. `model_audit_2026-12-06.md` §1.2, rows 14 and 16 (`em-next2`).
+14. [`model_audit_2026-12-06.md`](reports/model_audit_2026-12-06.md) §1.2, rows 14 and 16 (`em-next2`).
 15. `implementations/str_stutter_benchmark_first_pass_2026-10-10.md`: `main` of 2026-10-10, before
     the later STR fixes.
 
@@ -1035,7 +1060,7 @@ unless given):
 - **`--inbreeding` option** (open): today accepts any value; the owner's design is "0 (module off) or
   evaluate". Change the option once topic 4 lands.
 - **Overlapping mates that disagree** (open): the better mate is kept at 0.8 of its quality; the
-  measurement suggests a better rule (`mate_overlap_2026-12-07.md`).
+  measurement suggests a better rule ([`mate_overlap_2026-12-07.md`](reports/mate_overlap_2026-12-07.md)).
 - **The STR path still counts overlapping mates twice** (open): about 1 read in 100 at 30x.
 - **Simulation benchmark for sample-only duplications and introgressions** (open): branch
   `sim-dup-introg`, not merged; decide whether it joins the benchmark suite.
