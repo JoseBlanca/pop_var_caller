@@ -709,17 +709,27 @@ fn read_probabilities(r: &ClassReads, rate: f64, stray: f64) -> [AlleleProbabili
     })
 }
 
-/// **Whether a settled site may teach the fit** (spec §3.3): not if two or more of its reads
-/// disagree with the genotype it is settled on and they are 20 in 100 or more of its reads. A
+/// **Whether a settled site may teach the fit** (spec §3.3): not if two or more of the sample's reads
+/// there disagree with the genotype it is settled on and they are 20 in 100 or more of them. A
 /// misplacement rate does not produce such a share; a hidden duplication or a wrong settled
 /// genotype does. **One read alone never sets a site aside**: at three reads a site, one misplaced
 /// read is a third of it, and setting such sites aside removes exactly the reads the rate is
 /// measured from (found building this, 2026-12-13: the planted 3x rates came out as zero). A site
 /// settled on no genotype (no prior of 0.999 or more) is not a settled site at all.
+///
+/// `reads` are the sample's, of every read group: judged one read group at a time, as it was until
+/// 2027-01-02, a duplication whose four reference reads fell in four read groups was never set
+/// aside.
 #[must_use]
-pub fn settled_site_teaches(prior: [f64; 3], reads: &[ClassReads]) -> bool {
-    let reference: u32 = reads.iter().map(|r| r.reference).sum();
-    let alternative: u32 = reads.iter().map(|r| r.alternative).sum();
+pub fn settled_site_teaches<'a>(
+    prior: [f64; 3],
+    reads: impl IntoIterator<Item = &'a ClassReads>,
+) -> bool {
+    let (reference, alternative) = reads
+        .into_iter()
+        .fold((0, 0), |(reference, alternative), r| {
+            (reference + r.reference, alternative + r.alternative)
+        });
     let total = f64::from(reference + alternative);
     let disagreeing = if prior[2] >= SETTLED_PRIOR {
         f64::from(reference)
@@ -1467,13 +1477,14 @@ impl Default for SettledTally {
 }
 
 impl SettledTally {
-    /// Count a site settled on `prior` (RR, RA, AA). Only alternative homozygotes measure the rate
-    /// without knowing what a misplaced read shows elsewhere; anything else is not counted.
-    pub fn add(&mut self, prior: [f64; 3], reads: &[ClassReads]) {
+    /// Count one read group's `reads` at a site settled on `prior` (RR, RA, AA). Only alternative
+    /// homozygotes measure the rate without knowing what a misplaced read shows elsewhere; anything
+    /// else is not counted. `teaches` is [`settled_site_teaches`] over the sample's reads there.
+    pub fn add(&mut self, prior: [f64; 3], reads: &[ClassReads], teaches: bool) {
         if prior[2] < SETTLED_PRIOR || reads.is_empty() {
             return;
         }
-        if !settled_site_teaches(prior, reads) {
+        if !teaches {
             self.set_aside += 1;
             return;
         }
@@ -1793,6 +1804,7 @@ mod tests {
                     alternative: 3 - reference,
                     error: 3e-3,
                 }],
+                true,
             );
         }
         let fit = tally.fit();
@@ -1808,6 +1820,7 @@ mod tests {
                 alternative: 0,
                 error: 3e-3,
             }],
+            true,
         );
         assert_eq!(tally.sites, 1_000);
     }

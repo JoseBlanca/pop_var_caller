@@ -9,7 +9,7 @@
 use crate::float;
 use crate::parameter_estimation::misplacement_table::{
     ClassReads, MapqSpan, MisplacementTable, ReadGroupFit, SampleRoute, SettledTally,
-    add_class_reads, group_prior, table_of,
+    add_class_reads, group_prior, settled_site_teaches, table_of,
 };
 use crate::types::ReadGroupId;
 
@@ -141,9 +141,11 @@ impl FirstPassCollector {
             // first pass compares each sample with the pooled cohort (`read_stray.md` §3.3).
             let unbounded = frequency_without_sample_unbounded(pooled, samples_scored, likelihoods);
             let prior = group_prior(unbounded, self.inbreeding[sample]);
+            // Judged on the reads of all the sample's read groups, and counted for each its own.
+            let teaches = settled_site_teaches(prior, reads.iter().map(|(_, r)| r));
             for_each_read_group(reads, |read_group, reads| {
                 if let Some(tally) = self.tallies[read_group.get() as usize].as_mut() {
-                    tally.add(prior, reads);
+                    tally.add(prior, reads, teaches);
                 }
             });
         }
@@ -298,6 +300,48 @@ mod tests {
         let outcomes = alone.finish(&shapes[..1], &[0]);
         assert_eq!(outcomes[0].route, SampleRoute::ShallowAlone);
         assert_eq!(outcomes[0].table, None);
+    }
+
+    /// **A settled site is set aside on the reads of all the sample's read groups.** A sample at 8
+    /// reads in four read groups of two; at one site in ten a copy the reference lacks puts one
+    /// reference read in each, 4 in 8. No read group sees two, and until 2027-01-02, when each was
+    /// judged alone, all four learned a floor of 5 in 100 from them.
+    #[test]
+    fn a_settled_site_is_set_aside_on_the_reads_of_every_read_group() {
+        use crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods;
+        let top = class_index(TOP_MAPQ_PART, IN_PLACE);
+        let mut collector =
+            FirstPassCollector::new(vec![SampleRoute::of(8.0, 48)], vec![0.99], vec![0, 0, 0, 0]);
+        for site in 0..3_000u64 {
+            let reference = u32::from(site % 10 == 0);
+            collector.offer(&TwoAlleleSiteLikelihoods {
+                alternative_copies: 96.0 - 0.01,
+                copies_scored: 96.0,
+                log_likelihoods: vec![Some([-12.0, -2.5, -0.5])],
+                class_reads: vec![
+                    (0..4)
+                        .map(|group| {
+                            let reads = ClassReads {
+                                class: top,
+                                reference,
+                                alternative: 2 - reference,
+                                error: 1e-3,
+                            };
+                            (ReadGroupId(group), reads)
+                        })
+                        .collect(),
+                ],
+            });
+        }
+        let shapes = [crate::read::read_class::ReadGroupShape::FALLBACK; 4];
+        for outcome in collector.finish(&shapes, &[0; 4]) {
+            assert_eq!(outcome.sites, 2_700);
+            let floor = outcome
+                .table
+                .and_then(|table| table.floor)
+                .expect("a floor");
+            assert!(floor < 1e-3, "{floor}");
+        }
     }
 
     /// **A site where the other samples carry a reference copy is not settled**: in a 48-sample
