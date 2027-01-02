@@ -363,7 +363,7 @@ gated cover-parallelism work (§5), if it comes, parallelises *across* samples.
 | the head walk and the skip | `RecordIter`, `building_only_where` ([`walk.rs,215`](../../../../src/psp/walk.rs)) | the summary cursor is the head walk, which also keeps the live set; a body is built from its own retained bytes and needs no second walk |
 | the bounded body build | `decode_the_body_of` ([`record.rs`](../../../../src/psp/record.rs)) | called once per built record, unchanged |
 | the verdict's numbers | `non_reference_and_compared_reads` → `reached_by` ([`close.rs,713`](../../../../src/run/cohort_merge/close.rs)) | the summary carries the same pair; the verdict code does not change |
-| the source seam and its errors | `PspObservationSource`, `PspSourceError` ([`psp_source.rs`](../../../../src/run/psp_source.rs)) | upgraded in place; the decode-everything form survives as the record-equality oracle |
+| the source seam and its errors | `PspSummarySource`, `PspSourceError` ([`psp_source.rs`](../../../../src/run/psp_source.rs)) | replaced the decode-everything source, which was deleted on 2027-01-02; the tests compare it with the records the psp reader builds |
 | cover / evict rhythm | `ObservationCache` ([`observation_cache.rs`](../../../../src/run/cohort_merge/observation_cache.rs)) | the retained window advances and drains on the same calls |
 | the mode-equivalence oracle | `run_driver_psp_mode.md` F2 | rerun green after every milestone — the definition of "moves no byte" |
 

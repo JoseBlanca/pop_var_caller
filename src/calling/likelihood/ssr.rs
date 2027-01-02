@@ -1210,14 +1210,13 @@ mod tests {
         fn contexts<'a>(&'a self, candidates: &[SsrCandidate<'_>]) -> Vec<SsrScoringContext<'a>> {
             let mut contexts = Vec::new();
             for group in 0..self.read_groups {
-                for (candidate, allele) in candidates.iter().enumerate() {
+                for candidate in 0..candidates.len() {
                     let at = group * candidates.len() + candidate;
                     contexts.push(SsrScoringContext {
                         misread_after_runs: &self.misread_table,
                         ..SsrScoringContext::new(
                             &self.motif,
                             &self.models[at],
-                            allele,
                             ErrorRate::try_new(self.substitution_rates[at]).expect("a valid rate"),
                             [Provenance::FittedHere],
                         )

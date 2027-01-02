@@ -61,9 +61,8 @@
 //!   **⚑ And it is the one row of this table whose `defaulted` warrant does not mean the run took
 //!   the number in the middle column.** The other three warranted numbers are *taken* from a
 //!   constant, so `defaulted` fixes the value; a multiplier is a fitted error **rate** divided by
-//!   the geometric mean of that read group's minted error, and
-//!   [`from_fitted_rate`](crate::calling::likelihood::ReadGroupCalibration::from_fitted_rate)
-//!   copies the **rate's** warrant onto the ratio. The pre-pass's error-rate ladder has a
+//!   the geometric mean of that read group's minted error, and assembly, until 2026-12-09,
+//!   copied the **rate's** warrant onto the ratio. The pre-pass's error-rate ladder has a
 //!   `Defaulted` bottom rung of its own —
 //!   [`DEFAULT_ERROR_RATE`](crate::parameter_estimation::DEFAULT_ERROR_RATE) at
 //!   0.001, taken by a read group with too few sites to fit, no sibling to borrow from and nothing

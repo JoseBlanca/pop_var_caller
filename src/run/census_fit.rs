@@ -486,10 +486,9 @@ pub fn parameters_from_the_fit(
     // **A read group nothing scored gets empty totals**, which is what they are: the census sums
     // them at ordinary positions only (`calibration::minted_error_by_read_group`), so a sample whose
     // walk wrote repeat-tract sections and no ordinary one has none, while the fit still lists its
-    // read group with a defaulted rate from no observation. Empty totals have no mean, and
-    // `ReadGroupCalibration::from_fitted_rate` gives such a library the defaulted multiplier of
-    // one. Until 2026-10-06 a cohort holding such a sample stopped here with a panic. **Only such a
-    // read group**: a fitted rate with no totals behind it is a lost read-group axis, and
+    // read group with a defaulted rate from no observation. Until 2026-10-06
+    // a cohort holding such a sample stopped here with a panic. **Only such a read group**: a
+    // fitted rate with no totals behind it is a lost read-group axis, and
     // `RunParameters::assemble` still refuses it.
     let census_totals: BTreeMap<ReadGroupId, MintedReadErrors> = cohort
         .samples()

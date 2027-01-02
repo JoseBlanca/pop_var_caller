@@ -1258,6 +1258,7 @@ impl ByteExtent {
 
     /// Whether two sections overlap — **which they never may**, since a call reading one seeks
     /// to its own offset and takes its own length.
+    #[cfg(test)]
     pub fn overlaps(self, other: Self) -> bool {
         self.offset < other.offset + other.len && other.offset < self.offset + self.len
     }

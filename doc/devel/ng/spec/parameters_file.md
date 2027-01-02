@@ -205,9 +205,9 @@ and the number of observations behind it.
 **A read group with no usable rate gets the default scale of §8, 2.0, marked `Defaulted` — never a
 fitted zero.**
 A zero scale charges every read of that library the error floor, which is maximal confidence about
-every base, drawn from a fit that found no errors at all. `ReadGroupCalibration::from_fitted_rate`
-refuses it and the assembly takes `ReadGroupCalibration::defaulted` instead
-([`run_parameters.rs`](../../../../src/calling/run_parameters.rs), module documentation). The
+every base, drawn from a fit that found no errors at all. (Since 2026-12-09 no fitted rate becomes a
+multiplier: assembly gives every read group 1, marked `recalibrated`;
+[`run_parameters.rs`](../../../../src/calling/run_parameters.rs), module documentation.) The
 file must be able to express that state, which is why the warrant travels with the value rather
 than being inferred from it: a scale of exactly 2.0 is a legitimate fitted answer as well as the
 default.

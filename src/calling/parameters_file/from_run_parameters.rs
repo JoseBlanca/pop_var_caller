@@ -124,7 +124,7 @@ impl ReadsBehindEachCalibration {
     ///   refusing.
     /// - **each rate's warrant is the one that read group's calibration carries**, with one
     ///   legitimate disagreement: a rate assembly *refused* leaves the calibration `Defaulted`
-    ///   beside a rate that is not (`from_fitted_rate` refuses a zero rate). Anything else means
+    ///   beside a rate that is not (a zero rate gives no multiplier). Anything else means
     ///   the two came from different fits.
     ///
     /// **A `Recalibrated` calibration is held to neither per-row rule and writes no count**: its
@@ -177,8 +177,8 @@ impl ReadsBehindEachCalibration {
                          entry was fitted over a different set of read groups than the run has",
                         calibration.provenance
                     );
-                    // **The scale carries the rate's own warrant** — `from_fitted_rate` copies
-                    // it — with the one legitimate disagreement named above.
+                    // **The scale carries the rate's own warrant** —
+                    // with the one legitimate disagreement named above.
                     assert!(
                         calibration.provenance == Provenance::Defaulted
                             || rate.is_none_or(|rate| calibration.provenance == rate.provenance),
@@ -1303,8 +1303,7 @@ mod tests {
     /// read group at 1, `Recalibrated`, whatever its rate:
     ///
     /// - read group 0: 0.004 over reads averaging 0.008, so a **scale of 0.5**, fitted;
-    /// - read group 1: a rate of **zero**, which `ReadGroupCalibration::from_fitted_rate` refuses
-    ///   — so its calibration is the honest defaulted one, scale 1.0, and the 4,242 reads behind
+    /// - read group 1: a rate of **zero**, which gives no multiplier — so its calibration is the honest defaulted one, scale 1.0, and the 4,242 reads behind
     ///   the refused rate are what the file must **not** write beside that 1.0;
     /// - read group 2: 0.001 over reads averaging 0.004, so a **scale of 0.25**, borrowed.
     fn the_runs_fitted_rates() -> BTreeMap<ReadGroupId, Estimate<ErrorRate>> {
@@ -1680,22 +1679,23 @@ mod tests {
     /// **The calibrations [`the_runs_fitted_rates`] make when built by hand**, as
     /// `RunParameters::assemble` built them before base-quality recalibration (2026-12-09): each
     /// rate over its read group's own mean minted error, and the honest `Defaulted` where
-    /// `from_fitted_rate` refuses. So 0.5 fitted, 2.0 defaulted and 0.25 borrowed.
+    /// the rate is zero. So 0.5 fitted, 2.0 defaulted and 0.25 borrowed.
     ///
     /// **Not what any run assembles now** — every assembled read group is `Recalibrated` at 1 —
     /// but what a file's `fitted_here`, `borrowed` and `defaulted` multipliers still are, and the
     /// only calibrations against which `of_the_fits_rates`' per-row rules and the count beside a
     /// multiplier can be exercised.
     fn calibrations_built_from_the_runs_rates() -> Vec<ReadGroupCalibration> {
-        let rates = the_runs_fitted_rates();
-        let totals = the_runs_minted_totals();
-        (0..3)
-            .map(|group| {
-                let id = ReadGroupId(group);
-                ReadGroupCalibration::from_fitted_rate(&rates[&id], totals[&id])
-                    .unwrap_or_else(ReadGroupCalibration::defaulted)
-            })
-            .collect()
+        let over_its_mean = |scale: f64, provenance: Provenance| ReadGroupCalibration {
+            scale,
+            provenance,
+            scale_standard_error: None,
+        };
+        vec![
+            over_its_mean(0.5, Provenance::FittedHere),
+            ReadGroupCalibration::defaulted(),
+            over_its_mean(0.25, Provenance::Borrowed),
+        ]
     }
 
     /// **The fixture run, scored under [`calibrations_built_from_the_runs_rates`]** rather than

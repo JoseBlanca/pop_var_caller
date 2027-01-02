@@ -183,7 +183,6 @@ impl ShownByMolecule {
                     show_each(&SsrScoringContext::new(
                         &detail.motif,
                         &stutter,
-                        molecule,
                         no_wrong_base,
                         [Provenance::FittedHere],
                     ));

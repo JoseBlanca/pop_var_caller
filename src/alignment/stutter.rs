@@ -497,6 +497,7 @@ impl StutterModel {
     /// length a read could show and requires the two to agree. Deriving the closed form and
     /// checking it by enumeration is the point — a version that enumerated would make that
     /// test compare a thing with itself.
+    #[cfg(test)]
     #[must_use]
     pub fn unreachable_mass(&self, period: NonZeroU8, repeat_count: NonZeroU32) -> f64 {
         let period_bases = u32::from(period.get());

@@ -102,8 +102,6 @@ pub use psp_caller::{
     OpenPspCohort, PspVariantCaller, SampleMisplacementShape, StoredCohortInputs,
     StoredCohortTallies, StoredSample,
 };
-#[cfg(test)]
-pub use psp_source::PspObservationSource;
 pub use psp_source::{PspSourceError, StoredSampleTallies};
 pub use report::RunReport;
 pub use segments::{
