@@ -726,6 +726,11 @@ pub struct RunSummary {
     /// read group contributes the smaller of its gap to the cap and the number of its
     /// ceiling-lost reads actually covering the position, so it can never overstate.
     pub short_of_cap_deficit: u64,
+    /// **Times a read was left out because an indel of its own would have made a record wider
+    /// than `max_record_span`**: a deletion that starts inside a record another read opened and
+    /// ends too far from its start, or an insertion that long. The read counts everywhere else.
+    /// Until January 2027 such a read stopped the run.
+    pub reads_left_out_as_too_wide: u64,
     /// **ng's** — the deepest column the walk ever assembled, counted **before** the
     /// per-position cap and **after** the mate-overlap collapse. The quantity the caps
     /// are set against, so a run says whether its caps were near being reached rather
@@ -1484,7 +1489,13 @@ impl WalkerState {
         // at the ceiling, and on every fixture measured at the shipping ceiling of 32,768 it
         // never receives one — so this is a branch that is false for the whole of a normal
         // run, and the fast lane's coverage is unchanged wherever the ceiling does not bind.
-        let attempt = if self.fast_column_enabled && self.ceiling_losses_by_end.is_empty() {
+        //
+        // Nor for a position beside a read left out for its indel's width, which the lane would
+        // count (`LeftOutRead` in `open_record`).
+        let attempt = if self.fast_column_enabled
+            && self.ceiling_losses_by_end.is_empty()
+            && self.open_records.leaves_no_read_out()
+        {
             super::fast_column::try_ordinary_column(
                 walker_pos,
                 self.chrom_id,
@@ -1756,6 +1767,7 @@ impl WalkerState {
             self.junction,
         )?;
         self.summary.record_widen_events += outcome.widen_count;
+        self.summary.reads_left_out_as_too_wide += outcome.reads_left_out_as_too_wide;
 
         Ok(())
     }
@@ -3217,6 +3229,158 @@ mod tests {
                  from a fresh walker's",
             );
         }
+    }
+
+    /// **Which reads are left out for a record's width depends on the reads alone**: not on the
+    /// order they come in at one position, nor on where the walk of a region starts, as long as
+    /// no locus would cross that start had nothing been left out. Random reads with up to three indels each,
+    /// under a limit of 12 bases, so that many of them are left out.
+    #[test]
+    fn the_reads_left_out_for_width_do_not_depend_on_order_or_on_the_region_walked() {
+        const LENGTH: u64 = 300;
+        let mut state = 11u64;
+        let mut draw = |below: u64| {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            crate::splitmix::splitmix64(state) % below
+        };
+        let bases: String = (0..LENGTH + 200)
+            .map(|_| b"ACGT"[draw(4) as usize] as char)
+            .collect();
+        let reference = MockFasta::new(&bases);
+        let walk_within = |reads: &[PreparedRead], first: u64, max_record_span: u32| {
+            let config = WalkerConfig {
+                max_record_span,
+                ..WalkerConfig::default()
+            };
+            let mut walker = run(
+                ScriptedRegionSource::new(reads.to_vec()),
+                &reference,
+                &config,
+            );
+            let loci = walk_region(
+                &mut walker,
+                scripted_region(first, LENGTH + 12),
+                LENGTH as u32,
+            );
+            (loci, walker.summary().reads_left_out_as_too_wide)
+        };
+        let walk = |reads: &[PreparedRead], first: u64| walk_within(reads, first, 12);
+        let says = |locus: &Locus| {
+            let mut seen: Vec<String> = locus
+                .observations
+                .iter()
+                .map(|seen| {
+                    format!(
+                        "{:?} {:?} {} {:?}",
+                        String::from_utf8_lossy(&seen.bases),
+                        seen.read_witness,
+                        seen.num_obs,
+                        seen.q_sum
+                    )
+                })
+                .collect();
+            seen.sort();
+            (locus.region.start.get(), locus.region.end.get(), seen)
+        };
+        let (mut left_out, mut regions_compared, mut orders_compared) = (0, 0, 0);
+        for case in 0..300 {
+            let mut starts: Vec<u32> = (0..14)
+                .map(|_| 1 + draw(LENGTH - 20) as u32 / 3 * 3)
+                .collect();
+            starts.sort_unstable();
+            let reads: Vec<PreparedRead> = starts
+                .iter()
+                .enumerate()
+                .map(|(i, &start)| {
+                    let mut cigar = vec![CigarOp::Match(5 + draw(15) as u32)];
+                    for _ in 0..1 + draw(3) {
+                        let changed = 1 + draw(11) as u32;
+                        cigar.push(if draw(3) == 0 {
+                            CigarOp::Insertion(changed + draw(4) as u32)
+                        } else {
+                            CigarOp::Deletion(changed)
+                        });
+                        cigar.push(CigarOp::Match(3 + draw(15) as u32));
+                    }
+                    let (mut at, mut shown) = (start, Vec::new());
+                    for op in &cigar {
+                        match *op {
+                            CigarOp::Match(length) => {
+                                shown.extend_from_slice(
+                                    &bases.as_bytes()[at as usize - 1..][..length as usize],
+                                );
+                                at += length;
+                            }
+                            CigarOp::Insertion(length) => {
+                                shown.extend((0..length).map(|_| b"ACGT"[draw(4) as usize]));
+                            }
+                            CigarOp::Deletion(length) => {
+                                at += length;
+                            }
+                            _ => unreachable!("only these are drawn"),
+                        }
+                    }
+                    let mut read =
+                        snp_read(&format!("r{i}"), start, &shown, &vec![35; shown.len()]);
+                    read.cigar = cigar;
+                    read.alignment_end = at - 1;
+                    read
+                })
+                .collect();
+
+            let (whole, counted) = walk(&reads, 1);
+            left_out += counted;
+            for locus in &whole {
+                assert!(!locus.observations.is_empty(), "case {case}: {locus:?}");
+                assert!(locus.region.end.get() - locus.region.start.get() < 12);
+            }
+
+            // The same reads, each position's in the opposite order.
+            let mut reversed = reads.clone();
+            reversed.reverse();
+            reversed.sort_by_key(|read| read.alignment_start);
+            orders_compared += usize::from(
+                reversed
+                    .iter()
+                    .map(|r| &r.qname)
+                    .ne(reads.iter().map(|r| &r.qname)),
+            );
+            let (again, counted_again) = walk(&reversed, 1);
+            assert_eq!(
+                whole.iter().map(says).collect::<Vec<_>>(),
+                again.iter().map(says).collect::<Vec<_>>(),
+                "case {case}"
+            );
+            assert_eq!(counted, counted_again, "case {case}");
+
+            // A region that starts where nothing crosses.
+            let (with_nothing_left_out, none) = walk_within(&reads, 1, 5_000);
+            assert_eq!(none, 0);
+            for first in (30..LENGTH - 30).step_by(7) {
+                let crossed = with_nothing_left_out
+                    .iter()
+                    .any(|l| l.region.start.get() < first && l.region.end.get() >= first);
+                if crossed {
+                    continue;
+                }
+                regions_compared += 1;
+                let inside = |loci: &[Locus]| {
+                    loci.iter()
+                        .filter(|l| (first..=LENGTH).contains(&l.region.start.get()))
+                        .map(says)
+                        .collect::<Vec<_>>()
+                };
+                let (from_there, _) = walk(&reads, first);
+                assert_eq!(
+                    inside(&whole),
+                    inside(&from_there),
+                    "case {case}, from {first}"
+                );
+            }
+        }
+        assert!(left_out > 100, "{left_out}");
+        assert!(regions_compared > 100, "{regions_compared}");
+        assert!(orders_compared > 100, "{orders_compared}");
     }
 
     /// **A read whose deletion stops one base short of a region beside repeat ground is

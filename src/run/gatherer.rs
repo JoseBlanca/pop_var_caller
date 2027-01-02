@@ -139,6 +139,9 @@ pub struct WrittenPsp {
     /// **Why this sample's reads were dropped, per read group, over the whole walk.**
     /// `generate-psps` warns from it when the filters dropped every read of a sample.
     pub read_filters: Vec<(Option<ReadGroupId>, ReadFilterCounts)>,
+    /// Times a read was left out because an indel of its own would have made a record too wide
+    /// to walk ([`GeneratorSet::reads_left_out_as_too_wide`](crate::locus_generation::GeneratorSet::reads_left_out_as_too_wide)).
+    pub reads_left_out_as_too_wide: u64,
 }
 
 /// **What a run needs to build the census inside each sample's psp**, shared by every sample of
@@ -716,6 +719,7 @@ impl SampleObservationGatherer {
             segment_summary_bytes,
             counts,
             read_filters: self.loci.generators().read_filter_counts(),
+            reads_left_out_as_too_wide: self.loci.generators().reads_left_out_as_too_wide(),
         })
     }
 

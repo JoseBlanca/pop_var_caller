@@ -1636,120 +1636,129 @@ fn zero_ref_span_input_is_a_hard_error() {
     );
 }
 
-/// The case the read filter cannot catch (code-quality FOLLOWUPS, "B5 gap"): two reads, each
-/// with a deletion well under the filter's 4,999-base limit, where the second starts inside the
-/// record the first opened and widens it past the cap. The error must say so, not blame an
-/// upstream filter.
-#[test]
-fn two_short_deletions_widening_one_record_past_the_cap_error_with_a_true_message() {
-    let cap = super::DEFAULT_MAX_RECORD_SPAN;
-    let ref_len = cap as usize + 200;
-    // A sequence with no repeats to speak of, so neither deletion slides on normalisation.
+/// A reference with no repeats to speak of, so that no deletion in it slides.
+fn a_varied_reference(length: usize) -> String {
     let mut state: u32 = 12_345;
-    let reference: String = (0..ref_len)
+    (0..length)
         .map(|_| {
             state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             b"ACGT"[(state >> 16) as usize % 4] as char
         })
-        .collect();
-    let fa = MockFasta::new(&reference);
-    let read_with_deletion = |name: &str, start: u32, deleted: u32| {
-        let flank = 20;
-        let seq: Vec<u8> = reference.as_bytes()[(start - 1) as usize..][..flank as usize]
-            .iter()
-            .chain(
-                &reference.as_bytes()[(start - 1 + flank + deleted) as usize..][..flank as usize],
-            )
-            .copied()
-            .collect();
-        PreparedRead {
-            ln_placed: 0.0,
-            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
-            differences: Vec::new(),
-            shift_lowered: Vec::new(),
-            chrom_id: 0,
-            alignment_start: start,
-            alignment_end: start + 2 * flank + deleted - 1,
-            cigar: vec![
-                CigarOp::Match(flank),
-                CigarOp::Deletion(deleted),
-                CigarOp::Match(flank),
-            ],
-            bq_baq: vec![30; seq.len()],
-            seq,
-            mq_log_err: -3.0,
-            is_reverse_strand: false,
-            qname: Arc::from(name),
-            mate_role: MateRole::Solo,
-            mate: crate::read::read_class::MateGeometry::Unpaired,
-            class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
-            adaptor_boundary: None,
-            read_group: ReadGroupId(0),
-            mapq: 60,
-        }
-    };
-    // The first read's deletion opens a record at 20 (its anchor base) that ends before 41;
-    // the second's is anchored at 25, inside it, and deletes 4,996 bases, so the record would
-    // end before 5,022: 5,002 bases from its start, two past the cap.
-    let short = 20;
-    let long = cap - 4;
-    assert!(long < crate::read::filtering::DEFAULT_MAX_DELETION_LEN);
-    let reads = vec![
-        read_with_deletion("opens", 1, short),
-        read_with_deletion("widens", 6, long),
-    ];
-    let err = first_walker_error(reads, fa);
-    match &err {
-        super::WalkerError::RecordTooWide { span, cap: c, .. } => {
-            assert!(*span > cap, "span {span}");
-            assert_eq!(*c, cap);
-        }
-        other => panic!("expected RecordTooWide, got {other:?}"),
-    }
-    let text = err.to_string();
-    assert!(!text.contains("should have"), "{text}");
-    assert!(text.contains("overlapping events"), "{text}");
-    assert!(text.contains("--regions"), "{text}");
+        .collect()
 }
 
-#[test]
-fn open_record_widening_past_max_record_span_errors() {
-    // M16 widen path. A single read with a deletion that pushes the
-    // open record's footprint past MAX_RECORD_SPAN must error.
-    let ref_len = (super::DEFAULT_MAX_RECORD_SPAN as usize) + 50;
-    let fa = MockFasta::new(&"A".repeat(ref_len));
-    let r = PreparedRead {
-        ln_placed: 0.0,
-        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
-        differences: Vec::new(),
-        shift_lowered: Vec::new(),
-        chrom_id: 0,
-        alignment_start: 1,
-        alignment_end: ref_len as u32,
-        cigar: vec![
-            CigarOp::Match(1),
-            CigarOp::Deletion(super::DEFAULT_MAX_RECORD_SPAN + 1),
-            CigarOp::Match(1),
-        ],
-        seq: b"AA".to_vec(),
-        bq_baq: vec![30, 30],
-        mq_log_err: -3.0,
-        is_reverse_strand: false,
-        qname: Arc::from("wide"),
-        mate_role: MateRole::Solo,
-        mate: crate::read::read_class::MateGeometry::Unpaired,
-        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
-        adaptor_boundary: None,
-        read_group: ReadGroupId(0),
-
-        mapq: 60,
+/// A read showing the reference on 20 bases from `start`, then `changed`, then 20 bases more.
+fn a_read_with_one_indel(
+    reference: &str,
+    name: &str,
+    start: u32,
+    changed: CigarOp,
+) -> PreparedRead {
+    let flank = 20;
+    let shown = |from: u32| &reference.as_bytes()[(from - 1) as usize..][..flank as usize];
+    let (inserted, deleted) = match changed {
+        CigarOp::Insertion(length) => (length, 0),
+        CigarOp::Deletion(length) => (0, length),
+        ref other => panic!("not an indel: {other:?}"),
     };
-    let err = first_walker_error(vec![r], fa);
-    match err {
-        super::WalkerError::RecordTooWide { cap, .. } => {
-            assert_eq!(cap, super::DEFAULT_MAX_RECORD_SPAN);
-        }
-        other => panic!("expected RecordTooWide, got {other:?}"),
+    let mut bases = shown(start).to_vec();
+    bases.extend((0..inserted).map(|at| b"ACGTTGCA"[at as usize % 8]));
+    bases.extend_from_slice(shown(start + flank + deleted));
+    let mut read = snp_read(name, start, &bases, &vec![30; bases.len()]);
+    read.cigar = vec![CigarOp::Match(flank), changed, CigarOp::Match(flank)];
+    read.alignment_end = start + 2 * flank + deleted - 1;
+    read
+}
+
+/// What a locus says, without the numbers the walk gives its reads.
+fn what_it_says(locus: &Locus) -> (u64, u64, Vec<(String, u32)>) {
+    (
+        locus.region.start.get(),
+        locus.region.end.get(),
+        locus
+            .observations
+            .iter()
+            .map(|seen| {
+                (
+                    String::from_utf8_lossy(&seen.bases).into_owned(),
+                    seen.num_obs,
+                )
+            })
+            .collect(),
+    )
+}
+
+/// **A read whose deletion would carry another read's record past 5,000 bases is left out there,
+/// counted, and the walk goes on** (code-quality FOLLOWUPS, "B5 gap"): each deletion is well under
+/// the read filter's limit, so no filter can see it. Until January 2027 it stopped the run.
+///
+/// The first read's deletion opens a record at 20, its anchor, that ends before 41. The second's is
+/// anchored at 25, inside it, and deletes 4,996 bases: the record would be 5,002 wide.
+#[test]
+fn a_read_whose_deletion_makes_a_record_too_wide_is_left_out_and_the_walk_goes_on() {
+    let cap = super::DEFAULT_MAX_RECORD_SPAN;
+    let long = cap - 4;
+    assert!(long < crate::read::filtering::DEFAULT_MAX_DELETION_LEN);
+    let reference = a_varied_reference(cap as usize + 200);
+    let opens = a_read_with_one_indel(&reference, "opens", 1, CigarOp::Deletion(20));
+    let widens = a_read_with_one_indel(&reference, "widens", 6, CigarOp::Deletion(long));
+    // Across the last base of the second read's deletion, with a deletion of its own.
+    let across = a_read_with_one_indel(&reference, "across", 25 + long - 25, CigarOp::Deletion(10));
+
+    let (loci, summary) = drive_walker_with_summary(
+        vec![opens.clone(), widens.clone(), across.clone()],
+        MockFasta::new(&reference),
+    );
+    assert_eq!(summary.reads_left_out_as_too_wide, 1);
+
+    // Around the deletion the loci are those of the other two reads alone.
+    let (without, other) =
+        drive_walker_with_summary(vec![opens, across], MockFasta::new(&reference));
+    assert_eq!(other.reads_left_out_as_too_wide, 0);
+    let around = |loci: &[Locus]| -> Vec<_> {
+        loci.iter()
+            .filter(|locus| (20..=25 + u64::from(long)).contains(&locus.region.start.get()))
+            .map(what_it_says)
+            .collect()
+    };
+    assert_eq!(around(&loci), around(&without));
+    assert!(
+        around(&loci)
+            .iter()
+            .any(|(start, end, _)| (*start, *end) == (20, 40))
+    );
+
+    // And it counts on both sides of it.
+    let depth_at = |position: u64| {
+        loci.iter()
+            .find(|locus| locus.region.start.get() == position)
+            .map_or(0, |locus| {
+                locus
+                    .observations
+                    .iter()
+                    .map(|seen| seen.num_obs)
+                    .sum::<u32>()
+            })
+    };
+    assert_eq!(depth_at(10), 2);
+    assert!(depth_at(25 + u64::from(long) + 15) >= 1);
+}
+
+/// **An insertion, or a deletion no filter dropped, that is wider than the limit on its own is
+/// left out the same way**, and a position only that read covers holds no empty record.
+#[test]
+fn a_read_whose_own_indel_is_too_wide_is_left_out_and_the_walk_goes_on() {
+    let cap = super::DEFAULT_MAX_RECORD_SPAN;
+    let reference = a_varied_reference(cap as usize + 200);
+    for changed in [CigarOp::Insertion(cap + 1), CigarOp::Deletion(cap + 1)] {
+        let read = a_read_with_one_indel(&reference, "wide", 1, changed);
+        let last = u64::from(read.alignment_end);
+        let (loci, summary) = drive_walker_with_summary(vec![read], MockFasta::new(&reference));
+        assert_eq!(summary.reads_left_out_as_too_wide, 1, "{changed:?}");
+        let starts: Vec<u64> = loci.iter().map(|locus| locus.region.start.get()).collect();
+        let expected: Vec<u64> = (1..=19).chain(last - 19..=last).collect();
+        assert_eq!(starts, expected, "{changed:?}");
+        assert!(loci.iter().all(|locus| !locus.observations.is_empty()));
     }
 }
 

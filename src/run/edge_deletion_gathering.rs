@@ -48,10 +48,11 @@ const HOLD_REACH: u64 = 256;
 /// The merged record's flank widths, `left` and `right`, are the STR record's own widening — at
 /// most the STR locus's flank, [`DEFAULT_BUNDLE_THRESHOLD`] bases, which every calling run
 /// fetches (`SsrGeneratorConfig::default`) — plus the part of an overlapping generic record
-/// past it, at most one locus span. An allele's flank bases are at most the two together. So
-/// the widest is `2 × (flank + span)`: 10,030 at a span of 5,000, and the `expect`s cannot fire.
+/// past it, at most one locus span. So the widest is `2 × (flank + span)`: 10,030 at a span of
+/// 5,000, and the two `expect`s cannot fire.
 ///
-/// Bases a generic allele inserts are not in this sum; they are bounded by read length alone.
+/// An allele's flank bases also hold what a generic allele inserts, which only the length of the
+/// reads bounds: an allele with more of them than a `u16` counts leaves the records unmerged.
 ///
 /// [`DEFAULT_BUNDLE_THRESHOLD`]: crate::region_typing::segment_criteria::DEFAULT_BUNDLE_THRESHOLD
 const _: () = assert!(
@@ -81,8 +82,9 @@ pub struct EdgeDeletionGatheringCounts {
     /// record having none for them.
     pub generic_calls_lost_to_an_str_no_call: u64,
     /// Generic records left beside the STR record they overlap, because the merged record could
-    /// not be built: an allele came out empty with no padding base kept for it, or a haplotype
-    /// could not be spelled. Expected to stay zero.
+    /// not be built: an allele came out empty with no padding base kept for it, a haplotype
+    /// could not be spelled, or an allele inserts more than 65,535 bases beside the tract.
+    /// Expected to stay zero.
     pub generic_records_left_unmerged: u64,
     /// Read alleles the merged generic records carried, lost with them: the merged record's
     /// alleles are haplotypes over a wider span, and an STR record names no reads (read phase spec
@@ -391,8 +393,8 @@ enum SampleHaplotypes {
 }
 
 /// **Merge a widened STR record with the generic records that overlap it** (spec §6.1–§6.7),
-/// returning what is to be written: the merged record, or — where it would need a padding base
-/// the run did not keep — the records as they came.
+/// returning what is to be written: the merged record, or — where it cannot be built
+/// ([`build_merged_record`]) — the records as they came.
 fn merge(
     tract: WidenedTract,
     counts: &mut EdgeDeletionGatheringCounts,
@@ -700,7 +702,8 @@ fn permutations(n: usize) -> Vec<Vec<usize>> {
 }
 
 /// **The merged record** (spec §6.1, §6.3–§6.6), or `None` where an allele comes out empty and
-/// the run kept no base to pad it with.
+/// the run kept no base to pad it with, or where one inserts more bases beside the tract than
+/// the record can count.
 fn build_merged_record(
     tract: &WidenedTract,
     generic: &[VcfRecord],
@@ -959,17 +962,19 @@ fn build_merged_record(
     let spelling_length = |origin: usize| {
         str_record.alleles()[origin].len() - usize::from(widening.flank_bases_per_allele[origin])
     };
+    // **Too many bases for the count**: an allele with an insertion of more than 65,535 bases next
+    // to the tract, which only a very long read can show. The records are left as they came.
+    let flank_bases_per_allele: Vec<u16> = alleles
+        .iter()
+        .zip(&origins)
+        .map(|(allele, &origin)| {
+            u16::try_from(allele.len().saturating_sub(spelling_length(origin))).ok()
+        })
+        .collect::<Option<_>>()?;
     let rebuilt = TractWidening {
         left: u16::try_from(tract.tract_first - start).expect("a flank shorter than 65,536 bases"),
         right: u16::try_from(end - tract.tract_last).expect("a flank shorter than 65,536 bases"),
-        flank_bases_per_allele: alleles
-            .iter()
-            .zip(&origins)
-            .map(|(allele, &origin)| {
-                u16::try_from(allele.len().saturating_sub(spelling_length(origin)))
-                    .expect("a flank shorter than 65,536 bases")
-            })
-            .collect(),
+        flank_bases_per_allele,
         reach_per_allele: origins
             .iter()
             .map(|&origin| widening.reach_per_allele[origin])

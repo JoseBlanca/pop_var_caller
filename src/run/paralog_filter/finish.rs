@@ -188,8 +188,8 @@ pub enum ParalogFilterError {
     /// The parked records could not be scored.
     #[error("the parked records could not be scored for hidden duplications")]
     Scoring(#[source] PassTwoError),
-    /// The VCF could not be created. **The records are still parked at this point**, and the
-    /// spill's own guard removes them as the run unwinds.
+    /// The VCF could not be created. **The records are still parked at this point**, and the run
+    /// keeps them for `pvc resume-calling`.
     #[error("the calls could not be written to {}", path.display())]
     OutputNotCreated {
         /// Where they were going.
@@ -254,6 +254,9 @@ pub fn fit_score_and_write_the_calls(
 /// its reads share outside them is one the run never looked at, not one it left uncalled
 /// ([`super::shared_differences`]). `None` counts every position as walked.
 ///
+/// **Everything here can fail after days of calling**, so a run keeps what resuming it needs
+/// ([`super::resume::save`]) before it calls this.
+///
 /// # Panics
 ///
 /// As `fit_score_and_write_the_calls`.
@@ -277,24 +280,6 @@ pub fn fit_score_and_write_the_calls_explaining(
     walked: Option<&GenomeRegions>,
     explained: Option<&mut ParalogExplanations>,
 ) -> Result<FilteredRun, ParalogFilterError> {
-    // **What a later run needs to finish this one from its spill, kept before anything here can
-    // fail** (`resume`): calling has ended, and the histograms exist nowhere else. A run that
-    // cannot keep them goes on — it only loses the chance to be resumed, which it says.
-    match super::resume::save(
-        spill,
-        &histograms,
-        inbreeding,
-        asked_for,
-        &metadata,
-        ploidy,
-        walked,
-    ) {
-        Ok(()) => tracing::debug!("resume point kept beside the spill"),
-        Err(why) => tracing::warn!(
-            "this run could not keep what resuming it would need, and goes on without: {}",
-            crate::error_render::format_error_chain(&why)
-        ),
-    }
     let WhatTheOperatorAskedFor {
         target_fdr,
         tag_instead_of_dropping,

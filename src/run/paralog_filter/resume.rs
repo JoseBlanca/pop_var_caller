@@ -18,8 +18,10 @@
 //!
 //! **What it is checked against.** The spill has no version of its own — it is written and read
 //! inside one run ([`super::spill`]) — so the manifest records [`SPILL_FORMAT`] and a build whose
-//! spill differs refuses to read it rather than misread it. The entry count is checked by the
-//! readers as they go, as in a run that never stopped.
+//! spill differs refuses to read it rather than misread it. It also records both files' sizes, so
+//! that a file cut short, by a power cut or by a copy that did not finish, is refused before
+//! anything is scored. Inside the spill, each frame's checksum and the entry count are checked by
+//! the readers as they go, as in a run that never stopped.
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -30,7 +32,7 @@ use thiserror::Error;
 use super::finish::WhatTheOperatorAskedFor;
 use super::pass_two::TargetFdr;
 use super::spill::SPILL_FORMAT;
-use super::spill_file::{SpillFile, SpillFileError};
+use super::spill_file::{SPILL_FILE_NAME, SpillFile, SpillFileError};
 use crate::neighbour_evidence::phase::PathAgreement;
 use crate::neighbour_evidence::stage::NeighbourEvidenceDecision;
 use crate::neighbour_evidence::windows::{MarginThinning, WindowSizes};
@@ -83,9 +85,13 @@ pub fn is_resumable(directory: &Path) -> bool {
 /// the manifest. A spill with no directory of its own — one named beside an output, in tests —
 /// keeps none.
 ///
+/// **The spill is forced to the disk first**, so that after a power cut a directory holding the
+/// manifest also holds the calls.
+///
 /// # Errors
 ///
-/// If either file cannot be written.
+/// If the spill cannot be forced to the disk, or either file cannot be written. No manifest is
+/// left then, except one an earlier `save` completed, which still describes the same spill.
 pub fn save(
     spill: &SpillFile,
     histograms: &[SampleHistogram],
@@ -98,7 +104,9 @@ pub fn save(
     let Some(directory) = spill.directory() else {
         return Ok(());
     };
-    write_then_rename(&directory.join(HISTOGRAMS_FILE_NAME), |out| {
+    let spill_bytes = force_to_the_disk(&directory.join(SPILL_FILE_NAME))?;
+    let histograms_path = directory.join(HISTOGRAMS_FILE_NAME);
+    write_then_rename(&histograms_path, |out| {
         let mut line = String::new();
         for (sample, histogram) in histograms.iter().enumerate() {
             line.clear();
@@ -111,6 +119,8 @@ pub fn save(
         resume_format: RESUME_FORMAT,
         spill_format: SPILL_FORMAT,
         spill_entries: spill.entries_written(),
+        spill_bytes: Some(spill_bytes),
+        histograms_bytes: Some(size_of(&histograms_path)?),
         ploidy: ploidy.get(),
         inbreeding_bits: inbreeding.iter().map(|f| f.get().to_bits()).collect(),
         hidden_dup: HiddenDupAsked {
@@ -132,6 +142,51 @@ pub fn save(
     write_then_rename(&directory.join(RESUME_FILE_NAME), |out| {
         serde_json::to_writer_pretty(&mut *out, &manifest).map_err(std::io::Error::other)?;
         out.write_all(b"\n")
+    })?;
+    // The renames themselves, which some file systems keep in memory for a while. A directory
+    // that cannot be synced does not make the files in it any less complete.
+    let _ = File::open(directory).and_then(|directory| directory.sync_all());
+    Ok(())
+}
+
+/// Forces a written file's bytes to the disk, and says how many they are.
+fn force_to_the_disk(path: &Path) -> Result<u64, ResumeError> {
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .and_then(|file| {
+            file.sync_all()?;
+            Ok(file.metadata()?.len())
+        })
+        .map_err(|source| ResumeError::Write {
+            path: path.to_path_buf(),
+            source,
+        })
+}
+
+fn size_of(path: &Path) -> Result<u64, ResumeError> {
+    std::fs::metadata(path)
+        .map(|file| file.len())
+        .map_err(|source| ResumeError::Read {
+            path: path.to_path_buf(),
+            source,
+        })
+}
+
+/// Refuses a file of another size than the stopped run wrote; `None` for a manifest that did not
+/// record it.
+fn check_the_size(path: &Path, written: Option<u64>) -> Result<(), ResumeError> {
+    let Some(written) = written else {
+        return Ok(());
+    };
+    let found = size_of(path)?;
+    if found == written {
+        return Ok(());
+    }
+    Err(ResumeError::OtherSize {
+        path: path.to_path_buf(),
+        found,
+        written,
     })
 }
 
@@ -141,7 +196,8 @@ pub fn save(
 ///
 /// If the manifest or the histograms are missing, unreadable or malformed, if either was written
 /// by a build with another layout of the manifest or of the spill, if a value fails its type's
-/// check, or if there is no spill.
+/// check, if there is no spill, or if the spill or the histograms are not the size the stopped run
+/// wrote.
 pub fn load(directory: &Path) -> Result<ResumePoint, ResumeError> {
     let manifest_path = directory.join(RESUME_FILE_NAME);
     let malformed = |source| ResumeError::Manifest {
@@ -234,9 +290,12 @@ pub fn load(directory: &Path) -> Result<ResumePoint, ResumeError> {
     let metadata = manifest
         .header
         .into_metadata(manifest.refinement, &inbreeding)?;
-    let histograms = read_histograms(&directory.join(HISTOGRAMS_FILE_NAME), samples)?;
     let spill = SpillFile::finished_in(directory, manifest.spill_entries)
         .map_err(|source| ResumeError::Spill { source })?;
+    check_the_size(&directory.join(SPILL_FILE_NAME), manifest.spill_bytes)?;
+    let histograms_path = directory.join(HISTOGRAMS_FILE_NAME);
+    check_the_size(&histograms_path, manifest.histograms_bytes)?;
+    let histograms = read_histograms(&histograms_path, samples)?;
     Ok(ResumePoint {
         spill,
         histograms,
@@ -299,9 +358,13 @@ fn write_then_rename(
             .sync_all()?;
         std::fs::rename(&temporary, path)
     })();
-    written.map_err(|source| ResumeError::Write {
-        path: path.to_path_buf(),
-        source,
+    written.map_err(|source| {
+        // On a full disk, its bytes are ones the VCF may need.
+        let _ = std::fs::remove_file(&temporary);
+        ResumeError::Write {
+            path: path.to_path_buf(),
+            source,
+        }
     })
 }
 
@@ -312,6 +375,12 @@ struct Manifest {
     resume_format: u32,
     spill_format: u32,
     spill_entries: u64,
+    /// The spill's size; absent in a manifest written before it was kept, as is the next one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spill_bytes: Option<u64>,
+    /// The histograms' file's size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    histograms_bytes: Option<u64>,
     ploidy: u8,
     inbreeding_bits: Vec<u64>,
     hidden_dup: HiddenDupAsked,
@@ -619,6 +688,20 @@ pub enum ResumeError {
         what: String,
         /// Why.
         why: String,
+    },
+    /// A file is not the size the stopped run wrote.
+    #[error(
+        "`{}` is {found} bytes and the stopped run wrote {written}: it is damaged, or was copied \
+         only in part",
+        path.display()
+    )]
+    OtherSize {
+        /// The file.
+        path: PathBuf,
+        /// Its size now.
+        found: u64,
+        /// The size written.
+        written: u64,
     },
     /// The spill is not in the directory.
     #[error("the run's spill is not in the scratch directory")]

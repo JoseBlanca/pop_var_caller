@@ -739,8 +739,9 @@ removing a worktree loses no commit.
   step; (C) with groups, an inbreeding coefficient is written with the spread of its posterior
   over a grid of 0.01 as its standard error, 0.00002 for some samples; (D) a cohort of 16 copies
   of one sample sends each of the fit's three starting points to the pass limit, 1 h 44 min for
-  what the first shows; (E) `resume-calling` still removes the scratch directory on a failure
-  after the resume point loaded, unless `--keep-tmp-on-error`; recommended, never on failure;
+  what the first shows; (E) `resume-calling` removed the scratch directory on a failure
+  after the resume point loaded, unless `--keep-tmp-on-error` — **fixed 2027-01-02: a run that
+  fails after calling keeps it, in all three commands** (`command_line.md` §7.5);
   (F) `DP` leaves out the reads over part of a repeat's window that the `PL` counts, so a record
   cut from the window can read `GQ` 37 at `DP` 0; say so in `vcf_output.md` or count them.
   Wording: a membership row is sometimes written with 16 decimals; `--ploidy 4 disagrees with …`

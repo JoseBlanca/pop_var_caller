@@ -628,6 +628,41 @@ fn the_report_names_reads_dropped_for_no_qualities_or_a_long_deletion() {
     );
 }
 
+/// **Reads left out around an indel that would have made a locus too wide are reported with their
+/// sample**, and a sample without any has no such line.
+#[test]
+fn the_report_counts_the_reads_left_out_for_the_width_of_their_indel() {
+    let (_zeta, _alpha, read_groups) = a_cohorts_read_groups();
+    let run_of = |times: u64| {
+        let filters = ReadFilterCounts {
+            kept: 900,
+            ..ReadFilterCounts::default()
+        };
+        let mut walk = walked(
+            "zeta",
+            ground_mostly_called(),
+            vec![(Some(ReadGroupId(0)), filters)],
+        );
+        walk.snp_indel = Some(crate::locus_generation::pileup::PileupGeneratorCounts {
+            reads_left_out_as_too_wide: times,
+            ..Default::default()
+        });
+        rendered(
+            &a_run(3, 0, Vec::new(), Vec::new(), vec![walk]),
+            &read_groups,
+            &a_defaults_runs_parameters(&read_groups),
+            1_000,
+        )
+    };
+    let two = run_of(2);
+    assert!(
+        two.contains("    2 reads left out around an insertion or a deletion of theirs"),
+        "{two}"
+    );
+    assert!(two.contains("more than 5000 reference bases"), "{two}");
+    assert!(!run_of(0).contains("left out around"));
+}
+
 /// **A read group that dropped nothing is not printed at all**, which is the same rule one step
 /// up: a line saying a filter did nothing is a line to discard.
 #[test]

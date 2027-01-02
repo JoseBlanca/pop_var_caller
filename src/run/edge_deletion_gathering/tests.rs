@@ -205,6 +205,34 @@ fn a_merged_generic_records_read_alleles_are_lost_and_counted() {
     assert_eq!(gathering.counts().read_alleles_lost_to_a_merge, 3);
 }
 
+/// **An insertion of more than 65,535 bases beside a tract leaves the two records as they came,
+/// counted, and the run goes on.** The merged record counts each allele's flank bases in 16 bits,
+/// and this stopped the run. One base fewer than the limit is merged.
+#[test]
+fn an_insertion_too_long_to_count_beside_a_tract_leaves_the_records_unmerged() {
+    // The insertion's allele is one base of flank and what it inserts.
+    for (flank_bases, merged) in [(65_535, true), (65_536, false)] {
+        let inserted = vec![b'A'; flank_bases];
+        let mut gathering = EdgeDeletionGathering::default();
+        let out = written(
+            &mut gathering,
+            vec![
+                a_tract_widened_right(&[(&[0, 2], 30.0)]),
+                record(
+                    region(110, 110),
+                    &[b"A", &inserted],
+                    &[(&[0, 1], 40.0)],
+                    None,
+                ),
+            ],
+        );
+        let counts = gathering.counts();
+        assert_eq!(out.len(), if merged { 1 } else { 2 }, "{flank_bases}");
+        assert_eq!(counts.generic_records_merged, u64::from(merged));
+        assert_eq!(counts.generic_records_left_unmerged, u64::from(!merged));
+    }
+}
+
 /// **Another sample's own SNP becomes an allele of the STR record, and the STR record wins
 /// where the generic call disagrees.** Sample 0 carries the deletion and its generic call is
 /// `0/1`: the deletion takes the `G`, the expansion pairs with the reference. Sample 1 carries

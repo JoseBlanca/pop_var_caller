@@ -449,6 +449,8 @@ fn ng_counters(summary: super::RunSummary) -> SummaryCounters {
         reads_evicted_at_ceiling: _,
         positions_short_of_cap: _,
         short_of_cap_deficit: _,
+        // Production stops the run where ng leaves the read out.
+        reads_left_out_as_too_wide: _,
         column_depth_high_water: _,
         pending_mates_high_water: _,
         // The fairness census over capped columns — a measurement of ng's own sampling

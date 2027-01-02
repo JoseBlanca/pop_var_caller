@@ -466,29 +466,16 @@ fn refinement_memory_is_judged_before_calling_and_only_warns() {
     assert_eq!(unread.memory_watch.limit, None);
 }
 
-/// An error that holds another, as the filter's errors hold the writer's.
-#[derive(Debug, thiserror::Error)]
-#[error("the run could not finish")]
-struct AnErrorAround(#[source] crate::vcf::writer::VcfWriteError);
-
-/// **A refinement window over its budget keeps the scratch directory, without `--keep-tmp-on-error`**:
-/// the stop comes after calling, so the directory is what `pvc resume-calling` finishes from.
+/// **A run that stops after calling keeps its scratch directory, without `--keep-tmp-on-error`**:
+/// it holds the only copy of the calling, and is what `pvc resume-calling` finishes from.
 #[test]
-fn a_run_stopped_by_a_refinement_window_over_budget_keeps_its_scratch_directory() {
+fn a_run_that_failed_after_calling_keeps_its_scratch_directory() {
     let (mut scratch, file) = a_scratch_directory_holding_a_file(ScratchOnFailure::Removed);
     let directory = scratch.path().to_path_buf();
-    let stop = AnErrorAround(crate::vcf::writer::VcfWriteError::RefinementOverBudget(
-        crate::neighbour_evidence::stage::WindowOverBudget {
-            contig: 0,
-            position: 1,
-            records: 10,
-            samples: 2,
-            bytes: 2_000,
-            budget: 1_000,
-        },
-    ));
+    assert_eq!(scratch.to_resume_from(), None);
 
-    scratch.keep_if_refinement_stopped(&stop);
+    scratch.the_finished_calls_are_kept();
+    assert_eq!(scratch.to_resume_from(), Some(directory.as_path()));
     drop(scratch);
 
     assert_eq!(
@@ -498,19 +485,20 @@ fn a_run_stopped_by_a_refinement_window_over_budget_keeps_its_scratch_directory(
     std::fs::remove_dir_all(directory.parent().expect("a parent")).expect("the test's to remove");
 }
 
-/// **Any other error leaves the choice as it was**: removed without the flag.
+/// **Once the VCF is complete the directory is no longer the only copy of the calling**, so a
+/// failure after that (writing `--explain-loci`) removes it as a failure before calling ended does.
 #[test]
-fn a_run_stopped_by_another_error_still_removes_its_scratch_directory() {
+fn a_run_that_failed_after_writing_its_calls_removes_its_scratch_directory() {
     let (mut scratch, _) = a_scratch_directory_holding_a_file(ScratchOnFailure::Removed);
     let directory = scratch.path().to_path_buf();
-    let other = AnErrorAround(crate::vcf::writer::VcfWriteError::RefinementStopped);
 
-    scratch.keep_if_refinement_stopped(&other);
+    scratch.the_finished_calls_are_kept();
+    scratch.the_calls_are_written();
     drop(scratch);
 
     assert!(
         !directory.exists(),
-        "the scratch directory outlived a failed run"
+        "the scratch directory outlived a run whose VCF is complete"
     );
     std::fs::remove_dir_all(directory.parent().expect("a parent")).expect("the test's to remove");
 }
