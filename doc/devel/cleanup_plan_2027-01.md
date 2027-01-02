@@ -32,9 +32,9 @@ could delete a directory of results
 
 | item | status |
 |---|---|
-| 0.1 `scripts/code_quality_oracle.sh`: leave the build's commit out of the comparison. Psp headers have carried it since 2026-12-24, so every commit would have looked like a changed output | in progress |
-| 0.2 Record the baseline again on `main` (the old one is of 2026-12-14, with 59 of 69 outputs stale) | in progress |
-| 0.3 Delete `scripts/promote_ng_oracle.sh` and its baseline (7 of 7 outputs stale; the review of 2026-12-24 recommended deleting the baseline), unless something still uses the script. Survey: nothing uses it; goes with 1.6 | open |
+| 0.1 `scripts/code_quality_oracle.sh`: leave the build's commit out of the comparison. Psp headers have carried it since 2026-12-24, so every commit would have looked like a changed output | done (34c74668) |
+| 0.2 Record the baseline again on `main` (the old one is of 2026-12-14, with 59 of 69 outputs stale) | done, 2027-01-02: five passes, all identical, 170 to 175 s each |
+| 0.3 Delete `scripts/promote_ng_oracle.sh` and its baseline (7 of 7 outputs stale; the review of 2026-12-24 recommended deleting the baseline), unless something still uses the script. Survey: nothing uses it; goes with 1.6 | in progress |
 
 ## Step 1. Remove what pvc no longer needs
 
@@ -47,8 +47,8 @@ Program code, without tests and comments, grew from about 75,000 to 102,000 line
 | 1.2 The owner looks over the table of 1.1 | waiting for owner |
 | 1.3 Delete the settled switches, with the code only they reach. Packages A to K of the report, in its order. The 13 settings a psp header records go on being written, as constants, so that psps do not change | open |
 | 1.4 **Unreachable code**: ask the compiler what the `pvc` command cannot reach, as on 2026-10-31, and delete it | open |
-| 1.5 **Programs in `examples/`**: survey done (`reports/reviews/leftover_programs_2027-01-02.md`, part 1): 43 programs, 27 to delete and 16 to keep | open, after the baseline |
-| 1.6 **Scripts and tests of the deleted caller**: which one-off scripts, comparisons with the old caller and research probes still protect something. Survey done (same report, parts 2 and 3): keep every comparison with the old caller; delete 7 ignored tests that only measure, and 14 scripts. `CLAUDE.md` names one of the scripts, so that one waits for the owner | open, after the baseline |
+| 1.5 **Programs in `examples/`**: survey done (`reports/reviews/leftover_programs_2027-01-02.md`, part 1): 43 programs, 27 to delete and 16 to keep | in progress |
+| 1.6 **Scripts and tests of the deleted caller**: which one-off scripts, comparisons with the old caller and research probes still protect something. Survey done (same report, parts 2 and 3): keep every comparison with the old caller; delete 7 ignored tests that only measure, and 14 scripts. `CLAUDE.md` names one of the scripts, so that one waits for the owner | in progress |
 | 1.6b Copy into `main` the 14 reports that exist only on unmerged branches; `todo.md` cites 11 of them | done (1f3643a5, edf9fb32, e692bbfe, 22db5b52) |
 | 1.6c The reports of 19 to 23 December that code and specs cite are only on `dv-gap`: bring them into `main` when that branch's work is finished | waiting for owner |
 | 1.7 **Worktrees and branches**: remove the merged ones; archive tag for an unmerged one before its branch goes. Survey done (same report, part 4): 7 merged worktrees can go, 7 more after an archive tag, 4 stay | waiting for owner |
