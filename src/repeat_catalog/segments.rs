@@ -223,35 +223,34 @@ fn repeat_features_of_contig(
             .purity
             .is_some_and(|purity| purity >= class.min_purity)
     });
-    // Nearly every contig holds a joined tract or two at most, so the rows are copied only
-    // when one reading has to go.
-    let chosen_rows: Vec<FoundRepeat>;
-    let (rows, detected) = if keep.iter().all(|&kept| kept) {
-        (rows, detected)
-    } else {
-        chosen_rows = rows
-            .iter()
-            .zip(&keep)
-            .filter(|&(_, &kept)| kept)
-            .map(|(row, _)| row.clone())
-            .collect();
-        let detected = detected
-            .into_iter()
-            .zip(&keep)
-            .filter_map(|(iv, &kept)| kept.then_some(iv))
-            .collect();
-        (&chosen_rows[..], detected)
-    };
+    // The rows left out are passed over, never copied around: a human chromosome 1 has 1.6
+    // million rows of 80 bytes.
+    let mut detected = detected;
+    let mut kept = keep.iter();
+    detected.retain(|_| *kept.next().expect("one answer an interval"));
+    let chosen_rows = rows
+        .iter()
+        .zip(&keep)
+        .filter_map(|(row, &kept)| kept.then_some(row));
 
     // 2. The pre-screen, unchanged: step 3's own `prefilter` over those intervals.
     let cleaned = segment_criteria::prefilter(&detected, class);
+    drop(detected);
 
     // 3. Admission, gate for gate as `classify` runs it — but reading the stored cut,
     //    motif and purity instead of the bases (§5.1).
     // The requested spans, indexed once so each per-row and per-run question below visits only
     // the spans it can overlap.
     let wanted = wanted.map(|spans| SpanIndex::new(spans, contig));
-    let admitted = admit(chrom, rows, &cleaned, contig_len, class, contig, wanted);
+    let admitted = admit(
+        chrom,
+        chosen_rows,
+        &cleaned,
+        contig_len,
+        class,
+        contig,
+        wanted,
+    );
 
     // 4-5. The satellite cap over the cleaned coverage, then the features.
     let runs = coverage_runs(&cleaned);
@@ -294,7 +293,7 @@ fn repeat_features_of_contig(
     let describe_member = |interval: &RepeatInterval| {
         // PANIC-FREE: `resolve_features` hands over only intervals of `admitted.bundled`, and
         // `admit` keyed `bundle_members` by `detected_interval` of exactly the rows that
-        // `pair_with_rows_by_ref(&kept, &bundled)` matched to those intervals — the same
+        // `pair_with_rows(&kept, &bundled)` matched to those intervals — the same
         // equality, so every key is present. Two rows sharing a key share their detected
         // span and period, so their bases, cut and motif too: either is the right answer.
         let at = members
@@ -360,9 +359,9 @@ fn bundle_member_from_row(row: &FoundRepeat) -> BundleMember {
 /// The one difference is where three values come from: the whole-motif cut, the motif and
 /// the purity are read off the row rather than recomputed from bases. Everything the
 /// criteria decide is decided here, now, so a reader may move any of them.
-fn admit(
+fn admit<'a>(
     chrom: &str,
-    rows: &[FoundRepeat],
+    rows: impl Iterator<Item = &'a FoundRepeat>,
     cleaned: &[RepeatInterval],
     contig_len: Bp,
     class: &SsrSegmentCriteria,
@@ -424,11 +423,11 @@ fn admit(
     // The isolated intervals are a subsequence of what went in, and `kept` is in that same
     // order, so the same cursor walk pairs them — the rows this time being `kept`, not the
     // contig's, since the bundling was fed `kept`'s order.
-    let isolated_rows = pair_with_rows_by_ref(&kept, &kept_intervals);
+    let isolated_rows = pair_with_rows(kept.iter().copied(), &kept_intervals);
     // The bundled intervals are a subsequence of the same order, so the same walk finds
     // each one's row — and with it the cut and the motif a member carries.
     let mut bundle_members: Vec<(IntervalKey, BundleMember)> =
-        pair_with_rows_by_ref(&kept, &bundled)
+        pair_with_rows(kept.iter().copied(), &bundled)
             .into_iter()
             .map(|row| {
                 (
@@ -467,34 +466,14 @@ fn admit(
 /// order, with some dropped. An interval that does not appear is skipped rather than
 /// searched for — it cannot have come from these rows.
 fn pair_with_rows<'a>(
-    rows: &'a [FoundRepeat],
+    mut rows: impl Iterator<Item = &'a FoundRepeat>,
     subsequence: &[RepeatInterval],
 ) -> Vec<&'a FoundRepeat> {
     let mut out = Vec::with_capacity(subsequence.len());
-    let mut cursor = rows.iter();
     for interval in subsequence {
-        for row in cursor.by_ref() {
+        for row in rows.by_ref() {
             if detected_interval(row) == *interval {
                 out.push(row);
-                break;
-            }
-        }
-    }
-    out
-}
-
-/// [`pair_with_rows`] over rows already borrowed — the second walk, whose left-hand side is
-/// the survivors of the first rather than the contig's rows.
-fn pair_with_rows_by_ref<'a>(
-    rows: &[&'a FoundRepeat],
-    subsequence: &[RepeatInterval],
-) -> Vec<&'a FoundRepeat> {
-    let mut out = Vec::with_capacity(subsequence.len());
-    let mut cursor = rows.iter();
-    for interval in subsequence {
-        for row in cursor.by_ref() {
-            if detected_interval(row) == *interval {
-                out.push(*row);
                 break;
             }
         }
@@ -553,14 +532,7 @@ fn finish_from_row(
         debug_assert!(false, "a stored motif is not a valid motif: {e}");
         RejectionReason::NoCleanTrim
     })?;
-    SsrSegment::new(
-        chrom.to_string().into_boxed_str(),
-        tract_start,
-        tract_end,
-        motif,
-        purity,
-    )
-    .map_err(|e| {
+    SsrSegment::new(chrom.into(), tract_start, tract_end, motif, purity).map_err(|e| {
         debug_assert!(
             false,
             "the catalog built an invalid locus, so the arithmetic is wrong: {e} \

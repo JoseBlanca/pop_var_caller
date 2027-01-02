@@ -127,7 +127,7 @@ pub struct DetectionSettings {
     pub depth_correlation_factor: f64,
     /// Rounds at most, in the first pass and in each piece of the second.
     ///
-    /// 16. Many cohorts never settle, and more rounds do not find more: in seven simulated cohorts of 30 to
+    /// It is 16: many cohorts never settle, and more rounds do not find more: in seven simulated cohorts of 30 to
     /// 150 samples, 30 found no carrier more in any, and up to 47 fewer of 810, in nearly twice the time.
     /// Twelve are too few: a quarter more sequence was wrongly called duplicated in two of them.
     pub most_rounds: usize,

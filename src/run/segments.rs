@@ -9,9 +9,10 @@
 //! That is why they are computed once and shared: k samples over one segmentation, never k
 //! segmentations that happen to agree.
 
-use crate::region_typing::{
-    GenomeRegions, RegionKind, TypedRegion, hand_satellites_to_the_generic_path,
-};
+use crate::region_typing::packed::SegmentList;
+use crate::region_typing::{GenomeRegions, hand_satellites_to_the_generic_path};
+#[cfg(test)]
+use crate::region_typing::{RegionKind, TypedRegion};
 #[cfg(test)]
 use crate::repeat_catalog::RepeatCatalogError;
 #[cfg(test)]
@@ -39,18 +40,16 @@ pub use crate::segmentation_inputs::{
 /// pace, so a stream would mean re-reading the catalog once per sample
 /// (`doc/devel/ng/arch/run_streaming.md` §1, §2).
 ///
-/// **What that costs is unmeasured, and it is the one term of a run that grows with the
-/// genome rather than with the cohort.** A `TypedRegion` is a span, a kind, and — at a repeat
-/// tract — an owned motif and contig name. How many segments a genome has at the criteria a
-/// run asks with has never been counted; spec §11's question 1 is that measurement. Beside 63
-/// open alignment files it is small; at one sample it may not be.
+/// **What that costs is the one term of a run that grows with the genome rather than with the
+/// cohort**: 4.4 million segments for a human genome at the default criteria, 142 MB in a
+/// [`SegmentList`].
 ///
 /// **Neither `Clone` nor a deriving `Debug`.** A clone would deep-copy the whole list for a
 /// second holder that the design says should not exist, and a derived `Debug` would print
 /// every segment.
 pub struct Segmentation {
     inputs: SegmentationInputs,
-    segments: Vec<TypedRegion>,
+    segments: SegmentList,
     /// The analysed regions as the merge takes them — a slice, where
     /// [`SegmentationInputs::analysed_regions`] is the set the compatibility checks compare.
     ///
@@ -87,13 +86,12 @@ impl Segmentation {
         repeat_tract_criteria: StrRepeatCriteria,
         catalog_path: PathBuf,
     ) -> Result<Self, RunError> {
-        let segments =
-            segments
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|source| RunError::Catalog {
-                    path: catalog_path,
-                    source,
-                })?;
+        let segments = segments
+            .collect::<Result<SegmentList, _>>()
+            .map_err(|source| RunError::Catalog {
+                path: catalog_path,
+                source,
+            })?;
         Ok(Self::of_segments(
             segments,
             analysed,
@@ -114,14 +112,18 @@ impl Segmentation {
     /// catalog and criteria `repeat_ground` records, and only the caller can guarantee it.
     #[must_use]
     pub fn of_segments(
-        segments: Vec<TypedRegion>,
+        segments: SegmentList,
         analysed: GenomeRegions,
         repeat_ground: RepeatGround,
     ) -> Self {
         let analysed_regions: Vec<GenomeRegion> = analysed.iter().collect();
         let (segments, satellites_on_the_generic_path) = match repeat_ground {
             RepeatGround::CallSatellites(_) => {
-                hand_satellites_to_the_generic_path(segments, &analysed_regions)
+                let (segments, satellites) = hand_satellites_to_the_generic_path(
+                    segments.iter().collect(),
+                    &analysed_regions,
+                );
+                (segments.into_iter().collect(), satellites)
             }
             RepeatGround::StrPaths(_) | RepeatGround::GenericPathOnly => (segments, Vec::new()),
         };
@@ -164,7 +166,7 @@ impl Segmentation {
     /// The segments, in genome order. A segment never crosses a contig and is never cut
     /// (spec §4.3), which is the generator's guarantee and not re-checked here.
     #[must_use]
-    pub fn segments(&self) -> &[TypedRegion] {
+    pub fn segments(&self) -> &SegmentList {
         &self.segments
     }
 
@@ -204,35 +206,14 @@ impl Segmentation {
 /// overlap an STR region both grow over it and are merged. **Two runs whose regions meet inside
 /// one STR region both call it**; a panel split there is the case to avoid. Growing adds no
 /// generic ground — the STR region is the whole of what is added.
-fn grown_over_str_ground(
-    analysed: Vec<GenomeRegion>,
-    segments: &[TypedRegion],
-) -> Vec<GenomeRegion> {
-    let str_ground: Vec<GenomeRegion> = segments
-        .iter()
-        .filter(|segment| {
-            matches!(
-                segment.kind,
-                RegionKind::SsrSegment(_) | RegionKind::SsrBundle { .. }
-            )
-        })
-        .map(|segment| segment.region)
-        .collect();
-    if str_ground.is_empty() {
+fn grown_over_str_ground(analysed: Vec<GenomeRegion>, segments: &SegmentList) -> Vec<GenomeRegion> {
+    if !segments.has_str_ground() {
         return analysed;
     }
-    // Both lists are in genome order and STR regions never overlap one another, so the ones
-    // overlapping a region start at the first whose end reaches it. Growing over one cannot reach
-    // the next, which starts past its end.
-    let key = |region: &GenomeRegion| (region.contig.get(), region.end.get());
+    // Growing over one STR region cannot reach the next, which starts past its end.
     let mut merged: Vec<GenomeRegion> = Vec::with_capacity(analysed.len());
     for mut region in analysed {
-        let (contig, first, last) = (region.contig, region.start.get(), region.end.get());
-        let from = str_ground.partition_point(|ground| key(ground) < (contig.get(), first));
-        for ground in str_ground[from..]
-            .iter()
-            .take_while(|ground| ground.contig == contig && ground.start.get() <= last)
-        {
+        for ground in segments.str_ground_overlapping(region) {
             region.start = region.start.min(ground.start);
             region.end = region.end.max(ground.end);
         }
@@ -283,7 +264,7 @@ mod tests {
     /// one; and generic ground beside a region is never added.
     #[test]
     fn the_analysed_ground_grows_over_str_regions_that_cross_its_edges() {
-        let segments = vec![
+        let segments: SegmentList = [
             TypedRegion {
                 region: span(0, 1, 85),
                 kind: RegionKind::Generic,
@@ -305,7 +286,9 @@ mod tests {
                 region: span(0, 136, 1_000),
                 kind: RegionKind::Generic,
             },
-        ];
+        ]
+        .into_iter()
+        .collect();
         let grown = grown_over_str_ground(
             vec![span(0, 100, 120), span(0, 130, 140), span(0, 500, 600)],
             &segments,
@@ -410,7 +393,7 @@ mod tests {
         )
         .expect("a clean stream builds");
 
-        assert_eq!(segmentation.segments(), given.as_slice());
+        assert_eq!(segmentation.segments().iter().collect::<Vec<_>>(), given);
     }
 
     /// What a segmentation reports about itself is what it was built from — the property

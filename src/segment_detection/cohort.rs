@@ -476,7 +476,7 @@ pub(super) fn site_part(
     let teaches = f64::from(teaching(states)) / 255.0;
     if teaches > 0.0 {
         let mut mixed = [UNEXPLAINED; ARRANGEMENTS];
-        for around in 0..2 {
+        for (around, genotypes) in genotypes.iter().enumerate() {
             for kind in 0..DUPLICATED_KINDS {
                 let states = if around == 0 {
                     share(DUPLICATED_IN_INBRED + kind)
@@ -485,8 +485,7 @@ pub(super) fn site_part(
                 };
                 let weight = states / teaches;
                 if weight > 0.0 {
-                    let here =
-                        arrangement_likelihoods(&likelihood.duplicated[kind], &genotypes[around]);
+                    let here = arrangement_likelihoods(&likelihood.duplicated[kind], genotypes);
                     for (sum, value) in mixed.iter_mut().zip(here) {
                         *sum += weight * value;
                     }
@@ -495,7 +494,7 @@ pub(super) fn site_part(
             for (at, by_extra) in likelihood.patch_at.iter().enumerate() {
                 let states = share(patch(at, around));
                 if states > 0.0 {
-                    let here = arrangement_likelihoods(by_extra, &genotypes[around]);
+                    let here = arrangement_likelihoods(by_extra, genotypes);
                     for (sum, value) in mixed.iter_mut().zip(here) {
                         *sum += states / teaches * value;
                     }

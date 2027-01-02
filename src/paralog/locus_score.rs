@@ -737,11 +737,12 @@ fn polymorphic_duplication_log_likelihood(
 ) -> f64 {
     let configs = &precompute.configs;
     let cohort_size = precompute.cohort_size;
-    // The one-copy term of each sample at each `p`, and each carrier configuration's, as
-    // probabilities over the sample's largest.
+    // The one-copy term of each sample at each `p`, and each carrier configuration's (row-major
+    // `[config][sample]`), as probabilities over the sample's largest.
     let mut tops = 0.0;
-    let mut one_copy = vec![0.0; ONE_COPY_FREQUENCY_POINTS * usable.len()];
+    let mut one_copy = vec![[0.0; ONE_COPY_FREQUENCY_POINTS]; usable.len()];
     let mut carrier = vec![0.0; configs.len() * usable.len()];
+    let mut copies = Vec::with_capacity(configs.len());
     for (s, sample) in usable.iter().enumerate() {
         let obs = &sample.observation;
         let sigma0 = sample.single_copy_depth_sd;
@@ -751,67 +752,62 @@ fn polymorphic_duplication_log_likelihood(
         let genotypes = precompute
             .one_copy_alleles(obs)
             .map(|allele| depth + allele.log_likelihood(alt, reference));
-        let copies: Vec<f64> = configs
-            .iter()
-            .map(|config| {
-                ln_normal(
-                    obs.relative_copy_number,
-                    config.coverage_mean,
-                    sigma0 * config.coverage_sigma_factor,
-                ) + precompute
-                    .carrier_allele(config, obs)
-                    .log_likelihood(alt, reference)
-            })
-            .collect();
+        copies.clear();
+        copies.extend(configs.iter().map(|config| {
+            ln_normal(
+                obs.relative_copy_number,
+                config.coverage_mean,
+                sigma0 * config.coverage_sigma_factor,
+            ) + precompute
+                .carrier_allele(config, obs)
+                .log_likelihood(alt, reference)
+        }));
         let top = genotypes
             .iter()
             .chain(&copies)
             .fold(f64::NEG_INFINITY, |most, &log| most.max(log));
         tops += top;
         let genotypes = genotypes.map(|log| float::exp(log - top));
-        for i in 0..ONE_COPY_FREQUENCY_POINTS {
+        for (i, term) in one_copy[s].iter_mut().enumerate() {
             let prior = precompute.one_copy_genotype_priors[i * cohort_size + sample.cohort_index];
-            one_copy[i * usable.len() + s] = (0..3).map(|g| prior[g] * genotypes[g]).sum::<f64>();
+            *term = (0..3).map(|g| prior[g] * genotypes[g]).sum::<f64>();
         }
         for (j, log) in copies.iter().enumerate() {
             carrier[j * usable.len() + s] = float::exp(log - top);
         }
     }
-    // The logarithm of a product of one term a sample, one logarithm a group of samples.
-    let log_product = |term: &dyn Fn(usize) -> f64| {
-        let mut log = 0.0;
-        for first in (0..usable.len()).step_by(SAMPLES_A_PRODUCT) {
-            let group = first..(first + SAMPLES_A_PRODUCT).min(usable.len());
-            let product: f64 = group.clone().map(term).product();
-            log += if product.is_normal() {
-                float::ln(product)
-            } else {
-                group
-                    .map(|s| float::ln(term(s).max(PROBABILITY_FLOOR)))
-                    .sum()
-            };
-        }
-        log
-    };
 
+    // **Every `p` is worked out at once, a sample at a time**: the same products in the same order
+    // as one `p` at a time, laid out so the compiler does several in one instruction. This is the
+    // filter's inner loop, `carrier frequencies × configurations × p × samples` steps a record.
     let mut lse = LogSumExp::new();
     let mut cells = 0usize;
-    let log_one_copy: Vec<f64> = one_copy
-        .chunks(usable.len())
-        .map(|terms| log_product(&|s| terms[s]))
-        .collect();
+    let log_one_copy = log_products(usable.len(), |s| one_copy[s]);
+    let mut without_it = vec![[0.0; ONE_COPY_FREQUENCY_POINTS]; usable.len()];
+    let mut with_it = vec![0.0; usable.len()];
+    let mut all = vec![[0.0; ONE_COPY_FREQUENCY_POINTS]; configs.len()];
     for iq in 0..precompute.carrier_freq_points {
         let frequencies = &precompute.carrier_probabilities[iq * cohort_size..][..cohort_size];
-        let log_no_carrier = log_product(&|s| frequencies[usable[s].cohort_index].0);
-        let log_some_carrier = float::ln((-libm::expm1(log_no_carrier)).max(PROBABILITY_FLOOR));
-        for (terms, log_terms) in one_copy.chunks(usable.len()).zip(&log_one_copy) {
-            for copies in carrier.chunks(usable.len()) {
-                let all = log_product(&|s| {
-                    let (none, some) = frequencies[usable[s].cohort_index];
-                    none * terms[s] + some * copies[s]
-                });
+        let [log_no_carrier] =
+            log_products(usable.len(), |s| [frequencies[usable[s].cohort_index].0]);
+        let log_some_carrier = float::ln((-float::exp_m1(log_no_carrier)).max(PROBABILITY_FLOOR));
+        for ((sample, terms), without) in usable.iter().zip(&one_copy).zip(&mut without_it) {
+            let (none, _) = frequencies[sample.cohort_index];
+            *without = terms.map(|term| none * term);
+        }
+        for (copies, all) in carrier.chunks(usable.len()).zip(&mut all) {
+            for ((sample, copies), with) in usable.iter().zip(copies).zip(&mut with_it) {
+                let (_, some) = frequencies[sample.cohort_index];
+                *with = some * copies;
+            }
+            *all = log_products(usable.len(), |s| {
+                without_it[s].map(|without| without + with_it[s])
+            });
+        }
+        for (i, log_terms) in log_one_copy.iter().enumerate() {
+            for all in all.iter().map(|all| all[i]) {
                 // What is left of `all` once the case of no carrier is taken out.
-                let share = -libm::expm1((log_no_carrier + log_terms - all).min(0.0));
+                let share = -float::exp_m1((log_no_carrier + log_terms - all).min(0.0));
                 if share > 0.0 {
                     lse.push(all + float::ln(share) - log_some_carrier);
                 }
@@ -820,6 +816,36 @@ fn polymorphic_duplication_log_likelihood(
         }
     }
     tops + lse.value() - float::ln(cells as f64)
+}
+
+/// **The logarithm of a product of one term a sample, for `N` products at once**: `terms(s)` is
+/// sample `s`'s term in each. One logarithm is taken a group of [`SAMPLES_A_PRODUCT`] samples; a
+/// group whose product is not a normal number is summed in log space.
+#[inline]
+fn log_products<const N: usize>(samples: usize, terms: impl Fn(usize) -> [f64; N]) -> [f64; N] {
+    let mut logs = [0.0; N];
+    for first in (0..samples).step_by(SAMPLES_A_PRODUCT) {
+        let group = first..(first + SAMPLES_A_PRODUCT).min(samples);
+        let mut products = [1.0; N];
+        for s in group.clone() {
+            let terms = terms(s);
+            for (product, term) in products.iter_mut().zip(terms) {
+                *product *= term;
+            }
+        }
+        let group_logs = float::ln_each(products);
+        for (i, log) in logs.iter_mut().enumerate() {
+            *log += if products[i].is_normal() {
+                group_logs[i]
+            } else {
+                group
+                    .clone()
+                    .map(|s| float::ln(terms(s)[i].max(PROBABILITY_FLOOR)))
+                    .sum()
+            };
+        }
+    }
+    logs
 }
 
 /// Enumerate the kept H2 carrier configurations: for each `T`, the single-PSV
@@ -1074,6 +1100,150 @@ mod tests {
                 )
             })
             .sum()
+    }
+
+    /// [`polymorphic_duplication_log_likelihood`] as it was first written, one combination of
+    /// frequencies and configuration at a time: the reference for the test below.
+    fn one_combination_at_a_time(
+        usable: &[UsableSample],
+        precompute: &ParalogScorePrecompute,
+    ) -> f64 {
+        let configs = &precompute.configs;
+        let cohort_size = precompute.cohort_size;
+        // The one-copy term of each sample at each `p`, and each carrier configuration's, as
+        // probabilities over the sample's largest.
+        let mut tops = 0.0;
+        let mut one_copy = vec![0.0; ONE_COPY_FREQUENCY_POINTS * usable.len()];
+        let mut carrier = vec![0.0; configs.len() * usable.len()];
+        for (s, sample) in usable.iter().enumerate() {
+            let obs = &sample.observation;
+            let sigma0 = sample.single_copy_depth_sd;
+            let alt = f64::from(obs.alt_reads);
+            let reference = f64::from(obs.total_reads - obs.alt_reads);
+            let depth = ln_normal(obs.relative_copy_number, 1.0, sigma0);
+            let genotypes = precompute
+                .one_copy_alleles(obs)
+                .map(|allele| depth + allele.log_likelihood(alt, reference));
+            let copies: Vec<f64> = configs
+                .iter()
+                .map(|config| {
+                    ln_normal(
+                        obs.relative_copy_number,
+                        config.coverage_mean,
+                        sigma0 * config.coverage_sigma_factor,
+                    ) + precompute
+                        .carrier_allele(config, obs)
+                        .log_likelihood(alt, reference)
+                })
+                .collect();
+            let top = genotypes
+                .iter()
+                .chain(&copies)
+                .fold(f64::NEG_INFINITY, |most, &log| most.max(log));
+            tops += top;
+            let genotypes = genotypes.map(|log| float::exp(log - top));
+            for i in 0..ONE_COPY_FREQUENCY_POINTS {
+                let prior =
+                    precompute.one_copy_genotype_priors[i * cohort_size + sample.cohort_index];
+                one_copy[i * usable.len() + s] =
+                    (0..3).map(|g| prior[g] * genotypes[g]).sum::<f64>();
+            }
+            for (j, log) in copies.iter().enumerate() {
+                carrier[j * usable.len() + s] = float::exp(log - top);
+            }
+        }
+        // The logarithm of a product of one term a sample, one logarithm a group of samples.
+        let log_product = |term: &dyn Fn(usize) -> f64| {
+            let mut log = 0.0;
+            for first in (0..usable.len()).step_by(SAMPLES_A_PRODUCT) {
+                let group = first..(first + SAMPLES_A_PRODUCT).min(usable.len());
+                let product: f64 = group.clone().map(term).product();
+                log += if product.is_normal() {
+                    float::ln(product)
+                } else {
+                    group
+                        .map(|s| float::ln(term(s).max(PROBABILITY_FLOOR)))
+                        .sum()
+                };
+            }
+            log
+        };
+
+        let mut lse = LogSumExp::new();
+        let mut cells = 0usize;
+        let log_one_copy: Vec<f64> = one_copy
+            .chunks(usable.len())
+            .map(|terms| log_product(&|s| terms[s]))
+            .collect();
+        for iq in 0..precompute.carrier_freq_points {
+            let frequencies = &precompute.carrier_probabilities[iq * cohort_size..][..cohort_size];
+            let log_no_carrier = log_product(&|s| frequencies[usable[s].cohort_index].0);
+            let log_some_carrier = float::ln((-libm::expm1(log_no_carrier)).max(PROBABILITY_FLOOR));
+            for (terms, log_terms) in one_copy.chunks(usable.len()).zip(&log_one_copy) {
+                for copies in carrier.chunks(usable.len()) {
+                    let all = log_product(&|s| {
+                        let (none, some) = frequencies[usable[s].cohort_index];
+                        none * terms[s] + some * copies[s]
+                    });
+                    // What is left of `all` once the case of no carrier is taken out.
+                    let share = -libm::expm1((log_no_carrier + log_terms - all).min(0.0));
+                    if share > 0.0 {
+                        lse.push(all + float::ln(share) - log_some_carrier);
+                    }
+                    cells += 1;
+                }
+            }
+        }
+        tops + lse.value() - float::ln(cells as f64)
+    }
+
+    /// **Working out every allele frequency at once moves no bit**, at cohort sizes on both sides
+    /// of a group of samples, with absent samples, with stutter, with fully inbred samples whose
+    /// floored priors take the log-space branch, and from 0 to 300 reads.
+    #[test]
+    fn every_allele_frequency_at_once_gives_the_bits_of_one_at_a_time() {
+        let mut state = 1_u64;
+        let mut draw = |below: u32| {
+            state = crate::splitmix::splitmix64(state);
+            u32::try_from(state >> 40).expect("24 bits") % below
+        };
+        for cohort in [1_usize, 2, 15, 16, 17, 63, 130] {
+            for (depth, inbreeding) in [(4, 0.0), (12, 0.9), (40, 0.99), (301, 1.0)] {
+                let mut samples: Vec<_> = (0..cohort)
+                    .map(|_| {
+                        let total = draw(depth);
+                        let alt = draw(total + 1);
+                        obs(f64::from(draw(250)) / 100.0, alt, total, inbreeding)
+                    })
+                    .collect();
+                for sample in samples.iter_mut().skip(1).step_by(7) {
+                    *sample = None;
+                }
+                for sample in samples.iter_mut().step_by(5).flatten() {
+                    sample.stutter = StutterShares::new(0.1, 0.05);
+                }
+                let inbreeding = vec![inbreeding; cohort];
+                let precompute = ParalogScorePrecompute::new(&either_allele(), &inbreeding, cohort);
+                let usable: Vec<UsableSample> = samples
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(cohort_index, sample)| {
+                        sample.map(|observation| UsableSample {
+                            observation,
+                            single_copy_depth_sd: SIGMA0,
+                            cohort_index,
+                        })
+                    })
+                    .collect();
+                let now = polymorphic_duplication_log_likelihood(&usable, &precompute);
+                let before = one_combination_at_a_time(&usable, &precompute);
+                assert_eq!(
+                    now.to_bits(),
+                    before.to_bits(),
+                    "{cohort} samples under {depth} reads: {now} for {before}"
+                );
+            }
+        }
     }
 
     /// **The products over groups of samples give the log-space sums**, to the

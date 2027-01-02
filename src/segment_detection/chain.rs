@@ -76,17 +76,26 @@ pub(super) const NONE_HERE_DEPTH: usize = DEPTHS - 1;
 pub(super) const ONE_COPY_DEPTH: usize = 0;
 pub(super) const PATCH_DEPTH: usize = 1;
 
-const fn depth_of(state: usize) -> usize {
-    if state >= ONE_COPY_STATES {
-        match (state - ONE_COPY_STATES) % DUPLICATED_KINDS {
-            NONE_HERE => NONE_HERE_DEPTH,
-            kind => PATCH_DEPTH + 1 + kind % COPY_NUMBERS,
-        }
-    } else if state >= PATCHES.start {
-        PATCH_DEPTH
-    } else {
-        ONE_COPY_DEPTH
+/// The depth of each state, looked up at every move of the chain.
+const DEPTH_OF: [usize; STATES] = {
+    let mut depths = [ONE_COPY_DEPTH; STATES];
+    let mut state = PATCHES.start;
+    while state < STATES {
+        depths[state] = if state < ONE_COPY_STATES {
+            PATCH_DEPTH
+        } else {
+            match (state - ONE_COPY_STATES) % DUPLICATED_KINDS {
+                NONE_HERE => NONE_HERE_DEPTH,
+                kind => PATCH_DEPTH + 1 + kind % COPY_NUMBERS,
+            }
+        };
+        state += 1;
     }
+    depths
+};
+
+const fn depth_of(state: usize) -> usize {
+    DEPTH_OF[state]
 }
 
 /// The likelihood of a window's depth `[in the window before][in this one]`.

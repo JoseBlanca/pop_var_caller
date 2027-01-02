@@ -120,6 +120,7 @@ fn likelihood_of(reference: u32, alternative: u32) -> ReadLikelihood {
             *by_extra = [[by_share[0] as f32; 3], [(any / 24.0) as f32; 3]];
             continue;
         }
+        #[allow(clippy::needless_range_loop)] // it also says how many twenty-fourths
         for chromosomes in 0..3 {
             let own = chromosomes * unit;
             by_extra[0][chromosomes] = by_share[own] as f32;

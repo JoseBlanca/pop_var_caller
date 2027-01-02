@@ -1020,7 +1020,8 @@ fn a_cohort_with_a_sample_inbred_on_one_chromosome(here: &Path) {
         Some(index) if contig == 0 || index == 0 => 1,
         Some(index) => 2 * (index % 2),
     };
-    let samples: [(&str, &dyn Fn(usize, usize) -> usize); 6] = [
+    type Allele<'a> = &'a dyn Fn(usize, usize) -> usize;
+    let samples: [(&str, Allele); 6] = [
         ("h1", &heterozygous),
         ("h2", &heterozygous),
         ("h3", &heterozygous),

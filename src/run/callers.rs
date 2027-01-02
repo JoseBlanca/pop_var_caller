@@ -4731,7 +4731,7 @@ mod cohort_loci_from_reads_match_cohort_loci_from_records {
         let read_groups = build_read_groups(paths).expect("the fixtures declare read groups");
         let walk_reference = WalkReference::of(reference).expect("the fixture reference has bases");
         let segmentation = segmentation_built_on([7; 16]);
-        let segments: Vec<_> = segmentation.segments().to_vec();
+        let segments: Vec<_> = segmentation.segments().iter().collect();
 
         read_groups
             .read_groups_per_sample()

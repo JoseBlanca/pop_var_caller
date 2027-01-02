@@ -65,6 +65,7 @@ use std::path::{Path, PathBuf};
 use noodles_fasta::fai;
 
 use crate::fasta::ChromRefFetchError;
+use crate::reference_info::leading_bytes;
 
 /// Raw FASTA read chunk. Production's `STREAMING_REF_FILE_READ_CHUNK` is
 /// `pub(crate)`-invisible here; the value is the same 64 KiB and is not tuned.
@@ -77,6 +78,11 @@ const FILE_READ_CHUNK: usize = 64 * 1024;
 /// performance knob only: repositioning and extending return identical bases, and the correctness
 /// argument for eviction (a later fetch of a dropped position re-reads it) covers this too.
 const REPOSITION_GAP: u64 = FILE_READ_CHUNK as u64;
+
+/// The largest buffer, in bases, that [`RawChromReader::evict_before`] keeps once it is empty:
+/// several times what a walk or a CRAM slice of reads that lie together asks for. One that had to
+/// be larger is given back, since each open alignment file holds a reader.
+const LARGEST_EMPTY_BUFFER: usize = 1 << 20;
 
 /// Pared-down `.fai` record — just the fields the reader needs.
 #[derive(Debug, Clone, Copy)]
@@ -243,15 +249,17 @@ fn read_raw_bases(
             ));
         }
         let mut consumed = 0usize;
-        for &b in available {
-            consumed += 1;
-            if b == b'\n' || b == b'\r' {
-                continue;
-            }
-            // Verbatim — NOT `canonicalise(b)`. See the fn docs.
-            dst.push(b);
-            if dst.len() >= want_total {
-                break;
+        while consumed < available.len() && dst.len() < want_total {
+            let rest = &available[consumed..];
+            // The rest of the line, or as much of it as is wanted.
+            let bases = leading_bytes(rest, |b| (b != b'\n') & (b != b'\r'));
+            let bases = bases.min(want_total - dst.len());
+            // Verbatim — NOT canonicalised. See the fn docs.
+            dst.extend_from_slice(&rest[..bases]);
+            consumed += bases;
+            // A line's end is passed over, unless the last base wanted came just before it.
+            if bases < rest.len() && dst.len() < want_total {
+                consumed += 1;
             }
         }
         reader.consume(consumed);
@@ -402,7 +410,8 @@ impl RawChromReader {
     }
 
     /// Drop buffered bases whose 1-based coordinate is `< pos`, keeping the
-    /// allocation. The caller-driven memory bound. No-op when the buffer is empty
+    /// allocation unless nothing is left in one larger than [`LARGEST_EMPTY_BUFFER`]. The
+    /// caller-driven memory bound. No-op when the buffer is empty
     /// or `pos <= buf_start_base`. Correctness is preserved: a later fetch of an
     /// evicted position re-reads it.
     pub fn evict_before(&mut self, pos: u32) {
@@ -412,6 +421,9 @@ impl RawChromReader {
         let buf_end_exclusive = self.buf_start_base as u64 + self.buf.len() as u64;
         if (pos as u64) >= buf_end_exclusive {
             self.buf.clear();
+            if self.buf.capacity() > LARGEST_EMPTY_BUFFER {
+                self.buf = Vec::new();
+            }
             self.buf_start_base = pos;
             return;
         }
@@ -573,6 +585,21 @@ mod tests {
         )
         .expect("write fai");
         (dir, fasta_path)
+    }
+
+    /// An emptied buffer is kept for the next fetch, unless it had to be a large one; either way
+    /// the next fetch serves its own bases.
+    #[test]
+    fn a_large_buffer_is_given_back_once_nothing_in_it_is_wanted() {
+        let bases = positional_bases(LARGEST_EMPTY_BUFFER + 10_000);
+        let (_dir, path) = build_fasta(&bases);
+        let mut reader = RawChromReader::for_contig(&path, "chr1").expect("open");
+        for (length, kept) in [(5_000, true), (LARGEST_EMPTY_BUFFER + 1, false)] {
+            assert_eq!(reader.fetch(1, length as u32).unwrap(), &bases[..length]);
+            reader.evict_before(length as u32 + 1);
+            assert_eq!(reader.buf.capacity() > 0, kept, "{length} bases");
+            assert_eq!(reader.fetch(3, 100).unwrap(), &bases[2..102]);
+        }
     }
 
     /// A fetch that lands clear of the buffered window **repositions** — it re-seeks and buffers

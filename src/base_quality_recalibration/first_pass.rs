@@ -183,6 +183,8 @@ where
                 contig: contig.0,
                 source,
             })?;
+        // The blocks do not overlap, and one can be megabases long.
+        cursor.keep_only_reads_past_the_region();
         let reference = make_reference();
         while index < blocks.len() && blocks[index].contig == contig {
             let block = blocks[index];
@@ -344,7 +346,12 @@ fn tally_through(
     while *first_position < until {
         let position = *first_position;
         let reference_base = scratch.block_bases[(position - block.start.0) as usize];
-        let mut reads = scratch.pending.pop_front().unwrap_or_default();
+        // A position no read covers borrows an emptied buffer, so that it does not add one.
+        let mut reads = scratch
+            .pending
+            .pop_front()
+            .or_else(|| scratch.spare.pop())
+            .unwrap_or_default();
         let position_u32 = u32::try_from(position).expect("positions fit the walk's 32 bits");
         tally_position(position_u32, reference_base, &mut reads, tally);
         reads.clear();

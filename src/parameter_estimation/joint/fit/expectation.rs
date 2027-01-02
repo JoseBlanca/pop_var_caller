@@ -811,6 +811,127 @@ pub(super) struct Scratch {
     /// which reads count as the allele depends on which allele it is.
     per_candidate_weight: Vec<f64>,
     shares: Vec<f64>,
+    /// `[node]` — what the loops over samples keep a node, taking every node of a sample at once.
+    per_node: PerNode,
+}
+
+/// **One number a quadrature node of each kind the loops over samples need.** Those loops walk the
+/// samples and, within a sample, every node, so that several nodes go in one instruction; a node's
+/// numbers still meet the samples in the samples' order, so each total has the bits it would have
+/// with the nodes outermost.
+struct PerNode {
+    /// A node's running product over the samples, and the logarithm taken out of it.
+    product: Vec<f64>,
+    scale: Vec<f64>,
+    /// A node's share of the position; zero where it is too small to credit.
+    share: Vec<f64>,
+    /// How a node's product moves as its frequency moves.
+    along_frequency: Vec<f64>,
+    /// One sample's posterior of each genotype at each node, times the node's share.
+    weight: [Vec<f64>; 3],
+}
+
+impl PerNode {
+    fn new(nodes: usize) -> Self {
+        let zeros = || vec![0.0; nodes];
+        Self {
+            product: zeros(),
+            scale: zeros(),
+            share: zeros(),
+            along_frequency: zeros(),
+            weight: std::array::from_fn(|_| zeros()),
+        }
+    }
+
+    /// Start every node's product over the samples at one.
+    fn start_products(&mut self) {
+        self.product.fill(1.0);
+        self.scale.fill(0.0);
+    }
+
+    /// Multiply each node's product by one sample's term there, `term(node)`, and bring it back up
+    /// by [`RESCALE`] where it is about to underflow.
+    #[inline(always)]
+    fn multiply(&mut self, nodes: usize, term: impl Fn(usize) -> f64) {
+        let product = &mut self.product[..nodes];
+        let scale = &mut self.scale[..nodes];
+        for node in 0..nodes {
+            let multiplied = product[node] * term(node);
+            let small = multiplied < 1.0 / RESCALE;
+            product[node] = if small {
+                multiplied * RESCALE
+            } else {
+                multiplied
+            };
+            scale[node] = if small {
+                scale[node] - LN_RESCALE
+            } else {
+                scale[node]
+            };
+        }
+    }
+
+    /// The nodes from the first to the last with a share, or `None` where no node has one.
+    fn credited_nodes(&self) -> Option<std::ops::Range<usize>> {
+        let first = self.share.iter().position(|&share| share > 0.0)?;
+        let last = self.share.iter().rposition(|&share| share > 0.0)?;
+        Some(first..last + 1)
+    }
+
+    /// One sample's share of each node in `range`, split among its genotypes, and its part of each
+    /// node's slope in the frequency. `at(i)` is, at the range's `i`-th node, the sample's genotypes'
+    /// joint probabilities, their total, and how that total moves with the frequency. A node without a share, or
+    /// where the total is zero, gets zeros, which change no total they are added to.
+    #[inline(always)]
+    fn weigh_the_genotypes(
+        &mut self,
+        range: std::ops::Range<usize>,
+        at: impl Fn(usize) -> ([f64; 3], f64, f64),
+    ) {
+        let [first, second, third] = &mut self.weight;
+        let first = &mut first[range.clone()];
+        let second = &mut second[range.clone()];
+        let third = &mut third[range.clone()];
+        let share = &self.share[range.clone()];
+        let along = &mut self.along_frequency[range.clone()];
+        for i in 0..share.len() {
+            let (joint, total, slope) = at(i);
+            let credited = (share[i] > 0.0) & (total > 0.0);
+            let or_zero = |value: f64| if credited { value } else { 0.0 };
+            along[i] += or_zero(slope / total);
+            first[i] = or_zero(share[i] * joint[0] / total);
+            second[i] = or_zero(share[i] * joint[1] / total);
+            third[i] = or_zero(share[i] * joint[2] / total);
+        }
+    }
+
+    /// Add to a Beta's two shape slopes what the nodes in `range` say of them.
+    fn add_shape_slopes(
+        &self,
+        range: std::ops::Range<usize>,
+        rule: &RuleSlopes,
+        into: &mut [f64; 2],
+    ) {
+        for node in range {
+            let share = self.share[node];
+            if share == 0.0 {
+                continue;
+            }
+            for (shape, slope) in into.iter_mut().enumerate() {
+                *slope += share
+                    * (rule.ln_weight_slope[shape][node]
+                        + self.along_frequency[node] * rule.node_slope[shape][node]);
+            }
+        }
+    }
+
+    /// The logarithm of a node's product; `None` where it is zero or negative — a node no
+    /// sample's reads allow.
+    #[inline(always)]
+    fn ln_product(&self, node: usize) -> Option<f64> {
+        let product = self.product[node];
+        (product > 0.0).then(|| float::ln(product) + self.scale[node])
+    }
 }
 
 impl Scratch {
@@ -849,6 +970,7 @@ impl Scratch {
             position_genotype: vec![0.0; samples * 3],
             per_candidate_weight: vec![0.0; MAX_CANDIDATES * samples * 3],
             shares: Vec::with_capacity(MAX_CANDIDATES * nodes),
+            per_node: PerNode::new(nodes),
         }
     }
 
@@ -871,27 +993,6 @@ impl Scratch {
 /// instead of one per sample**, which is a sixty-fold saving in the innermost loop.
 const RESCALE: f64 = 1e150;
 const LN_RESCALE: f64 = 345.398_899_014_487; // ln(1e150)
-
-/// **`ln Π terms`, the product kept in range by [`RESCALE`]**: multiplied back up whenever it is
-/// about to underflow, and its logarithm taken once at the end. `None` where the product is zero
-/// or negative — a node no sample's reads allow.
-#[inline(always)]
-fn ln_of_product(terms: impl Iterator<Item = f64>) -> Option<f64> {
-    let mut product = 1.0_f64;
-    let mut scale = 0.0_f64;
-    for term in terms {
-        product *= term;
-        if product < 1.0 / RESCALE {
-            product *= RESCALE;
-            scale -= LN_RESCALE;
-        }
-    }
-    if product <= 0.0 {
-        None
-    } else {
-        Some(float::ln(product) + scale)
-    }
-}
 
 /// One position: its likelihood, and its contribution to every accumulated count.
 #[allow(
@@ -1110,14 +1211,18 @@ fn frequency_integral(scratch: &mut Scratch, quadrature: &BetaQuadrature) {
             for s in 0..samples {
                 offset += scratch.lik_max[scratch.max_at(class, candidate, s)];
             }
+            scratch.per_node.start_products();
+            for s in 0..samples {
+                let base = scratch.ell_at(class, candidate, s);
+                let lik: [f64; 3] = scratch.lik[base..base + 3].try_into().expect("three");
+                let prior = quadrature.priors_of(s).map(|prior| &prior[..nodes]);
+                scratch.per_node.multiply(nodes, |node| {
+                    prior[0][node] * lik[0] + prior[1][node] * lik[1] + prior[2][node] * lik[2]
+                });
+            }
             for node in 0..nodes {
-                let product_ln = ln_of_product((0..samples).map(|s| {
-                    let prior = &quadrature.priors[(node * samples + s) * 3..][..3];
-                    let lik = &scratch.lik[scratch.ell_at(class, candidate, s)..][..3];
-                    prior[0] * lik[0] + prior[1] * lik[1] + prior[2] * lik[2]
-                }));
                 let slot = scratch.node_at(class, candidate, node);
-                scratch.node_ln[slot] = match product_ln {
+                scratch.node_ln[slot] = match scratch.per_node.ln_product(node) {
                     Some(product_ln) => product_ln + offset + quadrature.ln_weights[node],
                     None => f64::NEG_INFINITY,
                 };
@@ -1145,20 +1250,25 @@ fn carrier_integral(scratch: &mut Scratch, carrier: &BetaQuadrature, coverage_od
             for s in 0..samples {
                 offset += scratch.lik_max[scratch.max_at(class, candidate, s)];
             }
-            for node in 0..carrier.nodes.len() {
-                let q = carrier.nodes[node];
-                let product_ln = ln_of_product((0..samples).map(|s| {
-                    let lik = &scratch.lik[scratch.ell_at(class, candidate, s)..][..3];
-                    // Where the run has a coverage summary, this is the only place it
-                    // enters: how much more likely this sample's read depth around here is
-                    // if it has two copies rather than one. Every other branch has every
-                    // sample single-copy, so the one-copy factor is common to all of them
-                    // and cancels out of the position entirely.
-                    let odds = coverage_odds.get(s).copied().unwrap_or(1.0);
+            scratch.per_node.start_products();
+            let frequency = carrier.nodes.as_slice();
+            for s in 0..samples {
+                let base = scratch.ell_at(class, candidate, s);
+                let lik: [f64; 2] = scratch.lik[base..base + 2].try_into().expect("two");
+                // Where the run has a coverage summary, this is the only place it
+                // enters: how much more likely this sample's read depth around here is
+                // if it has two copies rather than one. Every other branch has every
+                // sample single-copy, so the one-copy factor is common to all of them
+                // and cancels out of the position entirely.
+                let odds = coverage_odds.get(s).copied().unwrap_or(1.0);
+                scratch.per_node.multiply(frequency.len(), |node| {
+                    let q = frequency[node];
                     (1.0 - q) * lik[0] + q * odds * lik[1]
-                }));
+                });
+            }
+            for node in 0..carrier.nodes.len() {
                 let slot = scratch.node_at(class, candidate, node);
-                scratch.carrier_node_ln[slot] = match product_ln {
+                scratch.carrier_node_ln[slot] = match scratch.per_node.ln_product(node) {
                     Some(product_ln) => product_ln + offset + carrier.ln_weights[node],
                     None => f64::NEG_INFINITY,
                 };
@@ -1354,46 +1464,70 @@ fn attribute(
                             scratch.node_ln[scratch.node_at(class, candidate, node)] + multiplicity
                                 - branch_sum_ln,
                         );
-                    if share <= 1e-12 {
-                        continue;
-                    }
+                    let credited = share > 1e-12;
+                    scratch.per_node.share[node] = if credited { share } else { 0.0 };
                     #[cfg(test)]
-                    {
+                    if credited {
                         statistics.sum_ln_f += share * quadrature.ln_nodes[node];
                     }
-                    // How this node's product over samples moves as its frequency moves: each
-                    // sample's term's slope in `f` over the term, summed.
-                    let mut along_frequency = 0.0;
-                    for s in 0..samples {
-                        let prior = &quadrature.priors[(node * samples + s) * 3..][..3];
-                        let lik = &scratch.lik[scratch.ell_at(class, candidate, s)..][..3];
-                        let joint = [prior[0] * lik[0], prior[1] * lik[1], prior[2] * lik[2]];
-                        let total = joint[0] + joint[1] + joint[2];
-                        if total <= 0.0 {
-                            continue;
-                        }
-                        let prior_slope = &quadrature.prior_slopes[(node * samples + s) * 3..][..3];
-                        along_frequency += (prior_slope[0] * lik[0]
-                            + prior_slope[1] * lik[1]
-                            + prior_slope[2] * lik[2])
-                            / total;
-                        let base = (candidate * samples + s) * 3;
-                        for j in 0..3 {
-                            let weight = share * joint[j] / total;
-                            scratch.per_candidate_weight[base + j] += weight;
-                            scratch.genotype_weight[s * 3 + j] += weight;
-                            statistics.genotypes[s][node][j] += weight;
-                        }
-                    }
-                    // The node's share of the likelihood's slope in each shape: its weight moves
-                    // and it moves along the frequency axis ([`information::RuleSlopes`]).
-                    let rule = &model.density_slopes;
-                    for (shape, slope) in statistics.density_shape_slopes.iter_mut().enumerate() {
-                        *slope += share
-                            * (rule.ln_weight_slope[shape][node]
-                                + along_frequency * rule.node_slope[shape][node]);
-                    }
                 }
+                let Some(range) = scratch.per_node.credited_nodes() else {
+                    continue;
+                };
+                // How each node's product over samples moves as its frequency moves: each
+                // sample's term's slope in `f` over the term, summed.
+                scratch.per_node.along_frequency.fill(0.0);
+                for s in 0..samples {
+                    let base = scratch.ell_at(class, candidate, s);
+                    let lik: [f64; 3] = scratch.lik[base..base + 3].try_into().expect("three");
+                    let prior = quadrature.priors_of(s).map(|prior| &prior[range.clone()]);
+                    let prior_slope = quadrature
+                        .prior_slopes_of(s)
+                        .map(|slope| &slope[range.clone()]);
+                    scratch.per_node.weigh_the_genotypes(range.clone(), |node| {
+                        let joint = std::array::from_fn(|j| prior[j][node] * lik[j]);
+                        let slope = prior_slope[0][node] * lik[0]
+                            + prior_slope[1][node] * lik[1]
+                            + prior_slope[2][node] * lik[2];
+                        (joint, joint[0] + joint[1] + joint[2], slope)
+                    });
+                    // The slices are taken once a sample: looked up at every node, this loop was
+                    // a fifth of the fit.
+                    let [reference, heterozygote, alternative] = scratch
+                        .per_node
+                        .weight
+                        .each_ref()
+                        .map(|weight| &weight[range.clone()]);
+                    let base = (candidate * samples + s) * 3;
+                    let on_candidate = &mut scratch.per_candidate_weight[base..base + 3];
+                    let on_sample = &mut scratch.genotype_weight[s * 3..s * 3 + 3];
+                    let (mut candidate_sum, mut sample_sum) = ([0.0; 3], [0.0; 3]);
+                    candidate_sum.copy_from_slice(on_candidate);
+                    sample_sum.copy_from_slice(on_sample);
+                    for (((counts, reference), heterozygote), alternative) in statistics.genotypes
+                        [s][range.clone()]
+                    .iter_mut()
+                    .zip(reference)
+                    .zip(heterozygote)
+                    .zip(alternative)
+                    {
+                        let weight = [*reference, *heterozygote, *alternative];
+                        for j in 0..3 {
+                            candidate_sum[j] += weight[j];
+                            sample_sum[j] += weight[j];
+                            counts[j] += weight[j];
+                        }
+                    }
+                    on_candidate.copy_from_slice(&candidate_sum);
+                    on_sample.copy_from_slice(&sample_sum);
+                }
+                // The node's share of the likelihood's slope in each shape: its weight moves
+                // and it moves along the frequency axis ([`information::RuleSlopes`]).
+                scratch.per_node.add_shape_slopes(
+                    range,
+                    &model.density_slopes,
+                    &mut statistics.density_shape_slopes,
+                );
             }
             for candidate in 0..candidates {
                 let allele = scratch.candidates[candidate];
@@ -1450,32 +1584,45 @@ fn attribute(
                                     + multiplicity
                                     - branch_sum_ln,
                             );
-                        if share <= 1e-12 {
-                            continue;
-                        }
-                        let q = carrier.nodes[node];
-                        let mut along_frequency = 0.0;
-                        for s in 0..samples {
-                            let lik = &scratch.lik[scratch.ell_at(class, candidate, s)..][..3];
-                            let odds = coverage_odds.get(s).copied().unwrap_or(1.0);
-                            let joint = [(1.0 - q) * lik[0], q * odds * lik[1]];
-                            let total = joint[0] + joint[1];
-                            if total <= 0.0 {
-                                continue;
-                            }
-                            along_frequency += (odds * lik[1] - lik[0]) / total;
-                            let base = (candidate * samples + s) * 3;
-                            scratch.per_candidate_weight[base] += share * joint[0] / total;
-                            scratch.per_candidate_weight[base + 1] += share * joint[1] / total;
-                            scratch.carrier_weight[s] += share * joint[1] / total;
-                        }
-                        for (shape, slope) in statistics.carrier_shape_slopes.iter_mut().enumerate()
-                        {
-                            *slope += share
-                                * (rule.ln_weight_slope[shape][node]
-                                    + along_frequency * rule.node_slope[shape][node]);
-                        }
+                        scratch.per_node.share[node] = if share > 1e-12 { share } else { 0.0 };
                     }
+                    let Some(range) = scratch.per_node.credited_nodes() else {
+                        continue;
+                    };
+                    scratch.per_node.along_frequency.fill(0.0);
+                    let frequency = &carrier.nodes[range.clone()];
+                    for s in 0..samples {
+                        let base = scratch.ell_at(class, candidate, s);
+                        let lik: [f64; 2] = scratch.lik[base..base + 2].try_into().expect("two");
+                        let odds = coverage_odds.get(s).copied().unwrap_or(1.0);
+                        let slope = odds * lik[1] - lik[0];
+                        scratch.per_node.weigh_the_genotypes(range.clone(), |node| {
+                            let q = frequency[node];
+                            let joint = [(1.0 - q) * lik[0], q * odds * lik[1], 0.0];
+                            (joint, joint[0] + joint[1], slope)
+                        });
+                        let base = (candidate * samples + s) * 3;
+                        let [one_copy, carries, _] = scratch
+                            .per_node
+                            .weight
+                            .each_ref()
+                            .map(|weight| &weight[range.clone()]);
+                        let on_candidate = &mut scratch.per_candidate_weight[base..base + 2];
+                        let [mut without, mut with] = [on_candidate[0], on_candidate[1]];
+                        let mut on_sample = scratch.carrier_weight[s];
+                        for (one_copy, carries) in one_copy.iter().zip(carries) {
+                            without += one_copy;
+                            with += carries;
+                            on_sample += carries;
+                        }
+                        on_candidate.copy_from_slice(&[without, with]);
+                        scratch.carrier_weight[s] = on_sample;
+                    }
+                    scratch.per_node.add_shape_slopes(
+                        range,
+                        rule,
+                        &mut statistics.carrier_shape_slopes,
+                    );
                 }
                 for candidate in 0..candidates {
                     let allele = scratch.candidates[candidate];

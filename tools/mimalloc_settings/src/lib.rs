@@ -1,10 +1,10 @@
-//! **mimalloc's options as `pvc` runs it.** One setting: freed memory goes back to the system at
-//! once instead of a second later.
+//! **How `pvc` runs mimalloc**: freed memory goes back to the system at once instead of a second
+//! later, and a thread about to wait can return what it freed.
 //!
 //! A crate of its own because it calls mimalloc's C functions, which needs `unsafe`, and the main
 //! crate forbids it.
 
-use libmimalloc_sys::{mi_option_get, mi_option_set_default, mi_option_t};
+use libmimalloc_sys::{mi_collect, mi_option_get, mi_option_set_default, mi_option_t};
 
 /// mimalloc's `mi_option_purge_delay`: how long, in milliseconds, freed memory is kept before it
 /// is returned to the system. Its place in mimalloc's `mi_option_e` (v3 and v2 alike);
@@ -37,6 +37,19 @@ pub fn return_freed_memory_at_once() {
     // has no other precondition; called before any other thread exists, nothing reads it
     // concurrently.
     unsafe { mi_option_set_default(PURGE_DELAY, 0) }
+}
+
+/// **Return to the system the memory the calling thread has freed and mimalloc still keeps for
+/// it.** For a thread that allocates much and then waits.
+///
+/// Each thread has a heap of its own, and mimalloc looks over what was freed in it only as that
+/// thread allocates again, so a waiting thread keeps it all, whatever the purge delay. Each open
+/// CRAM has such a thread, which decodes one container at a time: with 63 CRAMs open,
+/// `pvc call-from-alignments` peaked at 3.0 GB without this call and 2.0 GB with it, in the same
+/// time. Without `force` mimalloc returned a tenth as much.
+pub fn return_what_this_thread_freed() {
+    // SAFETY: `mi_collect` works on the calling thread's own heap and has no precondition.
+    unsafe { mi_collect(true) }
 }
 
 /// The purge delay mimalloc uses now, in milliseconds.

@@ -24,6 +24,7 @@ use thiserror::Error;
 use crate::cli::run_output::size_of_ground;
 use crate::fasta::ContigList;
 use crate::reference_info::ReferenceInfo;
+use crate::region_typing::packed::SegmentList;
 use crate::region_typing::segment_criteria::{MinCopies, SsrSegmentCriteria};
 use crate::region_typing::{GenomeRegions, RegionKind, TypedRegion, TypedRegionConfig};
 use crate::regions::{BedError, ContigBounds, ContigTooLong, Region};
@@ -760,15 +761,14 @@ pub fn segments_cut_from(
                 source,
             },
         })?;
-    let segments =
-        segments
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|source| GroundError::Segmentation {
-                source: RunError::Catalog {
-                    path: catalog_path.to_path_buf(),
-                    source,
-                },
-            })?;
+    let segments = segments
+        .collect::<Result<SegmentList, _>>()
+        .map_err(|source| GroundError::Segmentation {
+            source: RunError::Catalog {
+                path: catalog_path.to_path_buf(),
+                source,
+            },
+        })?;
     let sorting = RepeatSorting {
         catalog: catalog.header().clone(),
         repeat_tract_criteria: criteria.clone(),

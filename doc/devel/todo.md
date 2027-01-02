@@ -1036,7 +1036,13 @@ unless given):
 
 ## Performance (after the accuracy work)
 
-- **status:** parked — owner: accuracy first, then a performance review
+- **status:** waiting for owner — merge of branch `principled-perf` (14 commits, every output
+  identical). Report: `doc/devel/reports/reviews/performance_principled_2027-01-02.md`
+- **measured 2027-01-02:** psp of human chromosome 20 at 30x 769 → 627 s; fit of 63 tomatoes 1,363 →
+  1,012 s; calling them 24.3 → 18.3 s; calling 63 tomatoes from alignments 3.7 → 2.1 GB
+- **owner to decide:** whether the bases beside repeats keep entering the base-quality totals. Leaving
+  most of them out would save up to a quarter of psp generation on small human regions, and moves the
+  parameters slightly, so it needs an accuracy run (section 5 of the report)
 - **items:** calling about 2.2x slower on em-next than candidate-main; the stray-read term about 1.9x on
   tomato; psp generation +9 to 17 in 100 with the clipped-base rescue; the tomato scaling check (20, 50,
   100 accessions) becomes a priority here; the windowed estimator's first pass at 5,000 samples.

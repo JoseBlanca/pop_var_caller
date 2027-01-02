@@ -397,6 +397,10 @@ enum Slot {
 /// How many decoded containers one open file keeps — see [`DecodedContainerCache`].
 const CACHE_SLOTS: usize = 4;
 
+/// A slice that spans more reference bases than this has them dropped as soon as they are copied
+/// out. 10,000 reads of 150 bases at 3x span half a megabase.
+const WIDE_SLICE_BASES: u64 = 1 << 20;
+
 /// What a caller asking for a container is told to do.
 enum Claim {
     /// It is here.
@@ -729,6 +733,11 @@ fn decode_container_at(
                         usize::from(want.start)
                     ))
                 })?;
+            // Where the reads lie far apart (an exome, a file cut to some regions) one slice
+            // spans megabases, which every open file would hold until its next slice.
+            if length > WIDE_SLICE_BASES {
+                reference.evict_before(usize::from(want.end) as u64 + 1);
+            }
         }
         let sequence_windows: Vec<SequenceWindow<'_>> = wanted
             .iter()

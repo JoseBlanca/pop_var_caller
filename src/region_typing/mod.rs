@@ -36,6 +36,7 @@
 //! this module: the differential is a tripwire on accidental drift, to be re-pinned when a change
 //! is deliberate.
 
+pub mod packed;
 pub mod reference_runs;
 pub mod run_parse;
 pub mod segment_criteria;
