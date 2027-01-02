@@ -57,7 +57,6 @@ use super::local_inbreeding::LocalInbreeding;
 use super::{ContaminationView, FrozenParameters, ReadGroupCalibration};
 use crate::misread_context::{ENTRY_COUNT, MisreadTable};
 use crate::parameter_estimation::Estimate;
-use crate::parameter_estimation::calibration::MintedReadErrors;
 use crate::parameter_estimation::joint::contamination::{
     ContaminationEstimate, ContaminationSource,
 };
@@ -149,8 +148,8 @@ impl RunParameters {
 
     /// **Gather one run's frozen parameters.**
     ///
-    /// Three of the four maps are the pre-pass's own per-read-group shapes, keyed by
-    /// [`ReadGroupId`]; the fourth, the repeat-tract substitution rates, is keyed by its own
+    /// Two of the three maps are the pre-pass's own per-read-group shapes, keyed by
+    /// [`ReadGroupId`]; the third, the repeat-tract substitution rates, is keyed by its own
     /// `StratumKey`. The inbreeding coefficients arrive already in the run's sample order,
     /// because the run owns that order and the pre-pass keys by sample name.
     ///
@@ -169,9 +168,6 @@ impl RunParameters {
     /// - **every read group with a contamination estimate is one of the run's.** Nothing else
     ///   checks that map's keys, and an estimate for a read group past the axis is dropped in
     ///   silence — a contaminated library left uncorrected.
-    /// - **every read group that has a minted-error total has a fitted rate, or neither.**
-    ///   The two come from the same pass over the same reads; one without the other means the
-    ///   accumulator and the fit saw different data.
     /// - **the batching covers this run's read groups and this run's samples.** Both axes, since
     ///   a run of one library per sample cannot tell them apart.
     ///
@@ -182,13 +178,12 @@ impl RunParameters {
     #[allow(
         clippy::too_many_arguments,
         reason = "these are the run's inputs to calling, and the list is the point: a bundle \
-                  would be a second type naming the same nine things, and the constructor exists \
+                  would be a second type naming the same eight things, and the constructor exists \
                   so that a run cannot forget one of them"
     )]
     #[must_use]
     pub fn assemble(
         error_rate_by_read_group: &BTreeMap<ReadGroupId, Estimate<ErrorRate>>,
-        minted_by_read_group: &BTreeMap<ReadGroupId, MintedReadErrors>,
         contamination_by_read_group: &BTreeMap<ReadGroupId, ContaminationEstimate>,
         sequencing_batches: SequencingBatches,
         inbreeding_coefficient_by_sample: Vec<InbreedingF>,
@@ -202,8 +197,7 @@ impl RunParameters {
             "every sample of the run carries an inbreeding coefficient and a run has at least \
              one sample, so an empty list is a run whose sample order went missing"
         );
-        let read_group_count =
-            checked_read_group_count_of(error_rate_by_read_group, minted_by_read_group);
+        let read_group_count = checked_read_group_count_of(error_rate_by_read_group);
         assert!(
             read_group_count > 0,
             "every read of a run belongs to a read group and a run has at least one, so a run \
@@ -298,7 +292,7 @@ impl RunParameters {
     /// this type holds rather than in the shape the fit emits.
     ///
     /// **Why not [`Self::assemble`].** That one takes the fit's *raw* outputs — per-read-group
-    /// maps of fitted error rates and minted error totals, contamination estimates carrying
+    /// maps of fitted error rates, contamination estimates carrying
     /// their own reasons for absence — and applies the four rules that turn them into what
     /// calling reads: refusing a zero rate, densifying the contamination axis, deciding whether
     /// there is a mixture at all. **A parameters file is the output of those rules, not their
@@ -664,24 +658,17 @@ pub(crate) const UNMEASURED_READ_GROUP: ContaminationView = ContaminationView {
     source: ContaminationSource::TheWholeSamplesReads,
 };
 
-/// How many read groups the run has — **and the two refusals that make the dense build safe**,
+/// How many read groups the run has — **and the refusal that makes the dense build safe**,
 /// which is why the name says `checked`.
 ///
 /// # Panics
 ///
-/// On a gap in the ids, and on a rate without a minted total or the reverse. Both are
-/// run-assembly bugs: the first drops the highest read group and defers the failure to a locus,
-/// the second says the accumulator and the fit saw different reads.
+/// On a gap in the ids, a run-assembly bug that would drop the highest read group and defer the
+/// failure to a locus.
 fn checked_read_group_count_of(
     error_rate_by_read_group: &BTreeMap<ReadGroupId, Estimate<ErrorRate>>,
-    minted_by_read_group: &BTreeMap<ReadGroupId, MintedReadErrors>,
 ) -> usize {
-    let named: std::collections::BTreeSet<ReadGroupId> = error_rate_by_read_group
-        .keys()
-        .chain(minted_by_read_group.keys())
-        .copied()
-        .collect();
-    for (position, group) in named.iter().enumerate() {
+    for (position, group) in error_rate_by_read_group.keys().enumerate() {
         assert_eq!(
             group.get() as usize,
             position,
@@ -690,29 +677,19 @@ fn checked_read_group_count_of(
              the vectors shorter than the highest id, the highest read group gets no calibration \
              at all, and `calibration_of` panics at whichever locus first carries one of its \
              reads. The ids given were {:?}",
-            named.iter().map(|group| group.get()).collect::<Vec<_>>()
-        );
-        assert_eq!(
-            error_rate_by_read_group.contains_key(group),
-            minted_by_read_group.contains_key(group),
-            "read group {} has {} — the fitted rate and the accumulator's total come from one \
-             pass over one set of reads, so one without the other means they saw different data",
-            group.get(),
-            if error_rate_by_read_group.contains_key(group) {
-                "a fitted rate and no minted-error total"
-            } else {
-                "a minted-error total and no fitted rate"
-            }
+            error_rate_by_read_group
+                .keys()
+                .map(|group| group.get())
+                .collect::<Vec<_>>()
         );
     }
-    named.len()
+    error_rate_by_read_group.len()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::calling::genotype_prior::SeedRegime;
-    use crate::float;
     use crate::parameter_estimation::Provenance;
     use crate::parameter_estimation::joint::contamination::NotIdentifiedReason;
     use crate::parameter_estimation::joint::fit::FrequencyDensity;
@@ -924,22 +901,20 @@ mod tests {
         StratumFits::over(&[], BTreeMap::new())
     }
 
-    /// The default batching for the run these two maps describe, over `samples` samples — one
+    /// The default batching for the run these rates describe, over `samples` samples — one
     /// batch holding all of it, which is what a run that declared nothing gets.
     ///
-    /// **The read-group count is taken from the maps rather than restated**, so that a fixture
+    /// **The read-group count is taken from the rates rather than restated**, so that a fixture
     /// which grows a read group cannot leave a batching behind describing the old run — which
     /// `assemble` would then refuse, for a reason that has nothing to do with what the test is
     /// about. Both counts are floored at one, because two of the tests here hand `assemble` an
     /// empty axis on purpose and expect *its* refusal rather than this fixture's.
     fn one_batch_for(
         rates: &BTreeMap<ReadGroupId, Estimate<ErrorRate>>,
-        totals: &BTreeMap<ReadGroupId, MintedReadErrors>,
         samples: usize,
     ) -> SequencingBatches {
         let libraries = rates
             .keys()
-            .chain(totals.keys())
             .map(|group| group.get() as usize + 1)
             .max()
             .unwrap_or(1);
@@ -983,11 +958,6 @@ mod tests {
         }
     }
 
-    /// The accumulator's total for a read group whose reads averaged `error` per read.
-    fn minted(error: f64, reads: u32) -> MintedReadErrors {
-        MintedReadErrors::of_observation(float::ln(error) * f64::from(reads), reads)
-    }
-
     /// A contamination fraction this read group's own reads produced.
     fn estimated(alpha: f64, markers_with_reads: u64) -> ContaminationEstimate {
         ContaminationEstimate::Estimated {
@@ -1002,21 +972,11 @@ mod tests {
 
     fn one_read_group(
         rates: &[(u32, Estimate<ErrorRate>)],
-        totals: &[(u32, MintedReadErrors)],
-    ) -> (
-        BTreeMap<ReadGroupId, Estimate<ErrorRate>>,
-        BTreeMap<ReadGroupId, MintedReadErrors>,
-    ) {
-        (
-            rates
-                .iter()
-                .map(|(group, rate)| (ReadGroupId(*group), rate.clone()))
-                .collect(),
-            totals
-                .iter()
-                .map(|(group, total)| (ReadGroupId(*group), *total))
-                .collect(),
-        )
+    ) -> BTreeMap<ReadGroupId, Estimate<ErrorRate>> {
+        rates
+            .iter()
+            .map(|(group, rate)| (ReadGroupId(*group), rate.clone()))
+            .collect()
     }
 
     /// **Every read group is scored at a scale of exactly one, warranted `Recalibrated`, whatever
@@ -1032,25 +992,16 @@ mod tests {
     /// longer rests on the rate.
     #[test]
     fn every_read_group_scores_at_scale_one_warranted_recalibrated_whatever_its_rate() {
-        let (rates, totals) = one_read_group(
-            &[
-                (0, fitted_rate(0.002, Provenance::Borrowed)),
-                (1, fitted_rate(0.0, Provenance::FittedHere)),
-                (2, fitted_rate(0.002, Provenance::FittedHere)),
-                (3, fitted_rate(0.008, Provenance::FittedHere)),
-            ],
-            &[
-                (0, minted(0.004, 500)),
-                (1, minted(0.004, 500)),
-                (2, MintedReadErrors::default()),
-                (3, minted(0.004, 500)),
-            ],
-        );
+        let rates = one_read_group(&[
+            (0, fitted_rate(0.002, Provenance::Borrowed)),
+            (1, fitted_rate(0.0, Provenance::FittedHere)),
+            (2, fitted_rate(0.002, Provenance::FittedHere)),
+            (3, fitted_rate(0.008, Provenance::FittedHere)),
+        ]);
         let run = RunParameters::assemble(
             &rates,
-            &totals,
             &BTreeMap::new(),
-            one_batch_for(&rates, &totals, 1),
+            one_batch_for(&rates, 1),
             vec![outbred()],
             human_like_seed(),
             no_strata(),
@@ -1076,10 +1027,7 @@ mod tests {
     /// case for that model rather than the weak one.
     #[test]
     fn a_run_where_nothing_was_identified_is_uncontaminated() {
-        let (rates, totals) = one_read_group(
-            &[(0, fitted_rate(0.002, Provenance::FittedHere))],
-            &[(0, minted(0.004, 500))],
-        );
+        let rates = one_read_group(&[(0, fitted_rate(0.002, Provenance::FittedHere))]);
         let contamination = BTreeMap::from([(
             ReadGroupId(0),
             ContaminationEstimate::NotIdentified {
@@ -1088,9 +1036,8 @@ mod tests {
         )]);
         let run = RunParameters::assemble(
             &rates,
-            &totals,
             &contamination,
-            one_batch_for(&rates, &totals, 1),
+            one_batch_for(&rates, 1),
             vec![outbred()],
             human_like_seed(),
             no_strata(),
@@ -1108,20 +1055,12 @@ mod tests {
     /// `was_measured` reads.
     #[test]
     fn an_unmeasured_read_group_is_told_apart_from_one_measured_and_clean() {
-        let (rates, totals) = one_read_group(
-            &[
-                (0, fitted_rate(0.002, Provenance::FittedHere)),
-                (1, fitted_rate(0.002, Provenance::FittedHere)),
-                (2, fitted_rate(0.002, Provenance::FittedHere)),
-                (3, fitted_rate(0.002, Provenance::FittedHere)),
-            ],
-            &[
-                (0, minted(0.004, 500)),
-                (1, minted(0.004, 500)),
-                (2, minted(0.004, 500)),
-                (3, minted(0.004, 500)),
-            ],
-        );
+        let rates = one_read_group(&[
+            (0, fitted_rate(0.002, Provenance::FittedHere)),
+            (1, fitted_rate(0.002, Provenance::FittedHere)),
+            (2, fitted_rate(0.002, Provenance::FittedHere)),
+            (3, fitted_rate(0.002, Provenance::FittedHere)),
+        ]);
         let contamination = BTreeMap::from([
             (ReadGroupId(0), estimated(0.03, 4_000)),
             // Measured, and found clean.
@@ -1138,9 +1077,8 @@ mod tests {
         ]);
         let run = RunParameters::assemble(
             &rates,
-            &totals,
             &contamination,
-            one_batch_for(&rates, &totals, 1),
+            one_batch_for(&rates, 1),
             vec![outbred()],
             human_like_seed(),
             no_strata(),
@@ -1183,13 +1121,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "batching covers 2 read groups and the run has 1")]
     fn a_batching_over_another_runs_libraries_is_refused_at_assembly() {
-        let (rates, totals) = one_read_group(
-            &[(0, fitted_rate(0.002, Provenance::FittedHere))],
-            &[(0, minted(0.004, 500))],
-        );
+        let rates = one_read_group(&[(0, fitted_rate(0.002, Provenance::FittedHere))]);
         let _ = RunParameters::assemble(
             &rates,
-            &totals,
             &BTreeMap::new(),
             one_batch(2, 2),
             vec![outbred()],
@@ -1205,13 +1139,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "batching covers 1 samples and the run has 2")]
     fn a_batching_over_another_runs_samples_is_refused_at_assembly() {
-        let (rates, totals) = one_read_group(
-            &[(0, fitted_rate(0.002, Provenance::FittedHere))],
-            &[(0, minted(0.004, 500))],
-        );
+        let rates = one_read_group(&[(0, fitted_rate(0.002, Provenance::FittedHere))]);
         let _ = RunParameters::assemble(
             &rates,
-            &totals,
             &BTreeMap::new(),
             one_batch(1, 1),
             vec![outbred(), outbred()],
@@ -1228,13 +1158,9 @@ mod tests {
     /// value.
     #[test]
     fn the_run_keeps_the_batching_it_was_assembled_with() {
-        let (rates, totals) = one_read_group(
-            &[(0, fitted_rate(0.002, Provenance::FittedHere))],
-            &[(0, minted(0.004, 500))],
-        );
+        let rates = one_read_group(&[(0, fitted_rate(0.002, Provenance::FittedHere))]);
         let run = RunParameters::assemble(
             &rates,
-            &totals,
             &BTreeMap::new(),
             one_batch(1, 1),
             vec![outbred()],
@@ -1255,27 +1181,19 @@ mod tests {
         // **One library per sample, because the batching this run carries covers both axes** —
         // and a run of three samples reading one read group is one where two of them were never
         // sequenced.
-        let (rates, totals) = one_read_group(
-            &[
-                (0, fitted_rate(0.002, Provenance::FittedHere)),
-                (1, fitted_rate(0.002, Provenance::FittedHere)),
-                (2, fitted_rate(0.002, Provenance::FittedHere)),
-            ],
-            &[
-                (0, minted(0.004, 500)),
-                (1, minted(0.004, 500)),
-                (2, minted(0.004, 500)),
-            ],
-        );
+        let rates = one_read_group(&[
+            (0, fitted_rate(0.002, Provenance::FittedHere)),
+            (1, fitted_rate(0.002, Provenance::FittedHere)),
+            (2, fitted_rate(0.002, Provenance::FittedHere)),
+        ]);
         // **Three distinct values, because a palindrome cannot see a reversal** — and reversal
         // is the wrong implementation a map-keyed source most easily produces. `[0.0, 0.9, 0.0]`
         // is bit-identical to its own reverse, and the suite stayed green under one.
         let arriving = [0.1, 0.9, 0.5];
         let run = RunParameters::assemble(
             &rates,
-            &totals,
             &BTreeMap::new(),
-            one_batch_for(&rates, &totals, arriving.len()),
+            one_batch_for(&rates, arriving.len()),
             arriving
                 .iter()
                 .map(|f| InbreedingF::try_new(*f).expect("a legal coefficient"))
@@ -1306,10 +1224,7 @@ mod tests {
     /// chance of mismatching is a property of the tract it was copied from.
     #[test]
     fn the_substitution_rate_is_keyed_by_the_candidates_repeat_count() {
-        let (rates, totals) = one_read_group(
-            &[(0, fitted_rate(0.002, Provenance::FittedHere))],
-            &[(0, minted(0.004, 500))],
-        );
+        let rates = one_read_group(&[(0, fitted_rate(0.002, Provenance::FittedHere))]);
         let period = SsrPeriod::try_new(2).expect("a dinucleotide");
         let substitution = BTreeMap::from([
             (
@@ -1331,9 +1246,8 @@ mod tests {
         ]);
         let run = RunParameters::assemble(
             &rates,
-            &totals,
             &BTreeMap::new(),
-            one_batch_for(&rates, &totals, 1),
+            one_batch_for(&rates, 1),
             vec![outbred()],
             human_like_seed(),
             no_strata(),
@@ -1361,31 +1275,6 @@ mod tests {
         );
     }
 
-    /// The reverse of `a_rate_without_its_accumulator_total_is_refused`, and **the likelier
-    /// direction**: the accumulator runs over every read of every library, so a total with no
-    /// rate beside it is what a fit that declined to model one library produces. Measured:
-    /// dropping the minted map from the id union leaves the suite green and the read group
-    /// silently absent from the run.
-    #[test]
-    #[should_panic(expected = "saw different data")]
-    fn a_minted_total_without_its_fitted_rate_is_refused() {
-        let (rates, totals) = one_read_group(
-            &[(0, fitted_rate(0.002, Provenance::FittedHere))],
-            &[(0, minted(0.004, 500)), (1, minted(0.004, 500))],
-        );
-        let _ = RunParameters::assemble(
-            &rates,
-            &totals,
-            &BTreeMap::new(),
-            one_batch_for(&rates, &totals, 1),
-            vec![outbred()],
-            human_like_seed(),
-            no_strata(),
-            BTreeMap::new(),
-            diploid(),
-        );
-    }
-
     /// **A contamination estimate for a read group the run does not have is refused**, because
     /// nothing else looks at that map's keys and an estimate past the axis is dropped in
     /// silence — which leaves a contaminated library uncorrected, and its fraction charged
@@ -1393,22 +1282,18 @@ mod tests {
     #[test]
     #[should_panic(expected = "not one of the run's")]
     fn a_contamination_estimate_off_the_read_group_axis_is_refused() {
-        let (rates, totals) = one_read_group(
-            &[
-                (0, fitted_rate(0.002, Provenance::FittedHere)),
-                (1, fitted_rate(0.002, Provenance::FittedHere)),
-            ],
-            &[(0, minted(0.004, 500)), (1, minted(0.004, 500))],
-        );
+        let rates = one_read_group(&[
+            (0, fitted_rate(0.002, Provenance::FittedHere)),
+            (1, fitted_rate(0.002, Provenance::FittedHere)),
+        ]);
         let contamination = BTreeMap::from([
             (ReadGroupId(1), estimated(0.03, 4_000)),
             (ReadGroupId(2), estimated(0.09, 4_000)),
         ]);
         let _ = RunParameters::assemble(
             &rates,
-            &totals,
             &contamination,
-            one_batch_for(&rates, &totals, 1),
+            one_batch_for(&rates, 1),
             vec![outbred()],
             human_like_seed(),
             no_strata(),
@@ -1424,10 +1309,7 @@ mod tests {
     #[test]
     fn the_substitution_rate_is_keyed_by_the_runs_ploidy() {
         let haploid = Ploidy::try_new(1).expect("a haploid");
-        let (rates, totals) = one_read_group(
-            &[(0, fitted_rate(0.002, Provenance::FittedHere))],
-            &[(0, minted(0.004, 500))],
-        );
+        let rates = one_read_group(&[(0, fitted_rate(0.002, Provenance::FittedHere))]);
         let period = SsrPeriod::try_new(2).expect("a dinucleotide");
         let substitution = BTreeMap::from([(
             StratumKey {
@@ -1439,9 +1321,8 @@ mod tests {
         )]);
         let run = RunParameters::assemble(
             &rates,
-            &totals,
             &BTreeMap::new(),
-            one_batch_for(&rates, &totals, 1),
+            one_batch_for(&rates, 1),
             vec![outbred()],
             human_like_seed(),
             no_strata(),
@@ -1459,13 +1340,10 @@ mod tests {
     /// the same stratum mismatch at different rates, because chemistry belongs to the library.
     #[test]
     fn the_substitution_rate_is_keyed_by_the_read_group() {
-        let (rates, totals) = one_read_group(
-            &[
-                (0, fitted_rate(0.002, Provenance::FittedHere)),
-                (1, fitted_rate(0.002, Provenance::FittedHere)),
-            ],
-            &[(0, minted(0.004, 500)), (1, minted(0.004, 500))],
-        );
+        let rates = one_read_group(&[
+            (0, fitted_rate(0.002, Provenance::FittedHere)),
+            (1, fitted_rate(0.002, Provenance::FittedHere)),
+        ]);
         let period = SsrPeriod::try_new(2).expect("a dinucleotide");
         let substitution = BTreeMap::from([
             (
@@ -1487,9 +1365,8 @@ mod tests {
         ]);
         let run = RunParameters::assemble(
             &rates,
-            &totals,
             &BTreeMap::new(),
-            one_batch_for(&rates, &totals, 1),
+            one_batch_for(&rates, 1),
             vec![outbred()],
             human_like_seed(),
             no_strata(),
@@ -1514,18 +1391,14 @@ mod tests {
     /// vector's, which is empty on an uncontaminated run.
     #[test]
     fn the_read_group_count_is_the_calibration_axis() {
-        let (rates, totals) = one_read_group(
-            &[
-                (0, fitted_rate(0.002, Provenance::FittedHere)),
-                (1, fitted_rate(0.002, Provenance::FittedHere)),
-            ],
-            &[(0, minted(0.004, 500)), (1, minted(0.004, 500))],
-        );
+        let rates = one_read_group(&[
+            (0, fitted_rate(0.002, Provenance::FittedHere)),
+            (1, fitted_rate(0.002, Provenance::FittedHere)),
+        ]);
         let run = RunParameters::assemble(
             &rates,
-            &totals,
             &BTreeMap::new(),
-            one_batch_for(&rates, &totals, 1),
+            one_batch_for(&rates, 1),
             vec![outbred()],
             human_like_seed(),
             no_strata(),
@@ -1541,39 +1414,14 @@ mod tests {
     #[test]
     #[should_panic(expected = "0..n with nothing missing")]
     fn a_gap_in_the_read_group_ids_is_refused() {
-        let (rates, totals) = one_read_group(
-            &[
-                (0, fitted_rate(0.002, Provenance::FittedHere)),
-                (2, fitted_rate(0.002, Provenance::FittedHere)),
-            ],
-            &[(0, minted(0.004, 500)), (2, minted(0.004, 500))],
-        );
+        let rates = one_read_group(&[
+            (0, fitted_rate(0.002, Provenance::FittedHere)),
+            (2, fitted_rate(0.002, Provenance::FittedHere)),
+        ]);
         let _ = RunParameters::assemble(
             &rates,
-            &totals,
             &BTreeMap::new(),
-            one_batch_for(&rates, &totals, 1),
-            vec![outbred()],
-            human_like_seed(),
-            no_strata(),
-            BTreeMap::new(),
-            diploid(),
-        );
-    }
-
-    /// A fitted rate with no accumulator total, or the reverse, means the fit and the
-    /// accumulator saw different reads — refused rather than defaulted, because *defaulted* is
-    /// an answer about the data and this is a statement about the run.
-    #[test]
-    #[should_panic(expected = "saw different data")]
-    fn a_rate_without_its_accumulator_total_is_refused() {
-        let (rates, totals) =
-            one_read_group(&[(0, fitted_rate(0.002, Provenance::FittedHere))], &[]);
-        let _ = RunParameters::assemble(
-            &rates,
-            &totals,
-            &BTreeMap::new(),
-            one_batch_for(&rates, &totals, 1),
+            one_batch_for(&rates, 1),
             vec![outbred()],
             human_like_seed(),
             no_strata(),
@@ -1587,15 +1435,11 @@ mod tests {
     #[test]
     #[should_panic(expected = "sample order went missing")]
     fn a_run_with_no_samples_is_refused() {
-        let (rates, totals) = one_read_group(
-            &[(0, fitted_rate(0.002, Provenance::FittedHere))],
-            &[(0, minted(0.004, 500))],
-        );
+        let rates = one_read_group(&[(0, fitted_rate(0.002, Provenance::FittedHere))]);
         let _ = RunParameters::assemble(
             &rates,
-            &totals,
             &BTreeMap::new(),
-            one_batch_for(&rates, &totals, 1),
+            one_batch_for(&rates, 1),
             Vec::new(),
             human_like_seed(),
             no_strata(),
@@ -1610,7 +1454,6 @@ mod tests {
     #[should_panic(expected = "read-group axis went missing")]
     fn a_run_with_no_read_groups_is_refused() {
         let _ = RunParameters::assemble(
-            &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
             one_batch(1, 1),

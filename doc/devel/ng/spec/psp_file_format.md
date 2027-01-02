@@ -580,7 +580,7 @@ tandem-repeat regions at 30× (one psp, 50,000 regions), the file shrank from 83
 81,818,345 (1.9%): the STR records hold more observations, and the generic path no longer writes a
 record for each flank base they took over.
 
-#### Formats 1.3 to 1.8 — recorded in the specs that made them
+#### Formats 1.3 to 1.9 — recorded in the specs that made them
 
 The next bumps changed what a field means rather than how the file is framed, so each is
 described where its design is. The constant's own documentation (`FORMAT_VERSION`,
@@ -607,6 +607,19 @@ described where its design is. The constant's own documentation (`FORMAT_VERSION
   ([`locus_generation_pileup.md`](locus_generation_pileup.md), "Overlapping mates count as one
   read"). A 1.7 psp is refused, so that the two ways of counting are not mixed in one cohort:
   write it again with `generate-psps`.
+- **1.9** (2027-01-02): each record body gains `observation-singled-out-reads`, the reads that an
+  observation's sums do not describe: those with a chance above one in a thousand of having come
+  from another copy, each with its own `ln(1 − m)`, and those of a read class other than the
+  observation's commonest ([`read_likelihoods.md`](read_likelihoods.md) §2.3, amendment of
+  2027-01-02). The field comes last in the body, because it takes how many reads each observation
+  lists from the misplacement sums and the classes. It writes the reads' names, not their places in
+  the observation's read list. A place takes fewer bytes, but it changes whenever an earlier read
+  ends, while a name is the same at every record the read covers, and the compressor finds the
+  repeat. HG002 at 300 reads a position over 100 regions took 20,766,833 bytes without the field,
+  22,121,416 with places and 21,214,919 with names. The same version drops
+  `observation-shared-difference-masks`, which no rule had read since the share-of-pairs rule was
+  removed. Its census keeps the misplacement fit's sites once a sample, and not once a read group
+  ([`read_stray.md`](read_stray.md) §3.3, amendment of 2027-01-02). A 1.8 psp is refused.
 
 **Still 1.8 after 2026-12-24**, when the header gained two things in its text and nothing in its
 records: `commit` in `[writer]`, the build that wrote the file, and thirteen `read-preparation-…`

@@ -438,8 +438,8 @@ mixture as deferred and says what it would cost to enable.
 > amount the implementation report measures (§4: the pooled row against the row scored read by
 > read). The split at one half is what keeps a pool of twenty placed reads and two misplaced ones
 > from being scored as twenty-two reads each a tenth misplaced. The merge sums the groups when it
-> adds whole sequences; a read composed across records is counted once, in the group its pooled
-> mean `ln(1 − m)` puts it in. Mapping quality itself still enters as before, through the read's
+> adds whole sequences; a read composed across records is counted once, in the group its own
+> `ln(1 − m)` puts it in (amendment of 2027-01-02, below). Mapping quality itself still enters as before, through the read's
 > error: `m` includes the aligner's mapping error as its prior, so it is counted twice, as a
 > misread and as a chance of being elsewhere, as it was before this amendment.
 >
@@ -450,6 +450,24 @@ mixture as deferred and says what it would cost to enable.
 > every read up to one in a thousand. Above that the weight alone carries the chance, because
 > charging a likely-misplaced read as a misread as well would bring back the pull toward the
 > heterozygote that the weight removes.
+
+> **AMENDED 2027-01-02: a read followed across several records keeps its own chance (psp format
+> 1.9).** Where a sample has several records inside one site, the merge composes an allele for each
+> read from what the read showed at each record, and each read must then bring one `m_r`. The
+> observations pool their reads, so until this amendment the read took the mean `ln(1 − m)` of the
+> reads sharing its bases, at the record where that mean was lowest. One read from elsewhere among
+> seven then gave all seven a chance above one half, and the sample's genotype likelihoods came out
+> nearly equal
+> ([`flat_likelihoods_with_good_reads_2027-01-02.md`](../../reports/reviews/flat_likelihoods_with_good_reads_2027-01-02.md)).
+>
+> Each observation now lists the reads that stand out (`SequenceObservation::singled_out`,
+> `src/locus_generation/singled_out.rs`): those with `m` above one in a thousand, each with its own
+> `ln(1 − m)`. A composed read takes its own value where it is listed, and the mean of the placed
+> group where it is not; the reads of that group all have `m` below one in a thousand, so the mean
+> moves none of them by more than that. **Two overlapping mates are one read** here as elsewhere,
+> seen at some records through one mate and at some through the other, and the fragment takes the
+> worse of its two mates' values, as it takes the worse quality. A site that is one record in the
+> sample uses the sums of its observations as before.
 
 > **AMENDED 2026-12-13 ([`read_stray.md`](read_stray.md) §3.4; psp format 1.6): the groups are
 > kept per read class.** A read class is a MAPQ class (20–29, 30–39, 40–49, 50–59, 60 up to one
@@ -639,6 +657,12 @@ rather than minting anything.
 > 73% of Σ ε**; on tomato, 7 in 1,000 and 47%. So the arithmetic mean is mostly a measurement of how
 > often mates overlap. That is a second, independent reason for the geometric mean, and it does not
 > depend on the self-consistency argument above.
+
+> **Amended 2027-01-02: nothing accumulates these sums any more.** Base-quality recalibration
+> charges each read its corrected error as it is walked, every read group's scale is 1
+> ([`base_quality_recalibration.md`](base_quality_recalibration.md) §3.4), and the totals the census
+> kept for the scale's denominator were removed with census version 7. The two requirements and the
+> measurements below describe the scale as it was.
 
 Two requirements on them, and the second is easy to get wrong:
 

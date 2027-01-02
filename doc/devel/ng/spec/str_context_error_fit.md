@@ -94,9 +94,9 @@ because what it counts are reads at reference positions.
 ### 3.1 Where
 
 **At every generic locus the pre-pass walks, at every position of it whose base has an entry in
-either direction.** The census writer already visits every generic locus for the per-read-group
-base-quality totals (`CensusWriter::add_locus`, `parameter_estimation/joint/census.rs`), not only the
-two million positions it keeps, and this count goes beside those totals.
+either direction.** The census writer is handed every generic locus
+(`CensusWriter::add_locus`, `parameter_estimation/joint/census/writer.rs`), not only the two million
+positions it keeps, and this count runs over all of them.
 
 **Why generic positions and not the STR loci.** The bases after a run are mostly generic ground:
 default typing makes a run of one base of 6 or more an STR segment, so the base just past its end
@@ -173,8 +173,9 @@ the run's base drops it more often when the misread is strong, and so biases the
 
 ### 3.6 Stored in the census
 
-The totals are a new per-read-group table in the census's header, written after the base-quality
-totals, as version 4 added those. **The census format goes from version 4 to 5**, so every existing
+The totals are a new per-read-group table in the census's header, written after the read groups'
+names. (Until census version 7 each read group's total of its reads' stated errors, which version 4
+had added, came between the two.) **The census format goes from version 4 to 5**, so every existing
 psp file must be regenerated before `estimate-parameters` reads it; the freshness check already
 refuses an older census and says so. The merge across samples needs nothing new: a read group
 belongs to one sample, so its table moves with it.

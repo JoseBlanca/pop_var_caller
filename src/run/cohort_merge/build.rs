@@ -1649,71 +1649,68 @@ fn share_of_one_read(
     share.q_sum =
         weakest_mean_quality.expect("a read's sightings are one non-empty group of the reads seen");
     share.divide_counts_by(reads_behind);
-    // **A read's chance of having come from elsewhere is its own, the same at every sighting**,
-    // but a sighting's sums pool it with the other reads of that sequence. It is taken, as the
-    // quality is, from the sighting whose reads were the likeliest to have come from elsewhere:
-    // the sighting that separates this read from the rest — the variant it carries, shared with
-    // few reads — holds its chance nearly undiluted, where a sighting of the reference base pools
-    // it with every read placed here. Pooling over all sightings instead diluted a misplaced
-    // read's chance about 25-fold at a 10x SNP composed across six records, and those reads
-    // counted nearly in full.
-    let weakest_mean_ln_placed = sightings
-        .iter()
-        .map(|sighting| {
-            let sequence =
-                &records[sighting.record as usize].observations[sighting.sequence as usize];
-            sequence.misplacement.total_ln_placed() / f64::from(sequence.num_obs)
-        })
+    // **A read's chance of having come from elsewhere is its own, the same at every sighting**, and
+    // each sighting's sequence can name it: its list of the reads that stand out holds every read
+    // with a chance above one in a thousand, and the rest take the mean of the well-placed ones
+    // ([`SequenceObservation::ln_placed_of`]). Averaging over all the reads that share a sequence
+    // instead made one read from elsewhere in seven take nearly all the weight of the other six.
+    //
+    // **The lowest over the sightings**, because a fragment whose two mates overlap the locus is
+    // one read here, seen at some records through one mate and at some through the other. Each
+    // mate has its own chance, and the fragment takes the worse, as it takes the worse quality.
+    let ln_placed = own_sightings(records, sightings)
+        .map(|(sequence, read)| sequence.ln_placed_of(read))
         .fold(0.0, f64::min);
-    share.misplacement = crate::types::MisplacementTally::of_read(weakest_mean_ln_placed);
+    share.misplacement = crate::types::MisplacementTally::of_read(ln_placed);
     share
 }
 
+/// Each of one read's sightings as the sequence it showed there and the read's own name.
+fn own_sightings<'a>(
+    records: &'a [SampleLocusObservations],
+    sightings: &'a [ReadSighting],
+) -> impl Iterator<Item = (&'a SequenceObservation, ChainId)> {
+    sightings.iter().map(|sighting| {
+        let sequence = &records[sighting.record as usize].observations[sighting.sequence as usize];
+        (sequence, sighting.read)
+    })
+}
+
 /// **The class of a read composed across records**, as a split of one read
-/// (`read_stray.md` §3.4). A read's class is its own, the same at every sighting, but a
-/// sighting's split pools it with the other reads of that sequence: it is the sole class of the
-/// first sighting that has one, and otherwise the class holding the most reads at the sighting
-/// [`share_of_one_read`] took the read's misplacement chance from, ties to the lower code. Its
-/// MAPQ sum is the read's share's, rounded, and its misplacement sums are the share's.
+/// (`read_stray.md` §3.4). A read's class is its own, and each sighting's sequence names it
+/// ([`SequenceObservation::class_of`]). **The lowest code over the sightings**, for the reason
+/// [`share_of_one_read`] takes the lowest chance: two overlapping mates are one read here, and
+/// where their classes differ the fragment takes the one with the lower MAPQ.
+///
+/// **Its MAPQ sum is the mean MAPQ of the reads of that class**, at the sighting that has the
+/// fewest of them. Calling reads the aligner's stated chance off it where the run has no
+/// misplacement table, so it has to be the class's and not the average of every read that shared
+/// a sequence with this one. Its misplacement sums are the share's.
 fn class_of_one_read(
     records: &[SampleLocusObservations],
     sightings: &[ReadSighting],
     share: &SupportSums,
 ) -> crate::read::read_class::ReadClassSplit {
     use crate::read::read_class::ReadClassSplit;
-    let sequence_of = |sighting: &ReadSighting| {
-        &records[sighting.record as usize].observations[sighting.sequence as usize]
+    let Some(class) = own_sightings(records, sightings)
+        .filter_map(|(sequence, read)| sequence.class_of(read))
+        .min()
+    else {
+        return ReadClassSplit::none();
     };
-    let sole = sightings.iter().find_map(|sighting| {
-        let mut classes = sequence_of(sighting).classes.iter();
-        match (classes.next(), classes.next()) {
-            (Some(entry), None) => Some(entry.class),
-            _ => None,
-        }
-    });
-    let class = sole.or_else(|| {
-        let likeliest_misplaced = sightings.iter().min_by(|a, b| {
-            let mean = |sighting: &ReadSighting| {
-                let sequence = sequence_of(sighting);
-                sequence.misplacement.total_ln_placed() / f64::from(sequence.num_obs)
-            };
-            mean(a).total_cmp(&mean(b))
-        })?;
-        sequence_of(likeliest_misplaced)
-            .classes
-            .iter()
-            .max_by(|a, b| a.reads.cmp(&b.reads).then(b.class.cmp(&a.class)))
-            .map(|entry| entry.class)
-    });
-    match class {
-        Some(class) => ReadClassSplit::of_class(
-            class,
-            1,
-            round_to_u32(share.mapq_sum),
-            share.misplacement.rounded(),
-        ),
-        None => ReadClassSplit::none(),
-    }
+    let mean_mapq = own_sightings(records, sightings)
+        .flat_map(|(sequence, _)| sequence.classes.iter())
+        .filter(|entry| entry.class == class)
+        .min_by_key(|entry| entry.reads)
+        .map_or(share.mapq_sum, |entry| {
+            f64::from(entry.mapq_sum) / f64::from(entry.reads)
+        });
+    ReadClassSplit::of_class(
+        class,
+        1,
+        round_to_u32(mean_mapq),
+        share.misplacement.rounded(),
+    )
 }
 
 /// Round a divided count back to a whole one.
@@ -2262,7 +2259,7 @@ mod tests {
             misplacement: crate::types::MisplacementSums::NONE,
             classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
-            shared_difference_masks: Box::default(),
+            singled_out: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: Box::from(bases),
@@ -4311,21 +4308,63 @@ mod tests {
         assert_eq!(observed.per_sample[1].reads_composed_across_records, 0);
     }
 
-    /// **A composed read keeps the chance of having come from elsewhere that its likeliest
-    /// sighting shows**, as its quality keeps the weakest sighting's. Read 7 is the only read
-    /// behind `C` at 14, with `ln(1 − m) = −3` (`m` about 0.95), and one of two reads behind `A`
-    /// at 12, where the two sum to −0.002. Its share is one read at −3, in the likely-misplaced
-    /// group; pooled over the three reads behind both sequences it would be −1.0, a chance of
-    /// about 0.63, which spreads a read surely from elsewhere over the reads placed here.
+    /// `bases` shown by `reads`, each with its `ln(1 − m)`, its class and its MAPQ, built as the
+    /// walk builds an observation.
+    fn shown_by_reads(
+        bases: &[u8],
+        reads: &[(ChainId, f64, crate::read::read_class::ReadClassCode, u8)],
+    ) -> SequenceObservation {
+        let names: Vec<ChainId> = reads.iter().map(|&(read, ..)| read).collect();
+        let mapq_sum = reads.iter().map(|&(.., mapq)| u32::from(mapq)).sum();
+        let mut observation = shown_by(
+            bases,
+            &names,
+            -6.0 * names.len() as f64,
+            0,
+            mapq_sum,
+            reads.iter().map(|&(.., q)| u64::from(q).pow(2)).sum(),
+            0,
+        );
+        let mut singling_out = crate::locus_generation::SinglingOut::default();
+        for &(read, ln_placed, class, mapq) in reads {
+            singling_out.add(read, ln_placed, class);
+            observation.misplacement = observation.misplacement.plus_read(ln_placed);
+            observation.classes = observation.classes.plus_read(class, mapq, ln_placed);
+        }
+        observation.singled_out = singling_out.finish(
+            observation.num_obs,
+            &observation.chain_ids,
+            observation.classes.commonest(),
+            observation.misplacement,
+        );
+        observation
+    }
+
+    /// **One misplaced read among good ones takes weight from no other read**, in a record joined
+    /// over several bases: the shape of SL4.0ch01:3496401 in sample SRS3394713, where seven reads
+    /// show the variant and one of them comes from elsewhere.
+    ///
+    /// Seven reads show `A` at 12 and `C` at 14; read 4 has `ln(1 − m) = −7`, and the other six
+    /// one in a million. The joined allele must hold six well-placed reads and one likely
+    /// misplaced. Given the average of the seven, as until 2027-01-02, each read had
+    /// `ln(1 − m) = −1`, a chance of 0.63 of coming from elsewhere, and all seven were likely
+    /// misplaced.
+    ///
+    /// Read 4 is also the only one of its class, at MAPQ 23 where the rest have 60, and keeps that.
     #[test]
-    fn a_composed_reads_misplacement_is_its_likeliest_sightings() {
-        let mut at_12 = shown_by(b"A", &[7, 9], -4.0, 2, 120, 7_200, 0);
-        at_12.misplacement = crate::types::MisplacementSums::NONE.plus_read(-0.002);
-        let mut at_14 = shown_by(b"C", &[7], -0.5, 0, 50, 2_500, 1);
-        at_14.misplacement = crate::types::MisplacementSums::NONE.plus_read(-3.0);
+    fn one_misplaced_read_leaves_the_good_reads_of_a_joined_record_their_own_chance() {
+        use crate::read::read_class::ReadClassCode;
+        let (top, low) = (ReadClassCode::TOP_IN_PLACE, ReadClassCode(7));
+        let good = -1e-6;
+        let reads: Vec<_> = (1..=7)
+            .map(|read| match read {
+                4 => (read, -7.0, low, 23),
+                _ => (read, good, top, 60),
+            })
+            .collect();
         let two_records = [
-            record_of(region(12, 12), b"G", vec![at_12]),
-            record_of(region(14, 14), b"A", vec![at_14]),
+            record_of(region(12, 12), b"G", vec![shown_by_reads(b"A", &reads)]),
+            record_of(region(14, 14), b"A", vec![shown_by_reads(b"C", &reads)]),
         ];
         let deletion = [member(region(10, 14), b"ACGTA", b"A")];
         let locus = closed_locus(region(10, 14), &[&two_records, &deletion]);
@@ -4335,15 +4374,64 @@ mod tests {
             .alleles
             .iter()
             .position(|allele| &**allele == b"ACATC")
-            .expect("read 7's allele");
-        let misplacement = observed.per_sample[0]
-            .pooled_support_for(compound)
-            .misplacement;
+            .expect("the seven reads' allele");
+        let supported = observed.per_sample[0]
+            .supported
+            .iter()
+            .find(|supported| supported.allele == compound)
+            .expect("the sample supports it");
 
+        let misplacement = supported.support.misplacement;
         assert_eq!(
-            misplacement,
-            crate::types::MisplacementSums::NONE.plus_read(-3.0)
+            (
+                misplacement.likely_misplaced_reads,
+                misplacement.doubtful_reads
+            ),
+            (1, 0)
         );
+        assert_eq!(misplacement.likely_misplaced_ln_placed.nats(), -7.0);
+        assert!((misplacement.other_ln_placed.nats() - 6.0 * good).abs() < 1e-8);
+        let classes: Vec<_> = supported
+            .classes
+            .iter()
+            .map(|entry| (entry.class, entry.reads, entry.mapq_sum))
+            .collect();
+        assert_eq!(classes, [(low, 1, 23), (top, 6, 360)]);
+    }
+
+    /// **A fragment takes the worse of its two mates' chances and the lower of their classes.**
+    /// Fragment 2 is seen at 12 through a mate that is surely from elsewhere and at 14 through
+    /// one that is well placed, of a higher class; fragments 1 and 3 are well placed at both.
+    #[test]
+    fn a_joined_fragment_takes_the_worse_of_its_two_mates() {
+        use crate::read::read_class::ReadClassCode;
+        let (top, low) = (ReadClassCode::TOP_IN_PLACE, ReadClassCode(7));
+        let good = -1e-6;
+        let at_12 = [(1, good, top, 60), (2, -3.0, low, 21), (3, good, top, 60)];
+        let at_14 = [(1, good, top, 60), (2, good, top, 60), (3, good, top, 60)];
+        for (first, second) in [(&at_12, &at_14), (&at_14, &at_12)] {
+            let two_records = [
+                record_of(region(12, 12), b"G", vec![shown_by_reads(b"A", first)]),
+                record_of(region(14, 14), b"A", vec![shown_by_reads(b"C", second)]),
+            ];
+            let sighting = |record| ReadSighting {
+                read: 2,
+                record,
+                sequence: 0,
+            };
+            let sightings = [sighting(0), sighting(1)];
+            let share = share_of_one_read(0, &two_records, &sightings);
+            assert_eq!(share.misplacement.likely_misplaced_reads, 1);
+            assert_eq!(share.misplacement.likely_misplaced_ln_placed, -3.0);
+            let class = class_of_one_read(&two_records, &sightings, &share);
+            assert_eq!(
+                class
+                    .iter()
+                    .map(|entry| (entry.class, entry.mapq_sum))
+                    .collect::<Vec<_>>(),
+                [(low, 21)]
+            );
+        }
     }
 
     /// **The case the division exists for: one observation's reads split across two

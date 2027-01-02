@@ -16,7 +16,8 @@ same data. This document specifies that correction.
 error probability of every read in the group, whatever its base quality
 ([`read_likelihoods.md`](read_likelihoods.md) §3.2). The scale is the parameter fit's error rate for
 the read group divided by the average error the group's reads state. On the tomato cohort it was
-about 5 (`src/parameter_estimation/calibration.rs`, module comment): the fit finds about five times
+about 5 (`src/parameter_estimation/calibration.rs`, module comment; removed 2027-01-02 with the
+totals it kept): the fit finds about five times
 more disagreement with the reference than the qualities claim.
 
 **What replaces it.** A *recalibration table* per read group: for each stated base quality, the

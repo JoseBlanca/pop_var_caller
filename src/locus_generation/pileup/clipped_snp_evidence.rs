@@ -74,7 +74,7 @@
 
 use crate::locus_generation::{
     LOW_BASE_QUALITY_BELOW, LocusKind, ReadWitness, SampleLocusObservations, SequenceObservation,
-    is_low_base_quality, read_placed_left,
+    SinglingOut, is_low_base_quality, read_placed_left,
 };
 use crate::ref_seq::{RefSeq, RefSeqError};
 use crate::types::{ChainId, ContigId, ReadGroupId, SummedLogError};
@@ -397,7 +397,7 @@ fn add_to_locus(locus: &mut SampleLocusObservations, candidate: &ClippedCandidat
                 at,
                 SequenceObservation {
                     shared_differences: Box::default(),
-                    shared_difference_masks: Box::default(),
+                    singled_out: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
                     bases: Box::new(bases),
@@ -419,6 +419,8 @@ fn add_to_locus(locus: &mut SampleLocusObservations, candidate: &ClippedCandidat
         }
     };
     let observation = &mut locus.observations[at];
+    let mut singling_out = SinglingOut::reopened(observation);
+    singling_out.add(candidate.chain_id, candidate.ln_placed, candidate.class);
     let mapq = u32::from(candidate.mapq);
     observation.num_obs += 1;
     observation.num_fwd += u32::from(candidate.fwd);
@@ -438,4 +440,10 @@ fn add_to_locus(locus: &mut SampleLocusObservations, candidate: &ClippedCandidat
     if let Err(slot) = observation.chain_ids.binary_search(&candidate.chain_id) {
         observation.chain_ids.insert(slot, candidate.chain_id);
     }
+    observation.singled_out = singling_out.finish(
+        observation.num_obs,
+        &observation.chain_ids,
+        observation.classes.commonest(),
+        observation.misplacement,
+    );
 }

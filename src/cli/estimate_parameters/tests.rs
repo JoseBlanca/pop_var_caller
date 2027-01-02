@@ -1155,15 +1155,18 @@ fn a_deep_samples_read_groups_get_rows_and_a_shallow_samples_none() {
         assert!(row.expected_reference_in_foreign.is_some());
         assert!(row.reference_in_foreign_positions.is_some());
     }
-    // **The census sites go through the first pass's site test one read group at a time** (plan
-    // §5.11). The fixture gives every alternative read of `one`'s heterozygous site to
-    // `rg-one-a` and every reference read to `rg-one-b`, so `rg-one-a` keeps the site and
-    // `rg-one-b`, which shows no alternative read there, loses it.
-    assert!(section.read_groups[0].sites > 0, "rg-one-a keeps the site");
-    assert_eq!(
-        section.read_groups[1].sites, 0,
-        "rg-one-b, scored alone, loses it"
-    );
+    // **The census sites go through the site test on the reads of the whole sample**
+    // (`read_stray.md` §3.3, amendment of 2027-01-02). The fixture gives every alternative read of
+    // `one`'s heterozygous site to `rg-one-a` and every reference read to `rg-one-b`. Scored one
+    // read group at a time, `rg-one-b` shows no alternative read there and lost the site, which
+    // left `rg-one-a` the same site with nothing but alternative reads, an alternative homozygote.
+    for row in &section.read_groups {
+        assert!(
+            row.sites > 0,
+            "read group {} keeps the sample's site",
+            row.read_group
+        );
+    }
     file.validate().expect("a calling run's reader accepts it");
 }
 

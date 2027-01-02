@@ -117,9 +117,10 @@ them aside on its own by calling them heterozygous.
   the top MAPQ class: misreads, contamination and, in a cohort, the sample's own genotype
   differences from its group. It is the same at every MAPQ. The table holds only what rises above
   it.
-- **Settled site.** A site whose genotype for this sample is near certain *before this read group's
-  reads are counted*: from the sample's own other read groups when they are deep, or from the other
-  samples of its genetic group (§3.3).
+- **Settled site.** A site whose genotype for this sample is near certain *before the sample's own
+  reads are counted*: from the other samples of its genetic group (§3.3). In a deep sample no site is
+  settled beforehand: the genotype is decided from the reads of all its read groups together (§3.3,
+  amendment of 2027-01-02).
 - **Absent.** Not measured. The stated value is used in its place, and the parameters file says so
   (`parameters_file.md` §5).
 - Terms from the rest of pvc as before: the **read weight** `m_r`, the **third term** with `u = 1`, an
@@ -233,9 +234,14 @@ The top MAPQ class with the mate in place keeps its stated value: the floor is m
 (§3.3, §5), so it cannot also be read as misplacement.
 
 **Classes are pooled when too thin.** A class with fewer than 100 reads at settled sites borrows
-the rate of the read group's mate-placement total at its MAPQ class, then the sample's read groups
-pooled. If those fall short too, it is absent. This is the same order of fallbacks the run-class
-correction uses (`base_quality_recalibration.md` §3.5).
+the rate of the same class over the sample's read groups, then of its read group's MAPQ class over
+every mate placement. If those fall short too, it is absent. *(Amended 2027-01-02: until then the
+mate placements came first, the order of the run-class correction
+(`base_quality_recalibration.md` §3.5). Where the mate lies moves the rate more than the lane does.
+In the tomato SRS3394685 at 17 reads a position, reads of MAPQ 20 to 29 with the mate elsewhere are
+misplaced 17 times in 100 and those with the mate in place 2. Split in 8 read groups, all eight of these
+classes fell under 100 reads and took the second number.)* A sample with one read group has no
+other read groups to borrow from, so nothing changes for it.
 
 **The table never claims a read is better placed than the aligner says.** Where the fit gives
 `t_k < 10^(−MAPQ_mid/10)` at the class's middle MAPQ, the stated value is kept. The middle is taken
@@ -454,9 +460,53 @@ of the sample:
 > out high. With half the reads of the tomato dumps drawn at random, SRS3394549's first read group
 > went from 0.003 to 0.038, which the test of point 5 lets through; both of SRS3394598's went, at
 > half or a quarter, to about 0.3, which it catches. The route (table below) is chosen by the
-> *sample's* depth, so a deep sample split over many lanes can hold such read groups. Judging
-> genotypes from all the sample's reads needs the sites' positions, which the census section does
-> not keep. The settled-sites route is not affected: its genotypes come from the other samples.
+> *sample's* depth, so a deep sample split over many lanes can hold such read groups. *(Solved for
+> those samples by the next amendment: the genotypes are now judged from all the sample's reads.
+> This paragraph took the fault for one of genomes full of collapsed repeats. It was not: HG002's floor
+> reached 0.0086 at 4.4 reads in each read group and 0.098 at 2.2.)*
+
+> **AMENDED 2027-01-02 (owner's decision of that day): a deep sample's genotypes are decided from all
+> its reads, and each read group counts its own misplaced reads.** Reports: what was wrong,
+> [`sample_over_several_read_groups_2027-01-02.md`](../../reports/reviews/sample_over_several_read_groups_2027-01-02.md);
+> what was built and measured, [`lanes_fix_2027-01.md`](../../reports/reviews/lanes_fix_2027-01.md).
+>
+> **What went wrong.** Each read group of a sample was fitted alone. A site was kept for it only where
+> its own reads carried half a copy of the alternative or more, and the site's genotype was decided
+> from those reads. With two reads at a heterozygote, a read group shows the reference alone a quarter of the
+> time, and those sites were dropped; the others passed for homozygotes with a misplaced read.
+> HG002 at 17.5 reads a position in 8 read groups came out with 22 to 29 foreign reads in 100, and
+> 2,874 of its 4,089 true heterozygous SNPs were lost.
+>
+> **What is built.** Lanes do differ, so each read group keeps its own rates and its own floor:
+>
+> 1. **The psp keeps one set of sites a sample** (`run::misplacement_sites`), at most 50,000 a tier
+>    however many read groups it has, and each read group's section holds its reads at them with the
+>    sites' numbers. A site is in the top tier when every read of the *sample* has the top MAPQ of
+>    its read group.
+> 2. **A site is kept where the sample carries the alternative** (`CensusSiteScorer`): the reads of
+>    every read group are scored together, each at its own read group's calibration.
+> 3. **One fit a sample** (`fit_own_reads`). A round decides each site's genotype from all the reads,
+>    each at its own read group's rate, and then counts each read group's misplaced reads apart. The
+>    genotype weights and `v_RR` are the sample's.
+> 4. **A site is set aside on all its reads**, each expected to be misplaced as often as its own read
+>    group's are.
+> 5. **The reads of a class at a site share one base error, the sample's mean** (`sites_of_a_sample`).
+>    With a mean for each read group, a lone low-quality misread explained itself, where among 17
+>    reads it counts as misplaced, so the rates fell as the read groups grew in number. In the tomato
+>    SRS3394685 at 17 reads the floor was 6.4 in 10,000 in one read group and 0.8 to 3.1 in eight.
+>    With the shared error it is 2.6 to 7.0.
+> 6. **A read group's reads are counted once**, so a class with fewer than 100 reads of its own
+>    still borrows, as §3.2 says.
+> 7. **A read group with fewer than 100 reads of the top class at alternative homozygotes gets no
+>    floor**, as before (`no_floor`): calling uses its stated MAPQ and no foreign share. HG002 at 17.5
+>    reads with 24 such read groups, each 0.2% of its reads, loses 1 of 4,089 true heterozygous SNPs.
+>    Lending them the sample's floor was tried before point 5 was built, and as many were lost with it
+>    as without it, 3.
+>
+> **A read group that is another individual's altogether** is marked `floor_not_credible`. Until now
+> it was fitted alone, agreed with itself and looked clean. It is marked, not taken out of the calls.
+>
+> A sample with one read group gets the same numbers as before, to the bit.
 
 **Which sites the table is learned from, by depth.** One rule decides, and the threshold is the
 one the recalibration uses:
@@ -482,8 +532,10 @@ one the recalibration uses:
   or more. Within single BioProjects, 6 to 2,600 sites per Mb were near-fixed, depending on the
   project (phase-1 report §3.9).
 
-**Sites the fit sets aside.** Any site where two or more reads disagree with the settled genotype
-and they are 20% or more of the read group's reads is left out. *(Amended 2026-12-13, while
+**Sites the fit sets aside.** Any site where two or more of the sample's reads disagree with the
+settled genotype and they are 20% or more of its reads is left out. *(Amended 2027-01-02: of the
+sample's reads; until then, of each read group's, so a duplication whose four reference reads fell
+in four read groups was kept.)* *(Amended 2026-12-13, while
 building: the rule first had no count. At three reads a site, one misplaced read is a third of
 the site, so every site that showed misplacement was set aside, and planted 3x rates were fitted
 as zero.)* A misplacement rate does not produce such a
@@ -563,6 +615,16 @@ count, the sum of its reads' MAPQ, and its `MisplacementSums` for `d_r`. Since t
 after the walk, `a_r` is formed at calling from the class, and `m_r` with it. Where the table is
 absent, `a_r` is the stated value at the class's mean MAPQ. Most observations hold one class. The
 split is stored sparsely, so an observation pays only for the classes it has.
+
+**A read followed across several records keeps its own class** *(2027-01-02, psp format 1.9)*. Where
+a sample has several records inside one site, the merge follows each read from one to the next, and
+the read needs one class. Until then it took the class of the first record where all the reads
+sharing its bases had the same one, and failing that the commonest. On 63 tomato samples over 1 Mb
+that gave 478,012 of the 7,798,000 reads followed, 6 in 100, a class that was not theirs.
+Each observation now also lists which of its reads are not of its commonest class
+(`SequenceObservation::singled_out`), so the read takes its own. Two overlapping mates are one read,
+and where their classes differ it takes the one with the lower MAPQ. Where the table is absent,
+`a_r` is taken at the mean MAPQ of the reads of that class, at the record with the fewest of them.
 
 **The walk writes the read error and `d_r` without MAPQ.** The error is summed into each
 observation's `q_sum` as the psp is written, so it cannot wait for the table. Likewise `d_r`'s
@@ -701,7 +763,8 @@ substitution (`src/locus_generation/pileup/shared_differences.rs`; at most 32, t
    today. The fingerprint is decided at calling, from the mask and the first pass's genotypes, so
    the psp does not depend on anything fitted.
 
-The psp format moves to 1.7; a 1.6 psp is refused, as with earlier bumps.
+The psp format moves to 1.7; a 1.6 psp is refused, as with earlier bumps. *(The rules that read
+the masks were measured and removed, and format 1.9 of 2027-01-02 no longer holds them.)*
 
 **Contamination is fingerprinted too.** A contaminant's reads come from another person's
 haplotypes, so they show that person's own variants nearby, shared among them. Two people differ at
@@ -849,6 +912,10 @@ Same shape as the other sections (`parameters_file.md` §3.3).
   count MAPQ twice. **Decision for the first build:** where the read group's table is fitted, `m_A`
   is zero. Where the table is absent, it runs as now. §10 Q1 says what
   would add a contrast built on `a_r`.
+  *(Amended 2027-01-02: the mapping quality of both alleles is averaged over all the sample's read
+  groups. Until then the minority allele's was averaged within each, so the same reads divided into
+  more read groups were discounted more:
+  [report](../../reports/reviews/lanes_fix_2027-01.md).)*
 - **The hidden-duplication filter** (`hidden_paralog_filter.md`) judges a locus across the cohort.
   It is where a reference-biased heterozygote is told from a recurring copy (§1.5).
 - **Base-quality recalibration** (`base_quality_recalibration.md`) is unchanged, apart from its

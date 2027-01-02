@@ -344,7 +344,6 @@ mod tests {
                 name.to_owned(),
                 terms(),
                 NamedReadGroup::drawn_for(name, [ReadGroupId(0)]),
-                BTreeMap::new(),
                 sections(),
             )
         };

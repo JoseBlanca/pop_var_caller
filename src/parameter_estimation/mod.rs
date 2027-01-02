@@ -36,15 +36,12 @@
 //! - [`depth_bins`] — the depth ladder a census codes its depths on. Two samples binned under
 //!   different edges hold codes that mean different depths, which is why the ladder's digest is
 //!   one of the settings a fit refuses on.
-//! - [`calibration`] — what a library's own base qualities *claimed*, summed as the loci go past.
-//!   A base-quality calibration is fitted from that and the measured error rate together.
 //! - [`repeat_strata`] — how a repeat tract's stratum is named: a motif period, the reference's
 //!   repeat count, and the library and ploidy that make one fitted set of slippage numbers.
 //!
 //! And what **every** parameter this step emits carries: where the number came from
 //! ([`Provenance`]) and how much data stood behind it ([`Estimate`]).
 
-pub mod calibration;
 pub mod depth_bins;
 pub mod joint;
 pub mod leave_one_out;
@@ -159,9 +156,8 @@ pub struct Estimate<T> {
 /// for the population's diversity or for inbreeding — which is why a run without those says so
 /// rather than inventing them.
 ///
-/// A library that takes this rate also takes a defaulted base-quality calibration, because the two
-/// come out of one pass over one set of reads: `RunParameters::assemble` refuses a fitted rate with
-/// no accumulator total behind it, and says why.
+/// It sets no calibration: every read group's reads were charged its base-quality recalibration
+/// table as they were walked, whatever rate the fit gives it (`base_quality_recalibration.md` §3.4).
 pub const DEFAULT_ERROR_RATE: f64 = 0.001;
 
 #[cfg(test)]

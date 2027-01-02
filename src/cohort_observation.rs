@@ -495,7 +495,7 @@ pub struct AlleleSupport {
     pub num_fragments: u32,
     /// **How likely these reads are to have been placed here from another copy of the
     /// sequence** ([`MisplacementSums`](crate::types::MisplacementSums)) — the mint's sums added
-    /// up, and a read composed across records counted once, in the group its pooled mean puts it
+    /// up, and a read composed across records counted once, in the group its own chance puts it
     /// in. The SNP/indel likelihood weighs the reads by it (`read_likelihoods.md` §2.1).
     pub misplacement: crate::types::MisplacementSums,
 }

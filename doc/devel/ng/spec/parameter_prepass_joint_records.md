@@ -615,6 +615,12 @@ they fail in exactly the same silent way.*
 > or for none: a census walked without the read-stray model keeps none. **A census of version 5 or
 > older is refused**, and the message names the psps and says to write them again with
 > `generate-psps` (`src/run/census_freshness.rs`).
+>
+> **Amended 2027-01-02 (census version 7): the sites are the sample's, not each read group's.** At
+> most 50,000 a tier are kept for the whole sample, each with a number, and a read group's section
+> holds its own reads at them with those numbers, so that the fit can decide a site's genotype from
+> all the sample's reads ([`read_stray.md`](read_stray.md) §3.3, amendment of that day). Read counts
+> are variable-length integers.
 
 ---
 
@@ -774,7 +780,8 @@ both ways gives byte-identical files.
 **Staleness.** The records file names the pileup it was built from: a digest of that pileup's header —
 reference, analysed regions, read filters, command line — together with its record count. **Never
 modification time.** *With the census inside the psp (the supersession above) the identity has
-nothing left to name and is written absent; what is checked is the census's format version and the
+nothing left to name and is not written (from census version 7; before it, one byte said it was
+absent); what is checked is the census's format version and the
 digest of its kept loci.* On a mismatch the parameters fit **refuses, naming every sample whose
 census is stale and the command that regenerates it** — it does not rebuild on its own, because a
 rebuild is a full pass over the pileup and must be the user's decision
@@ -836,7 +843,8 @@ stratum) — so a reader can take one section without decoding the rest.
 > **Amended 2026-12-17 (census version 6,
 > [`../impl_plan/read_stray_floor_in_census.md`](../impl_plan/read_stray_floor_in_census.md) §3.3,
 > §3.4): a third kind of section, one per read group, holds its misplacement site sample** (§5's
-> amendment). Its directory key is tag `2` and the read group, and it sorts after the two kinds
+> amendment). Its directory key is tag `2` (`3` from 2027-01-02, when the
+> section changed within census version 7) and the read group, and it sorts after the two kinds
 > above, so their order is unchanged. It is lent like the others, for the length of a call and a
 > band of samples at a time (`CohortCensusEvidence::with_misplacement_sites`), and only
 > `estimate-parameters`'s misplacement fit asks for it: the generic and repeat-tract fits never

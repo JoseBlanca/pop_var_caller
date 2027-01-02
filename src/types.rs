@@ -558,6 +558,54 @@ impl std::ops::Add for SummedLnPlaced {
     }
 }
 
+/// **One read's own `ln(1 − m)`**, for a read whose chance `m` of having been placed here from
+/// another copy is above one in a thousand: what an observation lists beside its sums for the
+/// reads that stand out ([`SingledOutRead`](crate::locus_generation::SingledOutRead)).
+///
+/// Held as whole steps of `2⁻²⁰` of a natural log below zero, coarser than [`SummedLnPlaced`]'s.
+/// The value is at least 0.001, about 1,049 steps, so a step is at most one part in a thousand of
+/// it, and a psp stores it in two to four bytes. **Never zero**, so an `Option` of it takes no
+/// more room.
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct ReadLnPlaced(std::num::NonZeroU32);
+
+impl ReadLnPlaced {
+    /// Steps to one natural log.
+    pub const STEPS_PER_NAT: u32 = 1 << 20;
+
+    /// The nearest step to `nats`, at least one step below zero.
+    #[must_use]
+    pub fn from_nats(nats: f64) -> Self {
+        // Saturating, and zero for a not-a-number, as Rust's float-to-integer `as` is.
+        let steps = (-nats * f64::from(Self::STEPS_PER_NAT)).round() as u32;
+        Self(std::num::NonZeroU32::new(steps).unwrap_or(std::num::NonZeroU32::MIN))
+    }
+
+    /// A sum that holds one read, as that read's own value.
+    #[must_use]
+    pub fn from_sum(sum: SummedLnPlaced) -> Self {
+        Self::from_nats(sum.nats())
+    }
+
+    /// The value in natural logs.
+    #[must_use]
+    pub fn nats(self) -> f64 {
+        -f64::from(self.0.get()) / f64::from(Self::STEPS_PER_NAT)
+    }
+
+    /// The steps below zero, as a psp stores them.
+    #[must_use]
+    pub fn steps(self) -> u32 {
+        self.0.get()
+    }
+
+    /// Steps read back from a file; `None` for zero, which no writer stores.
+    #[must_use]
+    pub fn from_steps(steps: u32) -> Option<Self> {
+        std::num::NonZeroU32::new(steps).map(Self)
+    }
+}
+
 /// **How likely the reads behind one observation are to have been placed here from another copy
 /// of the sequence**, pooled so that the likelihood can weigh each read by its chance of being
 /// this sample's at this locus (`doc/devel/ng/spec/read_likelihoods.md` §2.1 and §2.3).
@@ -638,6 +686,14 @@ impl MisplacementSums {
             doubtful_ln_placed: sum(self.doubtful_ln_placed),
             other_ln_placed: sum(self.other_ln_placed),
         }
+    }
+
+    /// How many reads have a chance above one in a thousand: the likely misplaced and the doubtful
+    /// together.
+    #[must_use]
+    pub fn reads_above_one_in_a_thousand(self) -> u32 {
+        self.likely_misplaced_reads
+            .saturating_add(self.doubtful_reads)
     }
 
     /// Every read's `ln(1 − m)` summed, whatever its group.

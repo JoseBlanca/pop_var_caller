@@ -1446,7 +1446,6 @@ mod tests {
                     name.clone(),
                     terms(),
                     NamedReadGroup::drawn_for(&name, [group]),
-                    BTreeMap::new(),
                     BTreeMap::from([(SectionKey::Ssr(group, stratum), Section::Ssr(records))]),
                 )
             })

@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::calling::run_parameters::RunParameters;
-use crate::parameter_estimation::misplacement_table::{IN_PLACE, TOP_MAPQ_PART, class_index};
+use crate::parameter_estimation::misplacement_table::{
+    IN_PLACE, SitePrior, TOP_MAPQ_PART, class_index, in_one_read_group,
+};
 
 /// The defaults' parameters over one sample whose read groups have these calibrations: the seed's
 /// bottom rung, nothing contaminated.
@@ -24,13 +26,26 @@ fn with_calibrations<R>(
     f(&parameters)
 }
 
-/// A site of `reads` in a read group of top MAPQ 60 whose typical error is Phred `phred`.
-fn at(reads: &[ClassReads], phred: f64) -> CensusSite<'_> {
-    CensusSite {
-        reads,
+/// A read group of top MAPQ 60 whose typical error is Phred `phred`.
+fn typical(phred: f64) -> ReadGroupAtSites {
+    ReadGroupAtSites {
         mapqs: MapqSpan::up_to(60),
         typical_error: crate::float::powf(10.0, -phred / 10.0),
     }
+}
+
+/// A site holding `reads`, each entry with its read group's place in the sample.
+fn site(reads: Vec<(usize, ClassReads)>) -> FitSite {
+    FitSite {
+        prior: SitePrior::Shared,
+        reads,
+        weight: 1.0,
+    }
+}
+
+/// A site of a sample of one read group.
+fn alone(reads: &[ClassReads]) -> FitSite {
+    site(in_one_read_group(reads.to_vec()))
 }
 
 /// One top-class site of `reference` and `alternative` reads at base error Phred `phred`.
@@ -66,13 +81,13 @@ fn the_probe_shapes_give_the_probe_s_copies() {
         let mut scorer = CensusSiteScorer::new(parameters, &[ReadGroupId(0)]);
         for (reference, alternative, phred, expected) in cases {
             let reads = top_class(reference, alternative, phred);
-            let copies = scorer.alternative_copies(ReadGroupId(0), at(&reads, phred));
+            let copies = scorer.alternative_copies(&alone(&reads), &[typical(phred)]);
             assert!(
                 (copies - expected).abs() < 0.005,
                 "{reference}/{alternative} at Q{phred}: {copies} copies, the probe gave {expected}"
             );
             assert_eq!(
-                scorer.carries_the_alternative(ReadGroupId(0), at(&reads, phred)),
+                scorer.carries_the_alternative(&alone(&reads), &[typical(phred)]),
                 copies >= 0.5,
                 "{reference}/{alternative} at Q{phred}"
             );
@@ -108,8 +123,8 @@ fn reads_split_over_classes_of_one_mapq_score_as_one_class() {
     ];
     with_calibrations(&[ReadGroupCalibration::recalibrated()], |parameters| {
         let mut scorer = CensusSiteScorer::new(parameters, &[ReadGroupId(0)]);
-        let one = scorer.alternative_copies(ReadGroupId(0), at(&whole, 30.0));
-        let two = scorer.alternative_copies(ReadGroupId(0), at(&split, 30.0));
+        let one = scorer.alternative_copies(&alone(&whole), &[typical(30.0)]);
+        let two = scorer.alternative_copies(&alone(&split), &[typical(30.0)]);
         assert!((one - two).abs() < 1e-9, "{one} against {two}");
     });
 }
@@ -132,8 +147,10 @@ fn a_read_group_is_scored_under_its_own_calibration() {
     with_calibrations(&calibration, |parameters| {
         let mut scorer = CensusSiteScorer::new(parameters, &[ReadGroupId(2), ReadGroupId(0)]);
         let reads = top_class(20, 3, 30.0);
-        assert!(scorer.carries_the_alternative(ReadGroupId(0), at(&reads, 30.0)));
-        assert!(!scorer.carries_the_alternative(ReadGroupId(2), at(&reads, 30.0)));
+        let both = [typical(30.0); 2];
+        let of = |group: usize| site(reads.iter().map(|r| (group, *r)).collect());
+        assert!(scorer.carries_the_alternative(&of(1), &both));
+        assert!(!scorer.carries_the_alternative(&of(0), &both));
     });
 }
 
@@ -143,8 +160,8 @@ fn a_read_group_is_scored_under_its_own_calibration() {
 fn one_allele_alone_gives_none_or_two_copies() {
     with_calibrations(&[ReadGroupCalibration::recalibrated()], |parameters| {
         let mut scorer = CensusSiteScorer::new(parameters, &[ReadGroupId(0)]);
-        let none = scorer.alternative_copies(ReadGroupId(0), at(&top_class(20, 0, 30.0), 30.0));
-        let both = scorer.alternative_copies(ReadGroupId(0), at(&top_class(0, 20, 30.0), 30.0));
+        let none = scorer.alternative_copies(&alone(&top_class(20, 0, 30.0)), &[typical(30.0)]);
+        let both = scorer.alternative_copies(&alone(&top_class(0, 20, 30.0)), &[typical(30.0)]);
         assert!(none < 0.01, "{none}");
         assert!(both > 1.99, "{both}");
     });
@@ -171,13 +188,14 @@ fn an_error_like_site_is_dropped_once_its_mean_error_is_split_back() {
     assert!((alternative - q10).abs() < 1e-12, "{alternative}");
     with_calibrations(&[ReadGroupCalibration::recalibrated()], |parameters| {
         let mut scorer = CensusSiteScorer::new(parameters, &[ReadGroupId(0)]);
-        let site = |typical_error| CensusSite {
-            reads: &reads,
-            mapqs: MapqSpan::up_to(60),
-            typical_error,
+        let of_error = |typical_error| {
+            [ReadGroupAtSites {
+                mapqs: MapqSpan::up_to(60),
+                typical_error,
+            }]
         };
-        let at_the_mean = scorer.alternative_copies(ReadGroupId(0), site(mean));
-        let split = scorer.alternative_copies(ReadGroupId(0), site(q35));
+        let at_the_mean = scorer.alternative_copies(&alone(&reads), &of_error(mean));
+        let split = scorer.alternative_copies(&alone(&reads), &of_error(q35));
         assert!(at_the_mean >= 0.5, "{at_the_mean}");
         assert!(split < 0.05, "{split}");
     });
@@ -216,18 +234,57 @@ fn the_typical_error_is_the_homozygous_sites_median() {
         error,
     };
     let homozygous = [
-        vec![class(0, 20, 1e-3)],
-        vec![class(1, 19, 2e-3)],
-        vec![class(0, 18, 3e-3)],
+        alone(&[class(0, 20, 1e-3)]),
+        alone(&[class(1, 19, 2e-3)]),
+        alone(&[class(0, 18, 3e-3)]),
     ];
-    let error_like = [vec![class(17, 3, 0.02)], vec![class(16, 4, 0.03)]];
-    let all: Vec<&[ClassReads]> = homozygous
-        .iter()
-        .chain(&error_like)
-        .map(Vec::as_slice)
-        .collect();
-    assert_eq!(typical_read_error(all.iter().copied()), 2e-3);
-    let without: Vec<&[ClassReads]> = error_like.iter().map(Vec::as_slice).collect();
-    assert_eq!(typical_read_error(without.iter().copied()), 0.03);
-    assert_eq!(typical_read_error(std::iter::empty()), 1e-3);
+    let error_like = [alone(&[class(17, 3, 0.02)]), alone(&[class(16, 4, 0.03)])];
+    let all: Vec<FitSite> = homozygous.iter().chain(&error_like).cloned().collect();
+    assert_eq!(typical_read_errors(&all, 1), vec![2e-3]);
+    assert_eq!(typical_read_errors(&error_like, 1), vec![0.03]);
+    assert_eq!(typical_read_errors(&[], 1), vec![1e-3]);
+}
+
+/// **Each read group has a typical error of its own, read where the sample is homozygous.** At the
+/// second site the second read group shows the alternative alone, and the sample is heterozygous
+/// there: its error at that site does not count.
+#[test]
+fn the_typical_error_is_each_read_group_s_where_the_sample_is_homozygous() {
+    let class = |reference, alternative, error| ClassReads {
+        class: 0,
+        reference,
+        alternative,
+        error,
+    };
+    let sites = [
+        site(vec![(0, class(0, 9, 1e-3)), (1, class(0, 2, 4e-3))]),
+        site(vec![(0, class(6, 2, 2e-2)), (1, class(0, 2, 5e-2))]),
+    ];
+    assert_eq!(typical_read_errors(&sites, 3), vec![1e-3, 4e-3, 1e-3]);
+}
+
+/// **A heterozygote spread over several read groups is one site of one sample.** 9 reference and 8
+/// alternative reads in one read group carry one copy of the alternative. Spread over four, the
+/// fourth holding three reference reads and no other, the sample still carries it, and as many
+/// copies to rounding. That fourth read group's reads alone do not: judged by itself, as it was until
+/// 2027-01-02, it lost the site.
+#[test]
+fn a_site_is_judged_from_the_reads_of_every_read_group() {
+    let of = |reference, alternative| top_class(reference, alternative, 30.0)[0];
+    let spread = site(vec![
+        (0, of(1, 4)),
+        (1, of(3, 3)),
+        (2, of(2, 1)),
+        (3, of(3, 0)),
+    ]);
+    with_calibrations(&[ReadGroupCalibration::recalibrated(); 4], |parameters| {
+        let mut one = CensusSiteScorer::new(parameters, &[ReadGroupId(0)]);
+        let whole = one.alternative_copies(&alone(&[of(9, 8)]), &[typical(30.0)]);
+        let mut four = CensusSiteScorer::new(parameters, &[0, 1, 2, 3].map(ReadGroupId));
+        let typical = [typical(30.0); 4];
+        let copies = four.alternative_copies(&spread, &typical);
+        assert!((copies - whole).abs() < 1e-9, "{copies} against {whole}");
+        assert!(four.carries_the_alternative(&spread, &typical));
+        assert!(!four.carries_the_alternative(&site(vec![(3, of(3, 0))]), &typical));
+    });
 }

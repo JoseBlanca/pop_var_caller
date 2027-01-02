@@ -1,5 +1,5 @@
 //! **The misplacement table: how often a read of each class was placed here from another copy the
-//! reference holds**, fitted per read group without a truth set (`doc/devel/ng/spec/read_stray.md`
+//! reference holds**, fitted for each read group without a truth set (`doc/devel/ng/spec/read_stray.md`
 //! §3).
 //!
 //! # The model
@@ -36,6 +36,12 @@
 //! the rates take theirs from the AA genotype only, so the rounds do not climb that likelihood and
 //! are stopped when the numbers stop moving (`fit_within_rounds`).
 //!
+//! # One genotype a sample, one set of rates a read group
+//!
+//! A sample may be spread over several read groups, and lanes do differ, so each has rates of its
+//! own. The genotype of a site is the sample's: it is decided from the reads of all its read groups,
+//! each at its own rate, and each read group then counts its own misplaced reads under it.
+//!
 //! # Two fits for a deep sample
 //!
 //! [`fit_own_reads`] measures the floor first, **at the sites where every read has the top MAPQ**,
@@ -57,8 +63,9 @@
 //! - every other class's chance is its fitted rate less `φ`, and **never below the aligner's own
 //!   stated value** at the class's middle MAPQ; the top class with its mate in place keeps the
 //!   stated value;
-//! - a class with fewer than [`MIN_CLASS_READS`] reads borrows the rate of its MAPQ class over
-//!   every mate placement, then of the sample's read groups pooled; failing both it is absent.
+//! - a class with fewer than [`MIN_CLASS_READS`] reads borrows the rate of the same class over the
+//!   sample's read groups, then of its MAPQ class over every mate placement; failing both it is
+//!   absent.
 //!
 //! # Classes
 //!
@@ -158,21 +165,61 @@ pub enum SitePrior {
     Settled([f64; 3]),
 }
 
-/// **One site of the fit**: its prior and its reads by class.
+/// **One site of the fit**: its prior and all the sample's reads there, by read group and class.
+///
+/// The genotype is the sample's, so every read group's reads are at the site together; each
+/// teaches its own read group's rates.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FitSite {
     pub prior: SitePrior,
-    pub reads: Vec<ClassReads>,
+    /// Each entry's read group, by its place among the sample's read groups, and its reads. By
+    /// read group, then class.
+    pub reads: Vec<(usize, ClassReads)>,
     /// How many sites this one stands for: 1, or more where the sites were sampled
     /// ([`SiteSample`]).
     pub weight: f64,
 }
 
+impl FitSite {
+    /// The reads of the site showing the reference and those showing the alternative, over every
+    /// read group and class.
+    #[must_use]
+    pub fn reads_by_allele(&self) -> (u32, u32) {
+        self.reads
+            .iter()
+            .fold((0, 0), |(reference, alternative), (_, r)| {
+                (reference + r.reference, alternative + r.alternative)
+            })
+    }
+}
+
+/// **One read group of a sample, as the sample's fit needs it.**
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadGroupToFit {
+    /// The mapping qualities its reads span.
+    pub mapqs: MapqSpan,
+    /// Whether its floor's class is the one with the mate in place, or the unpaired one.
+    pub paired: bool,
+}
+
+impl ReadGroupToFit {
+    /// The class its floor is read at.
+    fn floor_class(self) -> usize {
+        class_index(TOP_MAPQ_PART, floor_placement(self.paired))
+    }
+}
+
+/// Where class `class` of the sample's read group `group` stands in the fit's vectors: each read
+/// group has a rate for every class of its own.
+fn slot(group: usize, class: usize) -> usize {
+    group * CLASSES + class
+}
+
 /// **One class's fitted rate**, with the reads it rests on.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ClassFit {
-    /// Reads of the class the AA genotype holds at the fit's sites: each site's reads times its AA
-    /// posterior, the reads `m_k` is learned from.
+    /// Reads of the class the AA genotype holds at the fit's sites: each site's reads of this read
+    /// group times the site's AA posterior, the reads `m_k` is learned from.
     pub reads: f64,
     /// Of those, how many the fit expects were misplaced.
     pub misplaced: f64,
@@ -196,8 +243,10 @@ pub struct ReadGroupFit {
     pub floor: Option<MeasuredFloor>,
     /// `v_RR`, the chance a misplaced read shows the alternative at a reference homozygote.
     pub stray_alternative: f64,
-    /// The genotype weights RR, RA, AA over the [`SitePrior::Shared`] sites.
+    /// The genotype weights RR, RA, AA over the [`SitePrior::Shared`] sites. These and `v_RR` are
+    /// the sample's: every read group fitted with it has the same.
     pub genotype_weights: [f64; 3],
+    /// The fit's sites that hold a read of this read group.
     pub sites: usize,
     /// The rounds the fit ran; 0 for rates counted in closed form ([`SettledTally::fit`]).
     pub rounds: usize,
@@ -220,7 +269,7 @@ pub struct MeasuredFloor {
     pub class: ClassFit,
     /// The rate the same fit ends at when it starts from [`HIGH_START_RATE`].
     pub rate_from_the_high_start: f64,
-    /// The sites the fit read.
+    /// The sites the fit read that hold a read of this read group.
     pub sites: usize,
 }
 
@@ -277,10 +326,41 @@ impl MeasuredFloor {
 #[cfg(test)]
 #[must_use]
 pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
-    fit_within_rounds(sites, MAX_ROUNDS, START_RATE, None)
+    only(fit_within_rounds(sites, 1, MAX_ROUNDS, START_RATE, &[]))
 }
 
-/// **Fit one read group's misplacement rates** (module documentation).
+/// The fit of a sample of one read group.
+#[cfg(test)]
+fn only(mut fits: Vec<ReadGroupFit>) -> ReadGroupFit {
+    assert_eq!(fits.len(), 1, "the sample has one read group");
+    fits.remove(0)
+}
+
+/// A site's reads where the sample has one read group.
+#[cfg(test)]
+#[must_use]
+pub fn in_one_read_group(reads: Vec<ClassReads>) -> Vec<(usize, ClassReads)> {
+    reads.into_iter().map(|r| (0, r)).collect()
+}
+
+/// [`fit_own_reads`] for a sample of one read group: what most tests call.
+#[cfg(test)]
+#[must_use]
+pub fn fit_one_read_group(
+    sites: &[FitSite],
+    mapqs: MapqSpan,
+    paired: bool,
+    reference_in_foreign: f64,
+) -> ReadGroupFit {
+    only(fit_own_reads(
+        sites,
+        &[ReadGroupToFit { mapqs, paired }],
+        reference_in_foreign,
+    ))
+}
+
+/// **Fit one sample's misplacement rates, each read group's its own** (module documentation), one
+/// [`ReadGroupFit`] a read group.
 ///
 /// Sites with no reads are ignored. With no sites the fit has no reads in any class, so every
 /// class is absent downstream.
@@ -322,20 +402,21 @@ pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
 ///
 /// # Its arguments
 ///
-/// `most_rounds` is the round cap ([`MAX_ROUNDS`] in a run), `start_rate` the rate every class
-/// starts from, and `held` one class's rate **held** where given: the class is scored at that rate
-/// and never relearned.
+/// `read_groups` is how many read groups the sample has, `most_rounds` the round cap
+/// ([`MAX_ROUNDS`] in a run), `start_rate` the rate every class starts from, and `held` the rates
+/// that are **held**, each with its [`slot`]: the class is scored at that rate and never relearned.
 fn fit_within_rounds(
     sites: &[FitSite],
+    read_groups: usize,
     most_rounds: usize,
     start_rate: f64,
-    held: Option<(usize, f64)>,
-) -> ReadGroupFit {
-    let mut numbers = FittedNumbers::at_the_start(start_rate);
-    if let Some((class, rate)) = held {
-        numbers.rate[class] = rate;
+    held: &[(usize, f64)],
+) -> Vec<ReadGroupFit> {
+    let mut numbers = FittedNumbers::at_the_start(start_rate, read_groups);
+    for &(slot, rate) in held {
+        numbers.rate[slot] = rate;
     }
-    let mut counts = RoundCounts::default();
+    let mut counts = RoundCounts::over(read_groups);
     let mut rounds = 0;
     let mut converged = false;
     // A fit with no site that has reads learns nothing, however many rounds it runs: every
@@ -346,8 +427,8 @@ fn fit_within_rounds(
         rounds = round + 1;
         counts.count(sites, &numbers);
         let mut next = numbers.updated_from(&counts);
-        if let Some((class, rate)) = held {
-            next.rate[class] = rate;
+        for &(slot, rate) in held {
+            next.rate[slot] = rate;
         }
         let change = numbers.largest_change_to(&next);
         numbers = next;
@@ -359,37 +440,56 @@ fn fit_within_rounds(
     // The counts are the last round's, the ones the returned rates were set from, so a class's
     // rate is its `misplaced / reads` exactly (within the bounds), as [`pooled`] assumes; the
     // held class keeps the rate it was given.
-    let classes: Vec<ClassFit> = (0..CLASSES)
-        .map(|k| ClassFit {
-            reads: counts.aa_reads[k],
-            misplaced: counts.misplaced[k],
-            rate: if counts.aa_reads[k] > 0.0 {
-                numbers.rate[k]
-            } else {
-                0.0
-            },
-            reads_seen: counts.aa_reads_seen[k],
+    let classes: Vec<Vec<ClassFit>> = (0..read_groups)
+        .map(|group| {
+            (slot(group, 0)..slot(group + 1, 0))
+                .map(|k| ClassFit {
+                    reads: counts.aa_reads[k],
+                    misplaced: counts.misplaced[k],
+                    rate: if counts.aa_reads[k] > 0.0 {
+                        numbers.rate[k]
+                    } else {
+                        0.0
+                    },
+                    reads_seen: counts.aa_reads_seen[k],
+                })
+                .collect()
         })
         .collect();
     // The log-likelihood of the numbers returned takes one more pass over the sites: the last
     // round's is that of the numbers it started from.
     counts.count(sites, &numbers);
-    ReadGroupFit {
-        classes,
-        ln_likelihood: counts.ln_likelihood,
-        floor: None,
-        stray_alternative: numbers.stray,
-        genotype_weights: numbers.weights,
-        sites: sites.iter().filter(|s| !s.reads.is_empty()).count(),
-        rounds,
-        converged,
+    classes
+        .into_iter()
+        .zip(sites_with_reads_of(sites, read_groups))
+        .map(|(classes, sites)| ReadGroupFit {
+            classes,
+            ln_likelihood: counts.ln_likelihood,
+            floor: None,
+            stray_alternative: numbers.stray,
+            genotype_weights: numbers.weights,
+            sites,
+            rounds,
+            converged,
+        })
+        .collect()
+}
+
+/// How many of `sites` hold a read of each of the sample's read groups.
+fn sites_with_reads_of(sites: &[FitSite], read_groups: usize) -> Vec<usize> {
+    let mut out = vec![0; read_groups];
+    for site in sites {
+        for entries in site.reads.chunk_by(|(a, _), (b, _)| a == b) {
+            out[entries[0].0] += 1;
+        }
     }
+    out
 }
 
 /// **The numbers the fit moves**, as they stand between two rounds.
 #[derive(Debug, Clone, PartialEq)]
 struct FittedNumbers {
-    /// `m_k`, per class index.
+    /// `m_k`, per read group and class ([`slot`]).
     rate: Vec<f64>,
     /// `v_RR`.
     stray: f64,
@@ -398,10 +498,10 @@ struct FittedNumbers {
 }
 
 impl FittedNumbers {
-    /// Where a fit starts, every class at `rate`.
-    fn at_the_start(rate: f64) -> Self {
+    /// Where a fit of `read_groups` read groups starts, every class at `rate`.
+    fn at_the_start(rate: f64, read_groups: usize) -> Self {
         FittedNumbers {
-            rate: vec![rate; CLASSES],
+            rate: vec![rate; slot(read_groups, 0)],
             stray: 0.5,
             weights: [0.2, 0.5, 0.3],
         }
@@ -412,7 +512,7 @@ impl FittedNumbers {
     /// under) keeps its value.
     fn updated_from(&self, counts: &RoundCounts) -> Self {
         let mut next = self.clone();
-        for k in 0..CLASSES {
+        for k in 0..next.rate.len() {
             // **`m_k` is taught by the AA genotype alone** (spec §3.3, amended 2026-12-14).
             if counts.aa_reads[k] > 0.0 {
                 next.rate[k] =
@@ -457,9 +557,9 @@ impl FittedNumbers {
 struct RoundCounts {
     /// The log-likelihood of all the reads, each site times its weight.
     ln_likelihood: f64,
-    /// Per class: the misplaced reads expected under AA.
+    /// Per read group and class ([`slot`]): the misplaced reads expected under AA.
     misplaced: Vec<f64>,
-    /// Per class: the reads the AA genotype holds, each site's reads times its AA posterior and
+    /// The same: the reads the AA genotype holds, each site's reads times its AA posterior and
     /// its weight.
     aa_reads: Vec<f64>,
     /// The same without the sites' weights: what the class's rate rests on
@@ -473,21 +573,21 @@ struct RoundCounts {
     stray_reads: f64,
 }
 
-impl Default for RoundCounts {
-    fn default() -> Self {
+impl RoundCounts {
+    /// Nothing counted yet, for a sample of `read_groups` read groups.
+    fn over(read_groups: usize) -> Self {
+        let slots = slot(read_groups, 0);
         RoundCounts {
             ln_likelihood: 0.0,
-            misplaced: vec![0.0; CLASSES],
-            aa_reads: vec![0.0; CLASSES],
-            aa_reads_seen: vec![0.0; CLASSES],
+            misplaced: vec![0.0; slots],
+            aa_reads: vec![0.0; slots],
+            aa_reads_seen: vec![0.0; slots],
             genotypes: [0.0; 3],
             stray_alternative: 0.0,
             stray_reads: 0.0,
         }
     }
-}
 
-impl RoundCounts {
     /// Count `sites` under `numbers`, replacing what was counted before.
     fn count(&mut self, sites: &[FitSite], numbers: &FittedNumbers) {
         self.ln_likelihood = 0.0;
@@ -507,10 +607,11 @@ impl RoundCounts {
             if site.reads.is_empty() {
                 continue;
             }
-            // ln P(reads | g) for each genotype.
+            // ln P(reads | g) for each genotype, over the reads of every read group, each at its
+            // own read group's rate.
             let mut ln_l = [0.0; 3];
-            for r in &site.reads {
-                let p = read_probabilities(r, numbers.rate[r.class], stray);
+            for (group, r) in &site.reads {
+                let p = read_probabilities(r, numbers.rate[slot(*group, r.class)], stray);
                 for g in 0..3 {
                     ln_l[g] += f64::from(r.reference) * float::ln(p[g].reference)
                         + f64::from(r.alternative) * float::ln(p[g].alternative);
@@ -534,8 +635,9 @@ impl RoundCounts {
             let posterior = posterior.map(|p| site.weight * p);
             // The expected misplaced reads: at AA, which teaches the rates, and at RR, which
             // teaches what a misplaced read shows there. A heterozygote teaches nothing.
-            for r in &site.reads {
-                let m = numbers.rate[r.class];
+            for (group, r) in &site.reads {
+                let k = slot(*group, r.class);
+                let m = numbers.rate[k];
                 let p = read_probabilities(r, m, stray);
                 let of = |g: usize| {
                     let s = stray_of(g, stray);
@@ -551,9 +653,9 @@ impl RoundCounts {
                 self.stray_alternative += alternative;
                 self.stray_reads += reference + alternative;
                 let (reference, alternative, held) = of(2);
-                self.misplaced[r.class] += reference + alternative;
-                self.aa_reads[r.class] += held;
-                self.aa_reads_seen[r.class] +=
+                self.misplaced[k] += reference + alternative;
+                self.aa_reads[k] += held;
+                self.aa_reads_seen[k] +=
                     aa_posterior_unweighted * f64::from(r.reference + r.alternative);
             }
         }
@@ -608,17 +710,27 @@ fn read_probabilities(r: &ClassReads, rate: f64, stray: f64) -> [AlleleProbabili
     })
 }
 
-/// **Whether a settled site may teach the fit** (spec §3.3): not if two or more of its reads
-/// disagree with the genotype it is settled on and they are 20 in 100 or more of its reads. A
+/// **Whether a settled site may teach the fit** (spec §3.3): not if two or more of the sample's reads
+/// there disagree with the genotype it is settled on and they are 20 in 100 or more of them. A
 /// misplacement rate does not produce such a share; a hidden duplication or a wrong settled
 /// genotype does. **One read alone never sets a site aside**: at three reads a site, one misplaced
 /// read is a third of it, and setting such sites aside removes exactly the reads the rate is
 /// measured from (found building this, 2026-12-13: the planted 3x rates came out as zero). A site
 /// settled on no genotype (no prior of 0.999 or more) is not a settled site at all.
+///
+/// `reads` are the sample's, of every read group: judged one read group at a time, as it was until
+/// 2027-01-02, a duplication whose four reference reads fell in four read groups was never set
+/// aside.
 #[must_use]
-pub fn settled_site_teaches(prior: [f64; 3], reads: &[ClassReads]) -> bool {
-    let reference: u32 = reads.iter().map(|r| r.reference).sum();
-    let alternative: u32 = reads.iter().map(|r| r.alternative).sum();
+pub fn settled_site_teaches<'a>(
+    prior: [f64; 3],
+    reads: impl IntoIterator<Item = &'a ClassReads>,
+) -> bool {
+    let (reference, alternative) = reads
+        .into_iter()
+        .fold((0, 0), |(reference, alternative), r| {
+            (reference + r.reference, alternative + r.alternative)
+        });
     let total = f64::from(reference + alternative);
     let disagreeing = if prior[2] >= SETTLED_PRIOR {
         f64::from(reference)
@@ -630,15 +742,21 @@ pub fn settled_site_teaches(prior: [f64; 3], reads: &[ClassReads]) -> bool {
     total > 0.0 && (disagreeing < 2.0 || disagreeing < SET_ASIDE_SHARE * total)
 }
 
-/// **A deep read group's fit: its floor first, then its other classes** (spec §3.3, amended
-/// 2026-12-25). `paired` says whether the floor's class is the one with the mate in place or the
-/// unpaired one.
+/// **A deep sample's fit: each read group's floor first, then its other classes** (spec §3.3,
+/// amended 2026-12-25 and 2027-01-02). One fit a read group, in the order of `read_groups`.
 ///
-/// 1. **The floor** ([`MeasuredFloor`]) is fitted at the sites where every read has the top MAPQ.
-///    A foreign read is as likely there as anywhere, so nothing it measures is lost; a collapsed
-///    repeat's sites mostly hold reads of lower MAPQ too, and stay out. It is fitted from two
-///    starting rates, and [`MeasuredFloor::doubt`] compares where they end.
-/// 2. **Every other class** is fitted at every site, the floor's class held at the rate of step 1
+/// **A site's genotype is decided from all the sample's reads, and each read group is taught only
+/// by its own.** A read group with two reads at a heterozygote shows one allele alone half the time,
+/// and until 2027-01-02, when each read group was fitted apart, such sites passed for homozygotes
+/// with misplaced reads
+/// (`doc/devel/reports/reviews/sample_over_several_read_groups_2027-01-02.md`).
+///
+/// 1. **The floor** ([`MeasuredFloor`]) is fitted at the sites where every read of the sample has the
+///    top MAPQ of its read group. A foreign read is as likely there as anywhere, so nothing it
+///    measures is lost; a collapsed repeat's sites mostly hold reads of lower MAPQ too, and stay
+///    out. It is fitted from two starting rates, and [`MeasuredFloor::doubt`] compares where they
+///    end.
+/// 2. **Every other class** is fitted at every site, each floor's class held at the rate of step 1
 ///    (at its stated chance where step 1 held fewer than [`MIN_CLASS_READS`] of its reads). So the
 ///    reads that decide a site's genotype are scored at a rate no collapsed repeat has raised.
 ///
@@ -648,49 +766,48 @@ pub fn settled_site_teaches(prior: [f64; 3], reads: &[ClassReads]) -> bool {
 #[must_use]
 pub fn fit_own_reads(
     sites: &[FitSite],
-    mapqs: MapqSpan,
-    paired: bool,
+    read_groups: &[ReadGroupToFit],
     reference_in_foreign: f64,
-) -> ReadGroupFit {
-    let floor_class = class_index(TOP_MAPQ_PART, floor_placement(paired));
+) -> Vec<ReadGroupFit> {
     let at_the_top: Vec<FitSite> = sites
         .iter()
         .filter(|site| {
             site.reads
                 .iter()
-                .all(|r| mapq_part_of(r.class) == TOP_MAPQ_PART)
+                .all(|(_, r)| mapq_part_of(r.class) == TOP_MAPQ_PART)
         })
         .cloned()
         .collect();
-    let aside = SetAside {
-        mapqs,
-        floor_class,
-        reference_in_foreign,
+    let floors_from = |start_rate: f64| {
+        fit_setting_sites_aside(&at_the_top, read_groups, reference_in_foreign, |kept| {
+            fit_within_rounds(kept, read_groups.len(), MAX_ROUNDS, start_rate, &[])
+        })
     };
-    let floor_from = |start_rate: f64| {
-        let fit = fit_setting_sites_aside(&at_the_top, aside, |kept| {
-            fit_within_rounds(kept, MAX_ROUNDS, start_rate, None)
+    let low = floors_from(START_RATE);
+    let high = floors_from(HIGH_START_RATE);
+    let held: Vec<(usize, f64)> = read_groups
+        .iter()
+        .enumerate()
+        .map(|(at, group)| {
+            let class = group.floor_class();
+            (
+                slot(at, class),
+                rate_to_judge_by(&low[at], class, group.mapqs),
+            )
+        })
+        .collect();
+    let mut fits = fit_setting_sites_aside(sites, read_groups, reference_in_foreign, |kept| {
+        fit_within_rounds(kept, read_groups.len(), MAX_ROUNDS, START_RATE, &held)
+    });
+    for (((fit, low), high), group) in fits.iter_mut().zip(&low).zip(&high).zip(read_groups) {
+        fit.converged &= low.converged;
+        fit.floor = Some(MeasuredFloor {
+            class: low.classes[group.floor_class()],
+            rate_from_the_high_start: high.classes[group.floor_class()].rate,
+            sites: low.sites,
         });
-        (fit.classes[floor_class], fit)
-    };
-    let (floor, floor_fit) = floor_from(START_RATE);
-    let (high, _) = floor_from(HIGH_START_RATE);
-    let of_floor_class = floor_fit.classes[floor_class];
-    let held = if of_floor_class.reads_seen >= MIN_CLASS_READS {
-        of_floor_class.rate
-    } else {
-        stated_chance(TOP_MAPQ_PART, mapqs)
-    };
-    let mut fit = fit_setting_sites_aside(sites, aside, |kept| {
-        fit_within_rounds(kept, MAX_ROUNDS, START_RATE, Some((floor_class, held)))
-    });
-    fit.converged &= floor_fit.converged;
-    fit.floor = Some(MeasuredFloor {
-        class: floor,
-        rate_from_the_high_start: high.rate,
-        sites: floor_fit.sites,
-    });
-    fit
+    }
+    fits
 }
 
 /// The mate placement the floor is read at.
@@ -717,18 +834,26 @@ fn floor_placement(paired: bool) -> usize {
 /// E[1 − p]` of the reads show it, not `φ`. Judged at `φ`, those sites of a deep contaminated
 /// sample were set aside as improbable, and the share came out low: at 200 reads a site and 10
 /// foreign reads in 100, 4 in 100.
+///
+/// **The reads of a site are judged together, whatever read group each is of**, each expected to be
+/// misplaced as often as its own read group's are.
 fn fit_setting_sites_aside(
     sites: &[FitSite],
-    aside: SetAside,
-    fit_kept: impl Fn(&[FitSite]) -> ReadGroupFit,
-) -> ReadGroupFit {
-    let mut fit = fit_kept(sites);
+    read_groups: &[ReadGroupToFit],
+    reference_in_foreign: f64,
+    fit_kept: impl Fn(&[FitSite]) -> Vec<ReadGroupFit>,
+) -> Vec<ReadGroupFit> {
+    let mut fits = fit_kept(sites);
     let mut set_aside_before = 0;
     for _ in 0..SET_ASIDE_ROUNDS {
-        let foreign = aside.foreign_beyond_the_floor(&fit);
+        let judges: Vec<ReadGroupJudge<'_>> = fits
+            .iter()
+            .zip(read_groups)
+            .map(|(fit, group)| ReadGroupJudge::new(fit, *group, reference_in_foreign))
+            .collect();
         let kept: Vec<FitSite> = sites
             .iter()
-            .filter(|site| !site_improbable_under_aa(&site.reads, &fit, aside.mapqs, foreign))
+            .filter(|site| !site_improbable_under_aa(site, &judges))
             .cloned()
             .collect();
         let set_aside = sites.len() - kept.len();
@@ -736,26 +861,29 @@ fn fit_setting_sites_aside(
             break;
         }
         set_aside_before = set_aside;
-        fit = fit_kept(&kept);
+        fits = fit_kept(&kept);
     }
-    fit
+    fits
 }
 
-/// What [`fit_setting_sites_aside`] judges a site with, beside the fit in hand.
+/// **What one read group's reads at a site are judged with** ([`site_improbable_under_aa`]).
 #[derive(Clone, Copy)]
-struct SetAside {
+struct ReadGroupJudge<'a> {
+    fit: &'a ReadGroupFit,
     mapqs: MapqSpan,
-    floor_class: usize,
-    /// `E[1 − p]`.
-    reference_in_foreign: f64,
-}
-
-impl SetAside {
     /// How much more often than `φ` a read shows the reference at a site where every foreign read
     /// does: `φ / E[1 − p] − φ`, the share capped at one half as [`foreign_share`] caps it.
-    fn foreign_beyond_the_floor(self, fit: &ReadGroupFit) -> f64 {
-        let floor = rate_to_judge_by(fit, self.floor_class, self.mapqs);
-        (foreign_share(floor, self.reference_in_foreign) - floor).max(0.0)
+    foreign_beyond_the_floor: f64,
+}
+
+impl<'a> ReadGroupJudge<'a> {
+    fn new(fit: &'a ReadGroupFit, group: ReadGroupToFit, reference_in_foreign: f64) -> Self {
+        let floor = rate_to_judge_by(fit, group.floor_class(), group.mapqs);
+        Self {
+            fit,
+            mapqs: group.mapqs,
+            foreign_beyond_the_floor: (foreign_share(floor, reference_in_foreign) - floor).max(0.0),
+        }
     }
 }
 
@@ -770,28 +898,25 @@ fn rate_to_judge_by(fit: &ReadGroupFit, class: usize, mapqs: MapqSpan) -> f64 {
     }
 }
 
-/// **Whether a site that looks homozygous for the alternative shows more reference reads than
-/// `fit` allows**: two or more, under [`SET_ASIDE_SHARE`] of its reads, and the chance of that many
-/// or more below [`SET_ASIDE_TAIL`]. The count expected at an AA site is each read's class rate
-/// plus `foreign_beyond_the_floor` plus a third of its base error, summed; a class the fit holds fewer than [`MIN_CLASS_READS`]
-/// reads of counts at its stated chance. The tail is Poisson in that sum.
-#[must_use]
-pub fn site_improbable_under_aa(
-    reads: &[ClassReads],
-    fit: &ReadGroupFit,
-    mapqs: MapqSpan,
-    foreign_beyond_the_floor: f64,
-) -> bool {
-    let reference: u32 = reads.iter().map(|r| r.reference).sum();
-    let alternative: u32 = reads.iter().map(|r| r.alternative).sum();
+/// **Whether a site that looks homozygous for the alternative shows more reference reads than its
+/// read groups' fits allow**: two or more, under [`SET_ASIDE_SHARE`] of its reads, and the chance of
+/// that many or more below [`SET_ASIDE_TAIL`]. The count expected at an AA site is each read's class
+/// rate in its own read group, plus that read group's `foreign_beyond_the_floor`, plus a third of
+/// its base error, summed; a class the fit holds fewer than [`MIN_CLASS_READS`] reads of counts at
+/// its stated chance. The tail is Poisson in that sum. `judges` is one a read group of the sample.
+fn site_improbable_under_aa(site: &FitSite, judges: &[ReadGroupJudge<'_>]) -> bool {
+    let (reference, alternative) = site.reads_by_allele();
     let total = f64::from(reference + alternative);
     if reference < 2 || f64::from(reference) >= SET_ASIDE_SHARE * total {
         return false;
     }
-    let expected: f64 = reads
+    let expected: f64 = site
+        .reads
         .iter()
-        .map(|r| {
-            let rate = rate_to_judge_by(fit, r.class, mapqs) + foreign_beyond_the_floor;
+        .map(|(group, r)| {
+            let judge = &judges[*group];
+            let rate =
+                rate_to_judge_by(judge.fit, r.class, judge.mapqs) + judge.foreign_beyond_the_floor;
             f64::from(r.reference + r.alternative) * (rate + r.error / 3.0)
         })
         .sum();
@@ -971,10 +1096,12 @@ pub fn table_of(
             let over_groups = pooled(sample.iter().map(|f| f.classes[k]));
             let chosen = if fit.reads_seen >= MIN_CLASS_READS {
                 Some((fit, ClassWarrant::Fitted))
+            } else if fit.reads > 0.0 && over_groups.reads_seen >= MIN_CLASS_READS {
+                // The same class in the sample's other read groups before the other mate placement
+                // in this one: where the mate lies moves the rate far more than the lane does.
+                Some((over_groups, ClassWarrant::PooledOverReadGroups))
             } else if fit.reads > 0.0 && over_mates.reads_seen >= MIN_CLASS_READS {
                 Some((over_mates, ClassWarrant::PooledOverMates))
-            } else if fit.reads > 0.0 && over_groups.reads_seen >= MIN_CLASS_READS {
-                Some((over_groups, ClassWarrant::PooledOverReadGroups))
             } else {
                 None
             };
@@ -1039,7 +1166,7 @@ pub const HOMOZYGOUS_ALTERNATIVE_SHARE: f64 = 0.999;
 /// threshold the base-quality recalibration uses.
 pub const MIN_MEAN_DEPTH_FOR_OWN_READS: f64 = 15.0;
 
-/// **The sites kept per read group and tier** for a deep sample's fit ([`SiteSample`]). The
+/// **The sites kept per sample and tier** for a deep sample's fit ([`SiteSample`]). The
 /// prototype's 50,610 sites of the low-mappability stratum gave every class within 0.2 Phred of
 /// the fit on all of them.
 pub const SITES_KEPT_PER_TIER: usize = 50_000;
@@ -1079,8 +1206,8 @@ impl SampleRoute {
     }
 }
 
-/// **A deep sample's sites, sampled to a bound**: two tiers, sites with a read below the top MAPQ
-/// and sites without, each holding at most [`SITES_KEPT_PER_TIER`]. A site is kept when its key's
+/// **A deep sample's sites, sampled to a bound**: two tiers, sites with a read below its read group's
+/// top MAPQ and sites without, each holding at most [`SITES_KEPT_PER_TIER`]. A site is kept when its key's
 /// hash is below its tier's cutoff; when a tier overflows its cutoff halves and the sites above
 /// it go. Every kept site stands for `2⁶⁴ / cutoff` sites of its tier, so the fit sees the
 /// whole genome's proportions, and the reads below the top MAPQ, which are the thin classes, are
@@ -1115,7 +1242,7 @@ impl SiteSample {
         let below_top = site
             .reads
             .iter()
-            .any(|r| mapq_part_of(r.class) != TOP_MAPQ_PART);
+            .any(|(_, r)| mapq_part_of(r.class) != TOP_MAPQ_PART);
         let tier = &mut self.tiers[usize::from(below_top)];
         if tier.cutoff.is_some_and(|cutoff| key >= cutoff) {
             return;
@@ -1143,18 +1270,32 @@ impl SiteSample {
         out
     }
 
-    /// **The kept sites without their keys**, once no more sites will be offered: what the census
-    /// stores ([`SampledSites`]). Each site keeps its reads and its tier; the prior and the weight
-    /// it was offered with are dropped, since every site a deep sample offers has the shared prior
+    /// **The kept sites as the census stores them, one [`SampledSites`] for each of the sample's
+    /// `read_groups` read groups**, once no more sites will be offered. Each read group gets its own
+    /// reads and the numbers of the sites they are at. The keys go, and so do the prior and the
+    /// weight a site was offered with, since every site a deep sample offers has the shared prior
     /// and the weight follows from the tier's cutoff.
+    ///
+    /// # Panics
+    ///
+    /// When a site holds reads of a read group past `read_groups`.
     #[must_use]
-    pub fn finish(self) -> SampledSites {
-        SampledSites {
-            tiers: self.tiers.map(|tier| SampledTier {
-                cutoff: tier.cutoff,
-                sites: tier.sites.into_iter().map(|(_, site)| site.reads).collect(),
-            }),
+    pub fn finish(self, read_groups: usize) -> Vec<SampledSites> {
+        let mut out = vec![SampledSites::empty(); read_groups];
+        for (at, tier) in self.tiers.into_iter().enumerate() {
+            for group in &mut out {
+                group.tiers[at].cutoff = tier.cutoff;
+                group.tiers[at].sites_of_the_sample = tier.sites.len() as u32;
+            }
+            for (number, (_, site)) in tier.sites.into_iter().enumerate() {
+                for entries in site.reads.chunk_by(|(a, _), (b, _)| a == b) {
+                    let of = &mut out[entries[0].0].tiers[at];
+                    of.numbers.push(number as u32);
+                    of.sites.push(entries.iter().map(|(_, r)| *r).collect());
+                }
+            }
         }
+        out
     }
 }
 
@@ -1164,29 +1305,38 @@ fn weight_of_a_site_kept_below(cutoff: Option<u64>) -> f64 {
     cutoff.map_or(1.0, |cutoff| TWO_TO_THE_64 / cutoff as f64)
 }
 
-/// **A deep read group's sites as the census keeps them** (`read_stray.md` §3.3): each tier's kept
-/// sites and the cutoff that kept them. What [`SiteSample`] holds once no more sites will be
-/// offered, without the keys that chose them.
+/// **One read group's reads at its sample's sites, as the census keeps them** (`read_stray.md` §3.3):
+/// each tier's sites and the cutoff that kept them. What [`SiteSample`] holds once no more sites
+/// will be offered, without the keys that chose them.
 ///
-/// **The cutoff and not the weight**, so that the weight [`fit_sites`](Self::fit_sites) gives is
-/// computed by the same expression as `SiteSample::into_sites`'s and is the same to the bit.
+/// **The sites are the sample's**, and a site has the same number in every read group of it, so that
+/// [`sites_of_a_sample`] can put the sample's reads at a site together again.
+///
+/// **The cutoff and not the weight**, so that the weight [`sites_of_a_sample`] gives is computed by the
+/// same expression as `SiteSample::into_sites`'s and is the same to the bit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SampledSites {
-    /// Sites with every read at the top MAPQ, then sites with a read below it.
+    /// Sites where every read of the sample has the top MAPQ, then sites with a read below it.
     pub tiers: [SampledTier; 2],
 }
 
 /// **One tier of [`SampledSites`].**
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SampledTier {
-    /// Keys below this were kept; `None` while every site offered was.
+    /// Keys below this were kept; `None` while every site offered was. The same in every read
+    /// group of the sample.
     pub cutoff: Option<u64>,
-    /// Each kept site's reads, one entry a class, sorted by class; in the order offered.
+    /// How many sites the tier keeps for the whole sample. The same in every read group of it.
+    pub sites_of_the_sample: u32,
+    /// The sites where this read group has reads, each by its number among the sample's sites of
+    /// the tier, increasing.
+    pub numbers: Vec<u32>,
+    /// This read group's reads at each of those sites, one entry a class, sorted by class.
     pub sites: Vec<Vec<ClassReads>>,
 }
 
 impl SampledSites {
-    /// **A read group that offered no site**: two empty tiers.
+    /// **A read group of a sample that offered no site**: two empty tiers.
     #[must_use]
     pub fn empty() -> Self {
         Self {
@@ -1194,33 +1344,94 @@ impl SampledSites {
         }
     }
 
-    /// How many sites the two tiers keep together.
+    /// At how many sites of the two tiers together this read group has reads.
     #[must_use]
     pub fn len(&self) -> usize {
         self.tiers.iter().map(|tier| tier.sites.len()).sum()
     }
 
-    /// Whether neither tier keeps a site.
+    /// Whether this read group has reads at no site.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
 
-    /// **The fit's sites**: the shared prior, each site weighted by how many sites of its tier it
-    /// stands for. The same values, in the same order, as `SiteSample::into_sites` gives for the
-    /// same offers.
-    #[must_use]
-    pub fn fit_sites(&self) -> Vec<FitSite> {
-        let mut out = Vec::with_capacity(self.len());
-        for tier in &self.tiers {
-            let weight = weight_of_a_site_kept_below(tier.cutoff);
-            out.extend(tier.sites.iter().map(|reads| FitSite {
-                prior: SitePrior::Shared,
-                reads: reads.clone(),
-                weight,
-            }));
+/// **The sites of a sample's fit, from what the census keeps for each of its read groups**: at each
+/// site, every read group's reads, the shared prior, and how many sites of its tier the site stands
+/// for. The same values, in the same order, as `SiteSample::into_sites` gives for the same offers.
+///
+/// `None` where the read groups do not keep the same sites, by their cutoffs or the number of
+/// sites: they are then not one sample's, written by one walk.
+#[must_use]
+pub fn sites_of_a_sample(read_groups: &[&SampledSites]) -> Option<Vec<FitSite>> {
+    let mut out: Vec<FitSite> = Vec::new();
+    for at in 0..2 {
+        let Some(first) = read_groups.first().map(|group| &group.tiers[at]) else {
+            break;
+        };
+        let weight = weight_of_a_site_kept_below(first.cutoff);
+        let start = out.len();
+        out.extend((0..first.sites_of_the_sample).map(|_| FitSite {
+            prior: SitePrior::Shared,
+            reads: Vec::new(),
+            weight,
+        }));
+        for (group, sampled) in read_groups.iter().enumerate() {
+            let tier = &sampled.tiers[at];
+            if (tier.cutoff, tier.sites_of_the_sample) != (first.cutoff, first.sites_of_the_sample)
+            {
+                return None;
+            }
+            for (number, reads) in tier.numbers.iter().zip(&tier.sites) {
+                out.get_mut(start + *number as usize)?
+                    .reads
+                    .extend(reads.iter().map(|r| (group, *r)));
+            }
         }
-        out
+    }
+    // A walk offers no site without reads.
+    out.retain(|site| !site.reads.is_empty());
+    if read_groups.len() > 1 {
+        out.iter_mut().for_each(share_the_base_errors);
+    }
+    Some(out)
+}
+
+/// **Give every read group's reads of one class at a site the same base error: the mean over all of
+/// them**, as the reads of a class within one read group already share theirs
+/// ([`add_class_reads`]).
+///
+/// With each read group's own mean, the rates depended on how the sample's reads were divided: a
+/// lone read has its own error, so a low-quality misread explained itself, where among 17 reads
+/// it counts as misplaced. The tomato SRS3394685 at 17 reads a position had a floor of 6.4 in
+/// 10,000 in one read group and 0.8 to 3.1 in eight, and gained 278 heterozygous SNPs.
+fn share_the_base_errors(site: &mut FitSite) {
+    // A site has a handful of entries, by read group and then class.
+    for at in 0..site.reads.len() {
+        let class = site.reads[at].1.class;
+        let of_the_class = |(_, r): &&(usize, ClassReads)| r.class == class;
+        if site.reads[..at].iter().any(|entry| of_the_class(&entry)) {
+            continue;
+        }
+        if site.reads[at + 1..]
+            .iter()
+            .any(|entry| of_the_class(&entry))
+        {
+            let (sum, reads) = site.reads[at..].iter().filter(of_the_class).fold(
+                (0.0, 0.0),
+                |(sum, reads), (_, r)| {
+                    let n = f64::from(r.reference + r.alternative);
+                    (sum + r.error * n, reads + n)
+                },
+            );
+            for (_, r) in site.reads[at..]
+                .iter_mut()
+                .filter(|(_, r)| r.class == class)
+            {
+                r.error = sum / reads;
+            }
+        }
     }
 }
 
@@ -1309,13 +1520,14 @@ impl Default for SettledTally {
 }
 
 impl SettledTally {
-    /// Count a site settled on `prior` (RR, RA, AA). Only alternative homozygotes measure the rate
-    /// without knowing what a misplaced read shows elsewhere; anything else is not counted.
-    pub fn add(&mut self, prior: [f64; 3], reads: &[ClassReads]) {
+    /// Count one read group's `reads` at a site settled on `prior` (RR, RA, AA). Only alternative
+    /// homozygotes measure the rate without knowing what a misplaced read shows elsewhere; anything
+    /// else is not counted. `teaches` is [`settled_site_teaches`] over the sample's reads there.
+    pub fn add(&mut self, prior: [f64; 3], reads: &[ClassReads], teaches: bool) {
         if prior[2] < SETTLED_PRIOR || reads.is_empty() {
             return;
         }
-        if !settled_site_teaches(prior, reads) {
+        if !teaches {
             self.set_aside += 1;
             return;
         }
@@ -1389,6 +1601,31 @@ mod tests {
             self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
             (splitmix64(self.0) >> 11) as f64 / (1u64 << 53) as f64
         }
+    }
+
+    /// The class reads of a site of a sample of one read group.
+    fn of_the_one_read_group(site: &FitSite) -> Vec<ClassReads> {
+        site.reads.iter().map(|(_, r)| *r).collect()
+    }
+
+    /// [`site_improbable_under_aa`] for a sample of one read group.
+    fn improbable_in_one_read_group(
+        reads: &[ClassReads],
+        fit: &ReadGroupFit,
+        mapqs: MapqSpan,
+        foreign_beyond_the_floor: f64,
+    ) -> bool {
+        let site = FitSite {
+            prior: SitePrior::Shared,
+            reads: in_one_read_group(reads.to_vec()),
+            weight: 1.0,
+        };
+        let judge = ReadGroupJudge {
+            fit,
+            mapqs,
+            foreign_beyond_the_floor,
+        };
+        site_improbable_under_aa(&site, &[judge])
     }
 
     /// The planted world: classes and their shares of reads, their misplacement rates, and the
@@ -1482,7 +1719,7 @@ mod tests {
             reads.retain(|r| r.reference + r.alternative > 0);
             out.push(FitSite {
                 prior: SitePrior::Shared,
-                reads,
+                reads: in_one_read_group(reads),
                 weight: 1.0,
             });
             genotypes.push(g);
@@ -1496,12 +1733,12 @@ mod tests {
         let mut sample = SiteSample::default();
         let site = |class| FitSite {
             prior: SitePrior::Shared,
-            reads: vec![ClassReads {
+            reads: in_one_read_group(vec![ClassReads {
                 class,
                 reference: 1,
                 alternative: 1,
                 error: 1e-3,
-            }],
+            }]),
             weight: 1.0,
         };
         let top = class_index(TOP_MAPQ_PART, IN_PLACE);
@@ -1520,6 +1757,11 @@ mod tests {
         assert!(sites.len() <= SITES_KEPT_PER_TIER + 1);
     }
 
+    fn only_sampled(mut of_each: Vec<SampledSites>) -> SampledSites {
+        assert_eq!(of_each.len(), 1, "the sample has one read group");
+        of_each.remove(0)
+    }
+
     /// **The census's sites give the fit the sites the first pass gives it**, to the bit: the same
     /// reads, the same order, the same weights, with a tier that kept everything and a tier whose
     /// cutoff halved twice.
@@ -1529,7 +1771,7 @@ mod tests {
         let below = class_index(2, IN_PLACE);
         let site = |i: u64, below_top: bool| FitSite {
             prior: SitePrior::Shared,
-            reads: if below_top {
+            reads: in_one_read_group(if below_top {
                 vec![
                     ClassReads {
                         class: below,
@@ -1551,7 +1793,7 @@ mod tests {
                     alternative: 7,
                     error: 1e-3 / (1.0 + i as f64),
                 }]
-            },
+            }),
             weight: 1.0,
         };
         // Below the bound in the lower tier, three times over it in the top one.
@@ -1562,26 +1804,30 @@ mod tests {
                 first_pass.offer(splitmix64(i ^ 0xABCD), site(i, true));
             }
         }
-        let census = first_pass.clone().finish();
+        let census = only_sampled(first_pass.clone().finish(1));
         assert!(census.tiers[0].cutoff.is_some(), "the top tier overflowed");
         assert!(census.tiers[1].cutoff.is_none(), "the lower tier did not");
 
         let expected = first_pass.into_sites();
-        let got = census.fit_sites();
+        let got = sites_of_a_sample(&[&census]).expect("one read group keeps the same sites");
         assert_eq!(got.len(), expected.len());
         assert_eq!(got.len(), census.len());
         for (got, expected) in got.iter().zip(&expected) {
             assert_eq!(got.prior, expected.prior);
             assert_eq!(got.weight.to_bits(), expected.weight.to_bits());
             assert_eq!(got.reads.len(), expected.reads.len());
-            for (g, e) in got.reads.iter().zip(&expected.reads) {
+            for ((_, g), (_, e)) in got.reads.iter().zip(&expected.reads) {
                 assert_eq!(
                     (g.class, g.reference, g.alternative, g.error.to_bits()),
                     (e.class, e.reference, e.alternative, e.error.to_bits())
                 );
             }
         }
-        assert!(SampledSites::empty().fit_sites().is_empty());
+        assert_eq!(
+            sites_of_a_sample(&[&SampledSites::empty()]),
+            Some(Vec::new())
+        );
+        assert_eq!(sites_of_a_sample(&[]), Some(Vec::new()));
     }
 
     /// **A settled tally's rate is the reference reads beyond the base errors**, per class.
@@ -1601,6 +1847,7 @@ mod tests {
                     alternative: 3 - reference,
                     error: 3e-3,
                 }],
+                true,
             );
         }
         let fit = tally.fit();
@@ -1616,6 +1863,7 @@ mod tests {
                 alternative: 0,
                 error: 3e-3,
             }],
+            true,
         );
         assert_eq!(tally.sites, 1_000);
     }
@@ -1681,7 +1929,7 @@ mod tests {
         for (site, &g) in sites.iter_mut().zip(&genotypes) {
             if g == 2 {
                 site.prior = SitePrior::Settled([0.0005, 0.0005, 0.999]);
-                if settled_site_teaches([0.0005, 0.0005, 0.999], &site.reads) {
+                if settled_site_teaches([0.0005, 0.0005, 0.999], &of_the_one_read_group(site)) {
                     settled.push(site.clone());
                 }
             }
@@ -1780,17 +2028,17 @@ mod tests {
         let top = class_index(TOP_MAPQ_PART, IN_PLACE);
         let site = |reference| FitSite {
             prior: SitePrior::Shared,
-            reads: vec![ClassReads {
+            reads: in_one_read_group(vec![ClassReads {
                 class: top,
                 reference,
                 alternative: 30,
                 error: 1e-3,
-            }],
+            }]),
             weight: 1.0,
         };
         let mut sites: Vec<FitSite> = (0..3_000).map(|_| site(0)).collect();
         sites.extend((0..200).map(|_| site(4)));
-        let fit = fit_own_reads(&sites, MapqSpan::up_to(60), true, 1.0 / 3.0);
+        let fit = fit_one_read_group(&sites, MapqSpan::up_to(60), true, 1.0 / 3.0);
         assert_eq!(fit.sites, 3_000);
         assert!(fit.classes[top].rate < 1e-3, "{:?}", fit.classes[top]);
     }
@@ -1806,7 +2054,91 @@ mod tests {
         );
     }
 
-    /// A thin class borrows its MAPQ class over the mate placements, then over the read groups;
+    /// **The sites of a sample split into read groups teach the same rate as its reads together**:
+    /// every read group's reads of a class at a site get the class's mean base error over the sample.
+    /// 20 reads at each alternative homozygote, one in 50 sites with a low-quality reference read:
+    /// with its own error that read explained itself in its read group of two, and the rates of the
+    /// ten read groups came out below the rate of one.
+    #[test]
+    fn the_base_error_of_a_class_is_the_sample_s_however_its_reads_are_split() {
+        let top = class_index(TOP_MAPQ_PART, IN_PLACE);
+        let sampled = |read_groups: usize| {
+            let mut sample = SiteSample::default();
+            for i in 0..5_000_u64 {
+                let mut reads: Vec<(usize, ClassReads)> = Vec::new();
+                for group in 0..read_groups {
+                    let held = 20 / read_groups as u32;
+                    let low_quality = i % 50 == 0 && group as u64 == (i / 50) % read_groups as u64;
+                    let reference = u32::from(low_quality);
+                    reads.push((
+                        group,
+                        ClassReads {
+                            class: top,
+                            reference,
+                            alternative: held - reference,
+                            // The mean over its reads: one at 0.01, the others at 0.0001.
+                            error: (f64::from(reference) * 0.01
+                                + f64::from(held - reference) * 1e-4)
+                                / f64::from(held),
+                        },
+                    ));
+                }
+                sample.offer(
+                    splitmix64(i),
+                    FitSite {
+                        prior: SitePrior::Shared,
+                        reads,
+                        weight: 1.0,
+                    },
+                );
+            }
+            let of_each = sample.finish(read_groups);
+            let lent: Vec<&SampledSites> = of_each.iter().collect();
+            sites_of_a_sample(&lent).expect("one sample's sites")
+        };
+        let one = sampled(1);
+        let ten = sampled(10);
+        for (one, ten) in one.iter().zip(&ten) {
+            for (_, r) in &ten.reads {
+                assert!((r.error / one.reads[0].1.error - 1.0).abs() < 1e-9);
+            }
+        }
+        let group = ReadGroupToFit {
+            mapqs: MapqSpan::up_to(60),
+            paired: true,
+        };
+        let rate = |sites: &[FitSite], read_groups: usize| {
+            let fits = fit_own_reads(sites, &vec![group; read_groups], 1.0 / 3.0);
+            let (reads, misplaced) = fits.iter().fold((0.0, 0.0), |(r, m), fit| {
+                (r + fit.classes[top].reads, m + fit.classes[top].misplaced)
+            });
+            misplaced / reads
+        };
+        let (of_one, of_ten) = (rate(&one, 1), rate(&ten, 10));
+        assert!(of_one > 1e-4, "{of_one}");
+        assert!((of_ten / of_one - 1.0).abs() < 0.05, "{of_ten} {of_one}");
+    }
+
+    /// **A thin class borrows from the same class in the sample's other read groups before it
+    /// borrows from its own read group's other mate placement**: reads whose mate is elsewhere are
+    /// misplaced several times as often, in every lane.
+    #[test]
+    fn a_thin_class_borrows_the_same_class_of_the_sample_first() {
+        let top = class_index(TOP_MAPQ_PART, IN_PLACE);
+        let (in_place, elsewhere) = (class_index(3, IN_PLACE), class_index(3, 1));
+        let lane = fit_with(&[
+            (top, 100_000.0, 0.001),
+            (in_place, 2_000.0, 0.021),
+            (elsewhere, 60.0, 0.171),
+        ]);
+        let table = table_of(&lane, &[&lane, &lane, &lane], MapqSpan::up_to(60), true);
+        let entry = table.entries[elsewhere].expect("borrowed");
+        assert_eq!(entry.warrant, ClassWarrant::PooledOverReadGroups);
+        assert!((entry.chance - 0.170).abs() < 1e-12, "{}", entry.chance);
+    }
+
+    /// A thin class that the sample's read groups together hold too few reads of borrows its MAPQ
+    /// class over the mate placements;
     /// without a floor nothing is fitted (spec §3.2).
     #[test]
     fn thin_classes_borrow_and_a_read_group_without_a_floor_has_no_table() {
@@ -1952,13 +2284,13 @@ mod tests {
         let mut sites: Vec<FitSite> = (0..2_000)
             .map(|_| FitSite {
                 prior: SitePrior::Shared,
-                reads: vec![read(top, 0, 30)],
+                reads: in_one_read_group(vec![read(top, 0, 30)]),
                 weight,
             })
             .collect();
         sites.push(FitSite {
             prior: SitePrior::Shared,
-            reads: vec![read(top, 0, 30), read(thin, 1, 1)],
+            reads: in_one_read_group(vec![read(top, 0, 30), read(thin, 1, 1)]),
             weight,
         });
         let fit = fit_read_group(&sites);
@@ -1985,7 +2317,7 @@ mod tests {
         );
         let no_reads = fit_read_group(&[FitSite {
             prior: SitePrior::Shared,
-            reads: Vec::new(),
+            reads: in_one_read_group(Vec::new()),
             weight: 1.0,
         }]);
         assert_eq!(no_reads.rounds, 1);
@@ -2003,7 +2335,7 @@ mod tests {
             alternative: 1_700,
             error: 1e-3,
         }];
-        assert!(!site_improbable_under_aa(
+        assert!(!improbable_in_one_read_group(
             &reads,
             &fit,
             MapqSpan::up_to(60),
@@ -2074,12 +2406,12 @@ mod tests {
         ) -> FitSite {
             FitSite {
                 prior: SitePrior::Settled(prior),
-                reads: vec![ClassReads {
+                reads: in_one_read_group(vec![ClassReads {
                     class,
                     reference,
                     alternative,
                     error: 0.003,
-                }],
+                }]),
                 weight,
             }
         }
@@ -2193,8 +2525,8 @@ mod tests {
         /// before, a fall included. Returns the numbers it ended with, the rounds run, and
         /// whether the round that ended it was a fall.
         fn fit_stopped_on_the_likelihood_gain(sites: &[FitSite]) -> (FittedNumbers, usize, bool) {
-            let mut numbers = FittedNumbers::at_the_start(START_RATE);
-            let mut counts = RoundCounts::default();
+            let mut numbers = FittedNumbers::at_the_start(START_RATE, 1);
+            let mut counts = RoundCounts::over(1);
             let mut last = f64::NEG_INFINITY;
             for round in 0..MAX_ROUNDS {
                 counts.count(sites, &numbers);
@@ -2227,8 +2559,8 @@ mod tests {
             let k = class_index(3, IN_PLACE);
             let sites = sites_whose_likelihood_falls(k);
             // The three log-likelihoods, and where the old rule left the fit.
-            let mut numbers = FittedNumbers::at_the_start(START_RATE);
-            let mut counts = RoundCounts::default();
+            let mut numbers = FittedNumbers::at_the_start(START_RATE, 1);
+            let mut counts = RoundCounts::over(1);
             for want in [-888.6, -517.4, -518.7] {
                 counts.count(&sites, &numbers);
                 assert!(
@@ -2303,7 +2635,7 @@ mod tests {
         #[test]
         fn a_fit_stopped_by_the_round_cap_says_so() {
             let sites = sites_whose_likelihood_falls(class_index(3, IN_PLACE));
-            let cut = fit_within_rounds(&sites, 3, START_RATE, None);
+            let cut = only(fit_within_rounds(&sites, 1, 3, START_RATE, &[]));
             assert_eq!((cut.rounds, cut.converged), (3, false));
             let whole = fit_read_group(&sites);
             assert!(
@@ -2322,7 +2654,7 @@ mod tests {
         /// 0.02.
         #[test]
         fn the_largest_change_counts_a_rate_as_a_ratio_and_a_share_as_a_difference() {
-            let start = FittedNumbers::at_the_start(START_RATE);
+            let start = FittedNumbers::at_the_start(START_RATE, 1);
             let moved = |change: &dyn Fn(&mut FittedNumbers)| {
                 let mut next = start.clone();
                 change(&mut next);
@@ -2384,12 +2716,12 @@ mod tests {
             let k = class_index(TOP_MAPQ_PART, IN_PLACE);
             let shared = |reference: u32, alternative: u32, weight: f64| FitSite {
                 prior: SitePrior::Shared,
-                reads: vec![ClassReads {
+                reads: in_one_read_group(vec![ClassReads {
                     class: k,
                     reference,
                     alternative,
                     error: 0.001,
-                }],
+                }]),
                 weight,
             };
             let mut sites = vec![shared(60, 0, 1.0); 6];
@@ -2425,8 +2757,18 @@ mod tests {
             let mapqs = MapqSpan::up_to(60);
             assert!((poisson_at_least(3, 0.3) - 0.003_599_5).abs() < 1e-6);
             assert!((poisson_at_least(0, 0.3) - 1.0).abs() < 1e-15);
-            assert!(!site_improbable_under_aa(&site(3, 197), &fit, mapqs, 0.0));
-            assert!(site_improbable_under_aa(&site(4, 196), &fit, mapqs, 0.0));
+            assert!(!improbable_in_one_read_group(
+                &site(3, 197),
+                &fit,
+                mapqs,
+                0.0
+            ));
+            assert!(improbable_in_one_read_group(
+                &site(4, 196),
+                &fit,
+                mapqs,
+                0.0
+            ));
             // One reference read in 1,000 of a class fitted at 1 in 10 million, error 1e-9: its
             // chance is 1 in 10,000, and still it sets nothing aside.
             let one = [ClassReads {
@@ -2436,14 +2778,19 @@ mod tests {
                 error: 1e-9,
             }];
             assert!(poisson_at_least(1, 1_000.0 * (1e-7 + 1e-9 / 3.0)) < SET_ASIDE_TAIL);
-            assert!(!site_improbable_under_aa(
+            assert!(!improbable_in_one_read_group(
                 &one,
                 &fit_with(&[(k, 1e6, 1e-7)]),
                 mapqs,
                 0.0
             ));
-            assert!(!site_improbable_under_aa(&site(4, 16), &fit, mapqs, 0.0));
-            assert!(site_improbable_under_aa(&site(4, 17), &fit, mapqs, 0.0));
+            assert!(!improbable_in_one_read_group(
+                &site(4, 16),
+                &fit,
+                mapqs,
+                0.0
+            ));
+            assert!(improbable_in_one_read_group(&site(4, 17), &fit, mapqs, 0.0));
             // A class seen in fewer than 100 reads is judged by the aligner's stated chance for
             // its mapping quality (10^−2.45 = 0.0035 at mapping qualities 20 to 29), not by a
             // rate fitted on so little: 100 reads then expect 100·(0.0035 + 0.001) = 0.45
@@ -2457,8 +2804,8 @@ mod tests {
                 alternative: 97,
                 error: 0.003,
             }];
-            assert!(!site_improbable_under_aa(&three, &thin, mapqs, 0.0));
-            assert!(site_improbable_under_aa(
+            assert!(!improbable_in_one_read_group(&three, &thin, mapqs, 0.0));
+            assert!(improbable_in_one_read_group(
                 &three,
                 &fit_with(&[(low, 5_000.0, 1e-7)]),
                 mapqs,
@@ -2497,6 +2844,18 @@ mod tests {
         /// where all of 10 reads or more show the alternative), and 9 reads in 10 at the seventh;
         /// at a collapsed repeat 3 reads in 4 have it.
         fn sites_of(sample: Sample, seed: u64) -> Vec<FitSite> {
+            let mut sites = all_sites_of(sample, seed);
+            // The census keeps a site where a tenth of the reads, and two, show the alternative.
+            sites.retain(|site| {
+                let (reference, alternative) = site.reads_by_allele();
+                alternative >= 2 && 10 * alternative >= reference + alternative
+            });
+            sites
+        }
+
+        /// The same before the census's choice: two samples that differ in their foreign share alone
+        /// have a site of the same kind at each place.
+        fn all_sites_of(sample: Sample, seed: u64) -> Vec<FitSite> {
             let mut draws = Draws(seed);
             let mut out = Vec::new();
             let kinds = [
@@ -2544,18 +2903,14 @@ mod tests {
                             of.reference += 1;
                         }
                     }
-                    // The census keeps a site where a tenth of the reads, and two, show the
-                    // alternative.
-                    let shown: u32 = reads.iter().map(|r| r.alternative).sum();
-                    if shown < 2 || 10 * shown < depth {
-                        continue;
-                    }
                     out.push(FitSite {
                         prior: SitePrior::Shared,
-                        reads: reads
-                            .into_iter()
-                            .filter(|r| r.reference + r.alternative > 0)
-                            .collect(),
+                        reads: in_one_read_group(
+                            reads
+                                .into_iter()
+                                .filter(|r| r.reference + r.alternative > 0)
+                                .collect(),
+                        ),
                         weight: 1.0,
                     });
                 }
@@ -2564,7 +2919,7 @@ mod tests {
         }
 
         fn floor_of(sample: Sample, seed: u64) -> (f64, ReadGroupFit) {
-            let fit = fit_own_reads(
+            let fit = fit_one_read_group(
                 &sites_of(sample, seed),
                 MapqSpan::up_to(60),
                 true,
@@ -2652,6 +3007,166 @@ mod tests {
             }
         }
 
+        /// The reads of `sites`, all of one read group, dealt one by one to `read_groups` others.
+        fn dealt(sites: &[FitSite], read_groups: usize, seed: u64) -> Vec<FitSite> {
+            let mut draws = Draws(seed);
+            sites
+                .iter()
+                .map(|site| {
+                    let mut of_each: Vec<Vec<ClassReads>> = vec![Vec::new(); read_groups];
+                    for (_, r) in &site.reads {
+                        let empty = ClassReads {
+                            reference: 0,
+                            alternative: 0,
+                            ..*r
+                        };
+                        let mut dealt = vec![empty; read_groups];
+                        for read in 0..r.reference + r.alternative {
+                            let to = &mut dealt[(draws.next() * read_groups as f64) as usize];
+                            if read < r.reference {
+                                to.reference += 1;
+                            } else {
+                                to.alternative += 1;
+                            }
+                        }
+                        for (group, of_class) in of_each.iter_mut().zip(dealt) {
+                            if of_class.reference + of_class.alternative > 0 {
+                                group.push(of_class);
+                            }
+                        }
+                    }
+                    let reads = of_each
+                        .into_iter()
+                        .enumerate()
+                        .flat_map(|(group, reads)| reads.into_iter().map(move |r| (group, r)))
+                        .collect();
+                    FitSite {
+                        reads,
+                        ..site.clone()
+                    }
+                })
+                .collect()
+        }
+
+        /// A human at 18 reads a position.
+        const HUMAN_AT_18: Sample = Sample {
+            heterozygotes: 6_000,
+            homozygotes: 4_000,
+            collapsed: 500,
+            depth: 18,
+            foreign: 0.0,
+        };
+
+        fn fit_dealt(sites: &[FitSite], read_groups: usize) -> Vec<ReadGroupFit> {
+            let group = ReadGroupToFit {
+                mapqs: MapqSpan::up_to(60),
+                paired: true,
+            };
+            fit_own_reads(sites, &vec![group; read_groups], 1.0 / 3.0)
+        }
+
+        fn share_of(fit: &ReadGroupFit) -> f64 {
+            let floor = fit.floor.expect("measured");
+            assert_eq!(floor.doubt(1.0 / 3.0), None);
+            foreign_share(floor.class.rate, 1.0 / 3.0)
+        }
+
+        /// **Dividing a sample's reads into read groups does not make them look misplaced.** A human
+        /// at 18 reads with no foreign read, dealt into 8 read groups of about 2 reads each: every
+        /// read group's foreign share stays under 2 reads in 1,000, as the whole sample's does. Until
+        /// 2027-01-02 each read group's sites were judged from its own two reads, and HG002 dealt so
+        /// came out at 22 to 29 foreign reads in 100.
+        #[test]
+        fn a_sample_in_many_read_groups_gets_no_foreign_share_from_its_heterozygotes() {
+            let sites = sites_of(HUMAN_AT_18, 31);
+            let whole = fit_dealt(&sites, 1);
+            assert!(share_of(&whole[0]) < 2e-3, "{}", share_of(&whole[0]));
+            let divided = dealt(&sites, 8, 32);
+            let fits = fit_dealt(&divided, 8);
+            assert_eq!(fits.len(), 8);
+            let mut reads = 0.0;
+            for fit in &fits {
+                assert!(share_of(fit) < 2e-3, "{}", share_of(fit));
+                reads += fit.classes[TOP].reads_seen;
+            }
+            // Each read is counted once, in its own read group.
+            let of_the_whole = whole[0].classes[TOP].reads_seen;
+            assert!(
+                (reads - of_the_whole).abs() < 0.01 * of_the_whole,
+                "{reads} reads over the read groups, {of_the_whole} in the sample"
+            );
+            // The fault itself, so that this test is known to see it: the first read group fitted
+            // alone, at the sites where it shows the alternative.
+            let apart: Vec<FitSite> = divided
+                .iter()
+                .map(|site| FitSite {
+                    reads: site
+                        .reads
+                        .iter()
+                        .filter(|(g, _)| *g == 0)
+                        .copied()
+                        .collect(),
+                    ..site.clone()
+                })
+                .filter(|site| site.reads_by_allele().1 > 0)
+                .collect();
+            let alone = fit_dealt(&apart, 1)[0].classes[TOP].rate;
+            assert!(alone > 0.03, "{alone}");
+        }
+
+        /// **Foreign reads in one read group of four are found there and not in the others**, and
+        /// foreign reads in all four are found in all: 5 and 10 in 100, each share within a third of
+        /// the truth, and under 5 in 1,000 in the clean read groups.
+        #[test]
+        fn foreign_reads_are_measured_in_the_read_groups_that_hold_them() {
+            for foreign in [0.05, 0.1] {
+                let all = Sample {
+                    foreign,
+                    ..HUMAN_AT_18
+                };
+                for fit in fit_dealt(&dealt(&sites_of(all, 41), 4, 42), 4) {
+                    let share = share_of(&fit);
+                    assert!(
+                        (share - foreign).abs() < foreign / 3.0,
+                        "{foreign}: {share}"
+                    );
+                }
+
+                // The same genotypes drawn twice, clean and not: the clean sites keep three read
+                // groups, the others give the fourth.
+                let clean = all_sites_of(HUMAN_AT_18, 43);
+                let dirty = all_sites_of(all, 43);
+                let mixed: Vec<FitSite> = dealt(&clean, 4, 44)
+                    .into_iter()
+                    .zip(dealt(&dirty, 4, 45))
+                    .map(|(clean, dirty)| FitSite {
+                        reads: clean
+                            .reads
+                            .into_iter()
+                            .filter(|(group, _)| *group != 2)
+                            .chain(dirty.reads.into_iter().filter(|(group, _)| *group == 2))
+                            .collect::<Vec<_>>(),
+                        ..clean
+                    })
+                    .map(|mut site| {
+                        site.reads.sort_by_key(|(group, r)| (*group, r.class));
+                        site
+                    })
+                    .collect();
+                for (group, fit) in fit_dealt(&mixed, 4).iter().enumerate() {
+                    let share = share_of(fit);
+                    if group == 2 {
+                        assert!(
+                            (share - foreign).abs() < foreign / 3.0,
+                            "{foreign}: {share}"
+                        );
+                    } else {
+                        assert!(share < 5e-3, "read group {group} at {foreign}: {share}");
+                    }
+                }
+            }
+        }
+
         /// **The floor is measured only where every read has the top MAPQ.** 500 homozygous sites
         /// of 20 top-MAPQ reads with one reference read in every fourth site (125 in 10,000), and
         /// 500 more, each with one read of a lower MAPQ and one reference read among 20 of the
@@ -2672,14 +3187,14 @@ mod tests {
             };
             let site = |reads| FitSite {
                 prior: SitePrior::Shared,
-                reads,
+                reads: in_one_read_group(reads),
                 weight: 1.0,
             };
             let mut sites: Vec<FitSite> = (0..500)
                 .map(|at| site(vec![top(u32::from(at % 4 == 0))]))
                 .collect();
             sites.extend((0..500).map(|_| site(vec![low, top(1)])));
-            let fit = fit_own_reads(&sites, MapqSpan::up_to(60), true, 1.0 / 3.0);
+            let fit = fit_one_read_group(&sites, MapqSpan::up_to(60), true, 1.0 / 3.0);
             let measured = fit.floor.expect("measured apart");
             assert_eq!(measured.sites, 500);
             assert!(
@@ -2692,7 +3207,7 @@ mod tests {
             let table = table_of(&fit, &[&fit], MapqSpan::up_to(60), true);
             assert_eq!(table.floor, Some(measured.class.rate));
             // Without one site of top-MAPQ reads alone there is no floor, and so no table.
-            let fit = fit_own_reads(&sites[500..], MapqSpan::up_to(60), true, 1.0 / 3.0);
+            let fit = fit_one_read_group(&sites[500..], MapqSpan::up_to(60), true, 1.0 / 3.0);
             let table = table_of(&fit, &[&fit], MapqSpan::up_to(60), true);
             assert_eq!(table.floor, None);
             assert!(table.entries.iter().all(Option::is_none));
