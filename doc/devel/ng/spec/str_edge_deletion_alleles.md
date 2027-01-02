@@ -550,6 +550,9 @@ For each sample with both calls, its copies are paired in three steps:
    over the sum of both. At one sample, or where no sample settled a pairing, both are one
    quarter and `p` is one half; the pairing is then the first by allele order, and the genotype's
    quality says it is a guess (§6.3).
+   At more than two copies the same rule takes every different pairing. Copies with one STR allele,
+   or with one generic allele, can change places without making another, so 16 copies, eight of each
+   of two alleles on both sides, have 9 pairings.
 
 **Measured against the simulator's haplotypes** (stuttering benchmark, 50 samples, all 8 runs,
 true stutter): of the 238 samples where one of the two pairings matches the truth, the cohort rule

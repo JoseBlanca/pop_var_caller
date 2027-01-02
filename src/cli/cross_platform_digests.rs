@@ -22,7 +22,9 @@
 //!
 //! - A change to the arithmetic of the walk, the fit or calling. That is what the test is for:
 //!   the new checksums are recorded only after the change has been measured on the real cohort
-//!   (`scripts/promote_ng_oracle.sh`) and its output difference explained.
+//!   (`scripts/code_quality_oracle.sh --identity`) and its output difference explained. The
+//!   measurements recorded below were made with an earlier script, deleted since:
+//!   `50d5d9f3:scripts/promote_ng_oracle.sh`.
 //! - A different result on another platform, with the same source. That is the defect this test
 //!   exists to catch. Do not re-record; find the call that rounds differently.
 //! - **A new crate version**, which is written into the parameters file's census digests
@@ -439,7 +441,12 @@ mod tests {
     /// The section gains four lines on its segments file: three of comment and the digest, which this
     /// test leaves out. Without them the old checksum returns exactly. It was
     /// `0b679a7bc0831f20508d7bbe5c311c75`. Recorded on macOS (arm64).
-    const FITTED_PARAMETERS_MD5: &str = "5d8cf7a0a44470fcd2ad50c8358c3661";
+    ///
+    /// **Re-recorded 2027-01-02: a deep sample's sites are decided on all its reads** (`read_stray.md`
+    /// §3.3). One number moves: `one`'s second read group keeps the sample's heterozygous site, so its
+    /// `sites` goes from 0 back to 1. Every row is still `no_floor`, so nothing is scored
+    /// differently. It was `5d8cf7a0a44470fcd2ad50c8358c3661`. Recorded on macOS (arm64).
+    const FITTED_PARAMETERS_MD5: &str = "14e10230793abf2d537154621c80641b";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -813,7 +820,11 @@ mod tests {
     /// **Re-recorded 2027-01-01: `estimate-parameters` finds the segments** (`segments_file.md`).
     /// Only the `##pvcParameters` line's md5 moves: with the old one put back, the old checksum returns
     /// exactly. It was `06f7a91ca0ff839e35fa681c4cd06c5e`. Recorded on macOS (arm64).
-    const CALLS_MD5: &str = "3b05bf23b9f9b7611d036d1b1c9c4042";
+    ///
+    /// **Re-recorded 2027-01-02: a deep sample's sites are decided on all its reads** (`read_stray.md`
+    /// §3.3). Only the parameters file's md5 in the `##pvcParameters` line moves. It was
+    /// `3b05bf23b9f9b7611d036d1b1c9c4042`. Recorded on macOS (arm64).
+    const CALLS_MD5: &str = "22b874186e745bbce3f90e0a86bda1e2";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -1105,7 +1116,12 @@ mod tests {
     /// The section gains four lines on its segments file: three of comment and the digest, which this
     /// test leaves out. Without them the old checksum returns exactly. It was
     /// `6de89f80ba9a011a0bd062f866954c29`. Recorded on macOS (arm64).
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "07568571346422e418fafe350ae104e9";
+    ///
+    /// **Re-recorded 2027-01-02: a deep sample's sites are decided on all its reads** (`read_stray.md`
+    /// §3.3). One number moves: `one`'s second read group keeps the sample's heterozygous site, so its
+    /// `sites` goes from 0 back to 1. Every row is still `no_floor`, so nothing is scored
+    /// differently. It was `07568571346422e418fafe350ae104e9`. Recorded on macOS (arm64).
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "c651aeacd724632ecefd888d33d8a831";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1468,7 +1484,11 @@ mod tests {
     /// **Re-recorded 2027-01-01: `estimate-parameters` finds the segments** (`segments_file.md`).
     /// Only the `##pvcParameters` line's md5 moves: with the old one put back, the old checksum returns
     /// exactly. It was `a5966b0cbfd294442e7348ba92708615`. Recorded on macOS (arm64).
-    const WITH_ERRORS_CALLS_MD5: &str = "27973723a88fdedced75e89cef6da079";
+    ///
+    /// **Re-recorded 2027-01-02: a deep sample's sites are decided on all its reads** (`read_stray.md`
+    /// §3.3). Only the parameters file's md5 in the `##pvcParameters` line moves. It was
+    /// `27973723a88fdedced75e89cef6da079`. Recorded on macOS (arm64).
+    const WITH_ERRORS_CALLS_MD5: &str = "4dc1c50af84d154dbc05c369306b8fea";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1775,7 +1795,12 @@ mod tests {
     /// `[autozygosity]` section moves, whose rows are now in the segments file. With
     /// `--no-duplicated-segments` and without the section's four new lines, the old checksum returns
     /// exactly. It was `06d113387645e0cc440d721df08aa607`. Recorded on macOS (arm64).
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "b810d63af8c86c8ae1a851e3b53a1c0a";
+    ///
+    /// **Re-recorded 2027-01-02: a deep sample's sites are decided on all its reads** (`read_stray.md`
+    /// §3.3). One number moves: `one`'s second read group keeps the sample's heterozygous site, so its
+    /// `sites` goes from 0 back to 1. Every row is still `no_floor`, so nothing is scored
+    /// differently. It was `b810d63af8c86c8ae1a851e3b53a1c0a`. Recorded on macOS (arm64).
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "07fb3b3d621365d5e63edb22491a44b3";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -2170,7 +2195,11 @@ mod tests {
     /// from −6.2318 to −6.8453, because the filter uses its model for a cohort already searched for
     /// duplicated segments. With `--no-duplicated-segments`, only the `##pvcParameters` line's md5
     /// moves. It was `1034713d61e62c7fb41f29925174db1d`. Recorded on macOS (arm64).
-    const OF_21_SAMPLES_CALLS_MD5: &str = "83316d02e29c5cc256b54591f07cb4e6";
+    ///
+    /// **Re-recorded 2027-01-02: a deep sample's sites are decided on all its reads** (`read_stray.md`
+    /// §3.3). Only the parameters file's md5 in the `##pvcParameters` line moves. It was
+    /// `83316d02e29c5cc256b54591f07cb4e6`. Recorded on macOS (arm64).
+    const OF_21_SAMPLES_CALLS_MD5: &str = "70bee78ff3ab696d114c406744ac7ba3";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).
@@ -2289,8 +2318,6 @@ mod tests {
             log: None,
             ploidy: 2,
             inbreeding: None,
-            str_param_estimates_at_once: None,
-            skip_contamination: false,
             sequencing_batches: None,
             start_from: None,
             segments: None,

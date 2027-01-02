@@ -12,7 +12,7 @@
 > mass off the reference length onto 0.091 on `seed_ssr`'s own fixture. **Whether selection
 > should still carry the mode is undecided and is this document's to settle** — it may have
 > uses of its own; what it no longer has is this one.
-*Design spec, 2026-08-24. **No code yet — this settles the design.** Second of two documents on
+*Design spec, 2026-08-24. **Built: `src/calling/allele_candidates/ssr.rs`.** Second of two documents on
 candidate selection. It inherits everything in
 [`candidate_alleles.md`](candidate_alleles.md) — the support rule, the cap and its ranking, the
 verdict, the reference at index 0, where it runs — and replaces only what a repeat tract needs
@@ -75,7 +75,11 @@ sequences are worth scoring.
 
 ---
 
-## 2. What this needs that does not exist yet
+## 2. What this needed from the merge
+
+> *Built since.* `CohortObservation` carries the locus kind (`pub kind: LocusKind`,
+> `src/cohort_observation.rs`), and with it the motif. The first two paragraphs describe the code
+> of 2026-08-24.
 
 **The merge closes repeat-tract loci but the assembled observation cannot key a ladder.** Closing
 handles them deliberately — a tract is exempt from the span cap, and the exemption is exhaustive

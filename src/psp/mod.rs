@@ -92,16 +92,16 @@ pub use header::{
     MIN_LOOK_BACK_WINDOW_LOG, Manifest, ParameterValue, ReadGroupIdentity, ReferenceIdentity,
     WriterProvenance,
 };
-pub use recalibration_section::{
-    QualityRecalibrationRecord, RECORDED_QUALITIES, ReadGroupRecalibrationRecord,
-    RecalibrationRecord, StatedQualitiesKeptReason,
-};
 pub use index::{
     BlockIndexEntry, IndexDecodeError, IndexEntryField, checksum_index, decode_index, encode_index,
 };
 pub use reader::{DEFAULT_LOOK_BACK_WINDOW_BUDGET_BYTES, PspReader};
 #[cfg(test)]
 pub use reader::{reset_trailer_bytes_read, trailer_bytes_read};
+pub use recalibration_section::{
+    QualityRecalibrationRecord, RECORDED_QUALITIES, ReadGroupRecalibrationRecord,
+    RecalibrationRecord, StatedQualitiesKeptReason,
+};
 pub use record::{
     BodyByteCount, DecodedRecord, DecodedRecordBody, LocatedRecord, OffsetBase, RecordDecodeError,
     RecordEncodeError, RecordEncoder, RecordHead, RecordLayout, RecordLayoutError,

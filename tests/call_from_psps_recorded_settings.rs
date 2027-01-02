@@ -273,7 +273,7 @@ fn records_of(vcf: &Path) -> Vec<String> {
         .collect()
 }
 
-/// **Two psps written with shift-check reaches of 500 and 60 are refused together**, by
+/// **Two psps written under two read-end rules, `reads` and `reads-only`, are refused together**, by
 /// `call-from-psps` and by `estimate-parameters`: a failing exit status, the setting, both values
 /// and both files on the terminal, and no output file. Two written alike are called, with the
 /// settings in the log and not on the terminal.
@@ -295,11 +295,11 @@ fn pvc_refuses_psps_prepared_under_different_settings() {
         reference,
         "lastweek",
         &[],
-        &[("PVC_SHIFT_REACH", "60")],
+        &[("PVC_INDEL_READ_END", "reads-only")],
         "psps",
     );
     let refusal = "the psps were written under different read-preparation settings: \
-                   read-preparation-shift-check-reach-bp is 500 (psps/today.psp) and 60 \
+                   read-preparation-indel-read-end is reads (psps/today.psp) and reads-only \
                    (psps/lastweek.psp); write them again under one, with `pvc generate-psps`";
 
     let call = pvc(
@@ -755,7 +755,7 @@ fn pvc_gives_rewritten_read_ends_their_qualities_back_unless_told_not_to() {
 
 /// **Both commands that open psp files say, on the terminal and in their log, that the files
 /// were written under a setting this pvc would write otherwise** (`run_streaming.md` §6.2).
-/// Two psps written with a shift-check reach of 60 agree with each other, so nothing is
+/// Two psps written under `PVC_SHIFT_RESTORE=off` agree with each other, so nothing is
 /// refused; `call-from-psps` and `estimate-parameters` each print the note, and each log holds
 /// the build, the setting with what this pvc would write, and the read-end rule.
 #[test]
@@ -769,9 +769,9 @@ fn both_commands_say_that_the_psps_were_written_under_another_setting() {
         &[],
         &["repeat-catalog", "--reference", reference],
     ));
-    let at_sixty: &[(&str, &str)] = &[("PVC_SHIFT_REACH", "60")];
-    walk(here, reference, "one", &[], at_sixty, "psps");
-    walk(here, reference, "other", &[], at_sixty, "psps");
+    let left_lowered: &[(&str, &str)] = &[("PVC_SHIFT_RESTORE", "off")];
+    walk(here, reference, "one", &[], left_lowered, "psps");
+    walk(here, reference, "other", &[], left_lowered, "psps");
     for (command, output, log) in [
         ("call-from-psps", "calls.vcf", "calls.log"),
         ("estimate-parameters", "fitted.toml", "fit.log"),
@@ -793,8 +793,8 @@ fn both_commands_say_that_the_psps_were_written_under_another_setting() {
         let printed = printed_by(&pvc(here, &[], &arguments));
         assert!(
             printed.contains(
-                "the psp files were written with read-preparation-shift-check-reach-bp = 60, \
-                 and this pvc would write 500; they are called as they are"
+                "the psp files were written with read-preparation-rewritten-ends-regain-quality = \
+                 false, and this pvc would write true; they are called as they are"
             ),
             "{command} prints:\n{printed}"
         );
@@ -803,7 +803,7 @@ fn both_commands_say_that_the_psps_were_written_under_another_setting() {
         for line in [
             "build that wrote the psp files: commit ",
             "read-preparation settings recorded in all 2 psp files:",
-            "read-preparation-shift-check-reach-bp = 60 (this pvc would write 500)",
+            "read-preparation-rewritten-ends-regain-quality = false (this pvc would write true)",
             "read-end rule calling re-reads indels cut short by: reads (recorded in the psp files)",
         ] {
             assert!(
@@ -975,7 +975,7 @@ fn psps_under_different_settings_are_refused_before_the_reference_is_read() {
         reference,
         "lastweek",
         &[],
-        &[("PVC_SHIFT_REACH", "60")],
+        &[("PVC_SHIFT_RESTORE", "off")],
         "psps",
     );
     for (command, output) in [
@@ -999,8 +999,8 @@ fn psps_under_different_settings_are_refused_before_the_reference_is_read() {
         assert_eq!(outcome.status.code(), Some(1), "{printed}");
         assert!(
             printed.contains(
-                "read-preparation-shift-check-reach-bp is 60 (psps/lastweek.psp) and 500 \
-                 (psps/today.psp)"
+                "read-preparation-rewritten-ends-regain-quality is false (psps/lastweek.psp) and \
+                 true (psps/today.psp)"
             ),
             "{command} refuses over the setting:\n{printed}"
         );

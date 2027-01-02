@@ -120,7 +120,7 @@ fn tract_reads(repeats: u32, reads: u32) -> SequenceObservation {
         misplacement: crate::types::MisplacementSums::NONE,
         classes: crate::read::read_class::ReadClassSplit::none(),
         shared_differences: Box::default(),
-        shared_difference_masks: Box::default(),
+        singled_out: Box::default(),
         flank_deletion: crate::locus_generation::FlankDeletion::NONE,
         held_flank: None,
         bases: tract_bases(repeats).into_boxed_slice(),
@@ -151,7 +151,7 @@ fn tract_reads_that_ran_out(repeats: u32, reads: u32) -> SequenceObservation {
         misplacement: crate::types::MisplacementSums::NONE,
         classes: crate::read::read_class::ReadClassSplit::none(),
         shared_differences: Box::default(),
-        shared_difference_masks: Box::default(),
+        singled_out: Box::default(),
         flank_deletion: crate::locus_generation::FlankDeletion::NONE,
         held_flank: None,
         read_witness: ReadWitness::from_left(
@@ -433,29 +433,25 @@ fn generic_locus(alternatives: usize) -> (CandidateAlleles, Arc<GenotypeTable>) 
 /// The shipped settings with the **frequency loop at every locus**, for the tests that pin the
 /// loop's own numbers at an ordinary site, which the shipped settings call by the exact
 /// posterior at two alleles and at three or more.
-fn the_loop_everywhere() -> RunnableCallingLoopConfig {
+fn the_loop_everywhere() -> CallingLoopConfig {
     CallingLoopConfig {
         exact_posterior_at_two_allele_sites: false,
         minor_alleles_together_at_multi_allele_sites: false,
         ..CallingLoopConfig::DEFAULT
     }
-    .validate()
-    .expect("the shipped settings with the loop everywhere")
 }
 
 /// A configuration that ships, with the pass cap moved.
 ///
 /// **With the loop at every locus**, since the cap is the loop's and an ordinary site is
 /// otherwise called by the exact posterior, which runs no passes.
-fn capped_at(max_passes: u32) -> RunnableCallingLoopConfig {
+fn capped_at(max_passes: u32) -> CallingLoopConfig {
     CallingLoopConfig {
         max_passes: NonZeroU32::new(max_passes).expect("a cap of at least one pass"),
         exact_posterior_at_two_allele_sites: false,
         minor_alleles_together_at_multi_allele_sites: false,
         ..CallingLoopConfig::DEFAULT
     }
-    .validate()
-    .expect("only the cap moved, and it is not a value validation refuses")
 }
 
 /// Run the frequency loop over a cohort whose genotype likelihoods are `likelihoods`, one
@@ -469,7 +465,7 @@ fn loop_over(
     seed_concentration: &[f64],
     alleles: &CandidateAlleles,
     view: &GenotypeTableView<'_>,
-    config: &RunnableCallingLoopConfig,
+    config: &CallingLoopConfig,
 ) -> (FrequencyLoopOutcome, CallingScratch<()>) {
     let outbred_cohort = vec![outbred(); likelihoods.len()];
     loop_over_inbred(
@@ -490,7 +486,7 @@ fn loop_over_inbred(
     seed_concentration: &[f64],
     alleles: &CandidateAlleles,
     view: &GenotypeTableView<'_>,
-    config: &RunnableCallingLoopConfig,
+    config: &CallingLoopConfig,
 ) -> (FrequencyLoopOutcome, CallingScratch<()>) {
     let mut scratch = CallingScratch::<()>::default();
     scratch.prepare_for_locus(likelihoods.len(), alleles, view);
@@ -625,7 +621,7 @@ fn call_locus(
         &mut scratch,
         view,
         model,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         None,
     );
     summarise_final_pass(

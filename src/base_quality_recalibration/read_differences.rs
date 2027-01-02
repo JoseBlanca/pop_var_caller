@@ -391,4 +391,35 @@ mod tests {
         substitute(&mut read, &[0]);
         assert!(near_end(&read));
     }
+
+    /// **An intron moves the reference on, not the read.** Thirty bases that match the reference
+    /// either side of a skip of 3 have no difference.
+    #[test]
+    fn bases_after_a_skip_are_compared_with_the_reference_after_it() {
+        let read = read(
+            vec![CigarOp::Match(15), CigarOp::Skip(3), CigarOp::Match(15)],
+            36,
+        );
+        assert_eq!(count_read_differences(&read, REFERENCE).count, 0);
+    }
+
+    /// **The read's end leaves out soft clips on either side, also beside a hard clip**: of 5
+    /// clipped bases, 30 aligned ones and 4 clipped, the sequencer's last ten aligned bases are
+    /// offsets 25 to 34 of a forward read and 5 to 14 of a reverse one.
+    #[test]
+    fn clips_of_both_kinds_are_left_out_of_both_ends() {
+        let mut read = read(
+            vec![
+                CigarOp::HardClip(7),
+                CigarOp::SoftClip(5),
+                CigarOp::Match(30),
+                CigarOp::SoftClip(4),
+                CigarOp::HardClip(2),
+            ],
+            36,
+        );
+        assert_eq!(read_end_offsets(&read), 25..35);
+        read.is_reverse_strand = true;
+        assert_eq!(read_end_offsets(&read), 5..15);
+    }
 }

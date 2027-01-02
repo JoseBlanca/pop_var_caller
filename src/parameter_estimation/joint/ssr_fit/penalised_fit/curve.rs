@@ -437,7 +437,7 @@ impl CurveState {
 
     /// **Refits the curve to `data`** and returns its unbounded values, point-major.
     ///
-    /// With [`Smoothing::MarginalLikelihood`] the penalty strength is chosen as `search` says.
+    /// The penalty strength is chosen as `search` says.
     pub(crate) fn refit(
         &mut self,
         data: &CurveData,
@@ -449,30 +449,42 @@ impl CurveState {
             tail: config.kink_tail,
         };
         let with_counts = (0..self.points).filter(|&p| data.has_counts(p)).count();
-        let fitted = match config.smoothing {
-            Smoothing::Fixed(strength) => self.fit_robustly_at(
+        let fitted = if with_counts <= 2 || self.bends() == 0 {
+            // Two points or fewer: the line through them is the curve, whatever the strength.
+            let fitted = self.fit_robustly_at(
                 data,
-                float::ln(strength),
+                LN_SMOOTHING_RANGE.1,
+                &self.values,
+                &vec![1.0; self.bend_weights.len()],
+                BendPrior::QUADRATIC,
+            );
+            self.ln_smoothing = LN_SMOOTHING_RANGE.1;
+            fitted
+        } else if search == StrengthSearch::Held || (search == StrengthSearch::Near && self.steady)
+        {
+            self.fit_robustly_at(
+                data,
+                self.ln_smoothing,
                 &self.values,
                 &self.bend_weights,
                 knee,
-            ),
-            // Two points or fewer: the line through them is the curve, whatever the strength.
-            Smoothing::MarginalLikelihood if with_counts <= 2 || self.bends() == 0 => {
-                let fitted = self.fit_robustly_at(
-                    data,
-                    LN_SMOOTHING_RANGE.1,
-                    &self.values,
-                    &vec![1.0; self.bend_weights.len()],
-                    BendPrior::QUADRATIC,
-                );
-                self.ln_smoothing = LN_SMOOTHING_RANGE.1;
+            )
+        } else {
+            let choice = self.choose_strength(data, knee, search == StrengthSearch::Wide);
+            self.strengths_rejected += choice.rejected;
+            if let Some((ln_smoothing, fitted)) = choice.chosen {
+                if search == StrengthSearch::Near
+                    && config.strength_steady_within > 0.0
+                    && (ln_smoothing - self.ln_smoothing).abs() < config.strength_steady_within
+                {
+                    self.steady = true;
+                }
+                self.ln_smoothing = ln_smoothing;
                 fitted
-            }
-            Smoothing::MarginalLikelihood
-                if search == StrengthSearch::Held
-                    || (search == StrengthSearch::Near && self.steady) =>
-            {
+            } else {
+                // No strength could be scored: the strength held is kept, and the curve is
+                // fitted at it as a held strength would be.
+                self.searches_without_a_strength += 1;
                 self.fit_robustly_at(
                     data,
                     self.ln_smoothing,
@@ -481,40 +493,12 @@ impl CurveState {
                     knee,
                 )
             }
-            Smoothing::MarginalLikelihood => {
-                let choice = self.choose_strength(data, knee, search == StrengthSearch::Wide);
-                self.strengths_rejected += choice.rejected;
-                if let Some((ln_smoothing, fitted)) = choice.chosen {
-                    if search == StrengthSearch::Near
-                        && config.strength_steady_within > 0.0
-                        && (ln_smoothing - self.ln_smoothing).abs() < config.strength_steady_within
-                    {
-                        self.steady = true;
-                    }
-                    self.ln_smoothing = ln_smoothing;
-                    fitted
-                } else {
-                    // No strength could be scored: the strength held is kept, and the curve is
-                    // fitted at it as a held strength would be.
-                    self.searches_without_a_strength += 1;
-                    self.fit_robustly_at(
-                        data,
-                        self.ln_smoothing,
-                        &self.values,
-                        &self.bend_weights,
-                        knee,
-                    )
-                }
-            }
         };
         // A search never chooses a fit that could not be factorised, so this counts only fits at
         // a strength no search chose. Their values are kept all the same: there is no better fit
         // at that strength to put in their place.
         if fitted.marginal == f64::NEG_INFINITY {
             self.unfactorised_fits_kept += 1;
-        }
-        if let Smoothing::Fixed(strength) = config.smoothing {
-            self.ln_smoothing = float::ln(strength);
         }
         self.values = fitted.values;
         self.bend_weights = fitted.bend_weights;

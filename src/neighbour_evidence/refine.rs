@@ -11,7 +11,7 @@
 //! round 1 is the solve above; in each later round every sample copies other samples' haplotypes
 //! from the round before, draws a path and re-estimates its own two haplotypes along it, and the
 //! written result is the mean of the rounds after the first [`BURN_IN_ROUNDS`]: rounds 6 to
-//! [`PHASING_ROUNDS`], 9 ([`refine_window_in_rounds`]).
+//! [`PHASING_ROUNDS`], 9 (`refine_window_in_rounds`).
 //!
 //! **A sample whose reads said nothing at a record is called there only with evidence nearby**
 //! (§4.2): an informative record of its own within one segment length `S` on each side, or on one
@@ -411,6 +411,7 @@ impl Phasing {
     ///
     /// If `rounds` is 0, or its averaged rounds would draw more paths than the link test holds
     /// ([`MAX_PATHS`]: 8 rounds at most with one round of burn-in and 8 extra paths a round).
+    #[cfg(test)]
     #[must_use]
     pub fn new(rounds: usize, window_key: u64) -> Self {
         Self::with_burn_in(rounds, 1, window_key)
@@ -552,6 +553,7 @@ pub const READ_CHECK_SHARE: f64 = 0.05;
 /// # Panics
 ///
 /// If `fits` does not hold one entry per sample, or the records' positions descend.
+#[cfg(test)]
 #[must_use]
 pub fn refine_window(
     records: &[SiteRecord],
@@ -1049,7 +1051,8 @@ struct SampleRounds {
 ///
 /// # Panics
 ///
-/// As [`refine_window`].
+/// If `fits` does not hold one entry per sample, or the records' positions descend.
+#[cfg(test)]
 #[must_use]
 pub fn refine_window_in_rounds(
     records: &[SiteRecord],
@@ -1078,8 +1081,9 @@ pub fn refine_window_in_rounds(
 ///
 /// # Panics
 ///
-/// As [`refine_window`]; and if `last_blocks` is neither empty nor one entry per sample, or names a
-/// record that is not a site of the window's left margin.
+/// As [`refine_window_in_rounds`]; and if `last_blocks` is neither empty nor one entry per sample,
+/// or names a record that is not a site of the window's left margin.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // the window, the run's settings, and what came before
 #[must_use]
 pub fn refine_window_joined(
@@ -1106,7 +1110,7 @@ pub fn refine_window_joined(
     )
 }
 
-/// **[`refine_window_joined`], its phase using the reads** (read phase spec §2.7): `fragments`
+/// **`refine_window_joined`, its phase using the reads** (read phase spec §2.7): `fragments`
 /// holds each record's fragments, one entry a record of `records`, or is `None` for a window
 /// without reads, which phases as the population alone does. An empty list is not "no reads":
 /// it is a list of the wrong length, and refused.
@@ -1117,7 +1121,7 @@ pub fn refine_window_joined(
 ///
 /// # Panics
 ///
-/// As [`refine_window_joined`]; if `fragments` or `walked` is given and not one entry a record;
+/// As `refine_window_joined`; if `fragments` or `walked` is given and not one entry a record;
 /// and if `walked` leaves out a core site.
 #[allow(clippy::too_many_arguments)] // the window, its reads, the run's settings, what came before
 #[must_use]

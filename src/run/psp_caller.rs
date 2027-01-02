@@ -41,8 +41,8 @@ use std::sync::Arc;
 use rayon::prelude::*;
 
 use super::read_filter_provenance::READ_FILTER_PROVENANCE_PREFIX;
+use crate::calling::inference::CallingLoopConfig;
 use crate::calling::inference::LocusGenotyper;
-use crate::calling::inference::RunnableCallingLoopConfig;
 use crate::calling::run_parameters::RunParameters;
 use crate::psp::{ContigIdentity, Header, ParameterValue, PspReader};
 use crate::read::input::read_groups::{
@@ -593,7 +593,7 @@ pub struct PspVariantCaller {
     /// be told before a block is decoded rather than at its first locus.
     ///
     walk_reference: WalkReference,
-    calling_loop_config: RunnableCallingLoopConfig,
+    calling_loop_config: CallingLoopConfig,
     candidate_selection: CandidateSelectionConfig,
     merge_parameters: MergeParameters,
     /// How much page cache the calling may fill reading the psps ahead of the merge
@@ -641,7 +641,7 @@ impl PspVariantCaller {
         reference: StoredCohortInputs<'_>,
         segmentation: Segmentation,
         parameters: RunParameters,
-        calling_loop_config: RunnableCallingLoopConfig,
+        calling_loop_config: CallingLoopConfig,
         candidate_selection: CandidateSelectionConfig,
         merge_parameters: MergeParameters,
     ) -> Result<Self, RunError> {
@@ -1300,8 +1300,7 @@ pub struct StoredCohortTallies {
     ///
     /// **A list here rather than a field on [`StoredSample`]**, because a `StoredSample` is built
     /// per file as the psps are paired back with what they gave, and the histograms come out of
-    /// the cache in one piece at the end of the pass. Nothing reads them yet; the
-    /// hidden-duplication filter is their consumer.
+    /// the cache in one piece at the end of the pass. The hidden-duplication filter reads them.
     pub window_coverage_histograms: Vec<SampleHistogram>,
 }
 
@@ -1560,9 +1559,8 @@ fn merge_the_read_group_tables(
                 // **`Synthesized`, and it is the weaker of the two claims on purpose.** A psp
                 // records the library the walk *resolved* — `@RG LB`, or the name the walk
                 // invented when the file declared none — and not which of the two it was (spec
-                // §6.1). The field exists to tell "the file's" from "ours", and `run_report`
-                // states the rule: *a synthesized name reported as a declared one is a claim
-                // about the run that nobody made*. So this says the thing that cannot be
+                // §6.1). The field exists to tell "the file's" from "ours": a synthesized name
+                // reported as a declared one is a claim about the run that nobody made. So this says the thing that cannot be
                 // false; recording the origin in the header would let it say the true one.
                 library: NameWithOrigin {
                     value: stored.library.clone().into_boxed_str(),
@@ -2194,7 +2192,7 @@ mod tests {
             segmentation,
             parameters,
             merge_parameters,
-            RunnableCallingLoopConfig::default(),
+            CallingLoopConfig::default(),
         )
     }
 
@@ -2205,7 +2203,7 @@ mod tests {
         segmentation: Segmentation,
         parameters: RunParameters,
         merge_parameters: MergeParameters,
-        calling_loop: RunnableCallingLoopConfig,
+        calling_loop: CallingLoopConfig,
     ) -> Result<PspVariantCaller, RunError> {
         PspVariantCaller::open(
             cohort,
@@ -2227,14 +2225,12 @@ mod tests {
     /// such a site homozygous reference in both samples, so it writes no record; the loop calls
     /// it variant through its echo. These tests are about what a written record carries, not
     /// about whether it is called, so they need the records the loop writes.
-    fn the_loop_at_every_locus() -> RunnableCallingLoopConfig {
+    fn the_loop_at_every_locus() -> CallingLoopConfig {
         crate::calling::inference::CallingLoopConfig {
             exact_posterior_at_two_allele_sites: false,
             minor_alleles_together_at_multi_allele_sites: false,
             ..crate::calling::inference::CallingLoopConfig::DEFAULT
         }
-        .validate()
-        .expect("the shipped settings with the loop everywhere")
     }
 
     // -----------------------------------------------------------------
@@ -2773,7 +2769,7 @@ mod tests {
             },
             Arc::try_unwrap(a_segmentation(ground(false))).expect("one handle"),
             parameters,
-            RunnableCallingLoopConfig::default(),
+            CallingLoopConfig::default(),
             CandidateSelectionConfig::default(),
             MergeParameters::DEFAULT,
         )

@@ -18,11 +18,14 @@
 //! `doc/devel/ng/arch/locus_generation.md` (types & interfaces).
 
 pub mod pileup;
+mod singled_out;
 pub mod ssr;
 mod witness;
 
+pub use singled_out::SingledOutRead;
 /// The witness vocabulary, re-exported so no consumer's import path names the file it
 /// lives in (arch *Module home*).
+pub(crate) use singled_out::{SinglingOut, only_doubtful_chance};
 pub use witness::{LocusLen, ReadWitness, WitnessedLocusPositions};
 
 use crate::read::filtering::ReadFilterCounts;
@@ -224,20 +227,20 @@ impl SampleLocusObservations {
     /// floor and a *share* of its compared reads (`doc/devel/ng/spec/cohort_merge.md` §4.3).
     /// One pass over this record's sequences gives both.
     ///
-    /// **Both count the [`Complete`](ReadWitness::Complete) observations only, and that is
-    /// forced by what a partial's bases are.** A partial's `bases` cover only the stretch its
+    /// **On the generic path both count the [`Complete`](ReadWitness::Complete) observations
+    /// only, and that is forced by what a partial's bases are.** (At an STR locus a partial that
+    /// held one flank is compared over that end.) A partial's `bases` cover only the stretch its
     /// read witnessed, so comparing them against this locus's whole `reference_bases` would
     /// report a partial that saw less than the whole locus as non-reference — including a read
     /// that agreed with the reference over every base it actually saw. The census writer
     /// makes the same comparison over the same subset (`parameter_estimation/joint/census.rs`,
     /// `add_generic`), which is what [`SequenceObservation::matches_reference`] exists to keep
-    /// in one place. The cost is that a variant witnessed only by partial reads does not reach
-    /// the keep threshold. Scoring a partial needs a censored likelihood that does not exist
-    /// yet (`spec/locus_generation.md` §3), so this is where the line sits today.
+    /// in one place. The cost is that a generic variant witnessed only by partial reads does not
+    /// reach the keep threshold.
     ///
     /// **The denominator counts the same subset, because a share whose two halves count
-    /// different reads is not a share.** The partials are excluded because the numerator
-    /// cannot score them, and [`reads_without_observation`](Self::reads_without_observation)
+    /// different reads is not a share.** The partials left out are the ones the numerator
+    /// cannot compare, and [`reads_without_observation`](Self::reads_without_observation)
     /// is excluded because those reads showed nothing to compare. So at a locus where most
     /// reads are partial, the denominator is far below the number of reads that covered the
     /// ground, and the share is taken of what was actually scored. A rule taking the share of
@@ -246,11 +249,8 @@ impl SampleLocusObservations {
     /// **Both sums saturate, and it costs nothing here**: the consumer compares them against
     /// `min_alt_obs` (default 2) and against each other, so a total pinned at `u32::MAX` gives
     /// the same verdict as the true one, and reaching the cap needs four billion reads at one
-    /// locus. The generic pre-pass panics on the same sum instead
-    /// (`parameter_estimation/generic/depth_and_alt_reads.rs`) because its number is a
-    /// histogram key, where a wrapped count would be scored as a shallow site.
+    /// locus.
     ///
-    /// The pre-pass counts the numerator per site under the name `alt_reads`.
     /// *Non-reference read* is the spec's word (`spec/cohort_merge.md` §1.3); *alt* survives
     /// in `min_alt_obs`, which is production's parameter name.
     pub fn non_reference_and_compared_reads(&self) -> (u32, u32) {
@@ -646,6 +646,15 @@ pub struct SequenceObservation {
     /// Empty on the STR path, which does not phase and does not need to: an STR locus is one
     /// record, so [`ReadWitness`] already says whether a read spanned it.
     pub chain_ids: Vec<ChainId>,
+    /// **The reads that the pooled numbers do not describe** ([`SingledOutRead`]; psp 1.9), in
+    /// increasing [`read`](SingledOutRead::read): those with a chance above one in a thousand of
+    /// having been placed here from another copy, each with that chance, and those of a class
+    /// other than the commonest, each with its class. Read where the cohort merge follows a read
+    /// across several records ([`Self::ln_placed_of`], [`Self::class_of`]).
+    ///
+    /// Empty wherever [`Self::lists_singled_out_reads`] is false: on the STR path, on a partial
+    /// witness, and on an observation of one read, whose sums are that read's own.
+    pub singled_out: Box<[SingledOutRead]>,
     /// **The flank bases these reads' deletion took beside an STR segment** — part of the
     /// identity, since the same spelling of the repeat with and without a flank base missing
     /// is two sequences. [`FlankDeletion::NONE`] everywhere but on an STR segment's complete
@@ -683,16 +692,6 @@ pub struct SequenceObservation {
     /// §12). Counted in the walk (`pileup::shared_differences`), because only the walk sees
     /// every read's differences.
     pub shared_differences: Box<[u32]>,
-    /// **Which of [`shared_differences`](Self::shared_differences) each read pair of this
-    /// observation carries**: one entry per read pair, bit `i` set when the pair shows the shared
-    /// substitution at the list's position `i` (32 bits, [`MAX_SHARED_DIFFERENCES`]). A pair
-    /// carrying none is a zero, so the list's length is the observation's count of read pairs.
-    ///
-    /// **Empty wherever the list is**, and on a pair counted at an earlier observation of the
-    /// same bases (a pair is listed once per locus). Filled in the walk with the list; the
-    /// share-of-pairs rule (`impl_plan/read_stray_fingerprint.md`, "the share rule") reads it
-    /// once every record exists, against the positions no record covers. Format 1.7.
-    pub shared_difference_masks: Box<[u32]>,
 }
 
 /// How far from a locus, in bases, a difference two of its variant read pairs share is looked
@@ -884,11 +883,9 @@ impl SequenceObservation {
     /// dependency this predicate carries rather than enforces, and it would be silent if
     /// it broke.
     ///
-    /// **What still belongs to a model is which observations to ask about.** The generic
-    /// pre-pass decides what counts as an alternative read for its fit — the subset, the
-    /// depth cap, the read-group grain (`parameter_estimation/generic/depth_and_alt_reads.rs`,
-    /// `arch/parameter_prepass_generic.md` §2.3) — and this predicate does not touch any
-    /// of that. It answers one question about one observation.
+    /// **What still belongs to a model is which observations to ask about**: the subset, the
+    /// depth cap, the read-group grain. This predicate does not touch any of that. It answers
+    /// one question about one observation.
     ///
     /// **`reference_bases` must cover the same stretch these `bases` do.** For a
     /// [`Complete`](ReadWitness::Complete) observation that is the whole locus's
@@ -901,7 +898,7 @@ impl SequenceObservation {
     ///
     /// **The one-base case is settled here rather than in `memcmp`.** The generic mint writes
     /// one record per covered base, so on the tomato panel a record's reference is one byte
-    /// long (`examples/ng_cohort_merge_real_cost.rs` reports 1.00 bases a record over 63
+    /// long (measured: 1.00 bases a record over 63
     /// accessions), and slice equality on `[u8]` reaches `memcmp` through a call whatever the
     /// length. Naming the one-byte shape lets the compiler compare two bytes in place; every
     /// other length falls through to the same slice equality as before.
@@ -1570,6 +1567,16 @@ impl GeneratorSet {
         self.generic.counts()
     }
 
+    /// Times the generic generator left a read out because an indel of its own would have made a
+    /// record too wide to walk; zero where no such generator counts.
+    #[must_use]
+    pub fn reads_left_out_as_too_wide(&self) -> u64 {
+        match self.generic_counts() {
+            Some(GeneratorCounts::Pileup(counts)) => counts.reads_left_out_as_too_wide,
+            _ => 0,
+        }
+    }
+
     /// **Why this sample's reads were dropped, per read group, summed over every generator of
     /// the set** — spec §8's finish-time tally, which a run reports.
     ///
@@ -1787,8 +1794,7 @@ struct CensusOnlyRegions {
 
 impl<T> SampleLocusObservationsIterator<T> {
     /// `regions` is the typed-region stream, `reads` the sample's reads, `generators` the set
-    /// the dispatcher routes to (spec §6). (No `LocusConfig` yet — it lands when it has a
-    /// field; an empty one would be a dormant lever.)
+    /// the dispatcher routes to (spec §6).
     pub fn new(regions: T, reads: SampleReads, generators: GeneratorSet) -> Self {
         Self {
             regions,
@@ -1953,9 +1959,7 @@ impl<T> Drop for SampleLocusObservationsIterator<T> {
     /// leaving as an absence** (owner-facing decision, 2026-07-30). Observing the
     /// tally after the drop needs a second handle onto the same files;
     /// `SampleReads` is deliberately not `Clone` and does not expose them, so the
-    /// test costs a widening of that type — the shape is
-    /// `read::input::open_bam::tests::a_stream_outliving_every_other_handle_still_banks_its_reader_and_tally`,
-    /// one layer down, where the handle exists. Deleting this impl fails no test;
+    /// test costs a widening of that type. Deleting this impl fails no test;
     /// it is a defence, not a checked invariant, and it is cheap because the
     /// replacement set allocates nothing.
     fn drop(&mut self) {
@@ -2000,7 +2004,7 @@ mod tests {
             misplacement: crate::types::MisplacementSums::NONE,
             classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
-            shared_difference_masks: Box::default(),
+            singled_out: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: Box::from(bases),
@@ -2483,7 +2487,7 @@ mod tests {
                 misplacement: crate::types::MisplacementSums::NONE,
                 classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
-                shared_difference_masks: Box::default(),
+                singled_out: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: Box::from(&b"T"[..]),
@@ -2546,7 +2550,7 @@ mod tests {
             misplacement: crate::types::MisplacementSums::NONE,
             classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
-            shared_difference_masks: Box::default(),
+            singled_out: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: Box::from(&b"ATATAT"[..]),
@@ -2751,10 +2755,10 @@ mod tests {
     /// **It had no test, and it is load-bearing in two directions.** Letting partials in would
     /// build loci nobody varied at, because a partial's shorter bases compared against the
     /// locus's whole reference read as non-reference whatever the read saw
-    /// (`doc/devel/ng/spec/read_likelihoods.md` §5.4.2). And the same section says the rule
-    /// **must** change on the repeat path, where a sample carrying an allele too long for a
-    /// read to span shows no complete observation at all and is read as quiet — so this is the
-    /// line that moves when that lands, and it should move deliberately.
+    /// (`doc/devel/ng/spec/read_likelihoods.md` §5.4.2). And the rule differs on the repeat
+    /// path, where a sample carrying an allele too long for a read to span shows no complete
+    /// observation at all: there a partial read is compared over the end it anchored. This test
+    /// holds the generic path's half.
     ///
     /// The fixture: eight reads matching the reference and one showing something else, all
     /// nine of them partial, beside three complete reference reads. The answer counts the

@@ -34,7 +34,7 @@ use crate::calling::evidence_shaping::{
     GenericEvidenceScratch, SsrEvidenceScratch, shape_generic_locus, shape_ssr_bundle_locus,
     shape_ssr_locus,
 };
-use crate::calling::inference::{LocusGenotyper, RunnableCallingLoopConfig};
+use crate::calling::inference::{CallingLoopConfig, LocusGenotyper};
 use crate::calling::run_parameters::RunParameters;
 use crate::calling::{
     CallingScratch, FrozenParameters, LocusInference, ReferenceBesideLocus, SsrLocusShape,
@@ -264,7 +264,7 @@ impl Default for CallingSettings {
 /// read-only state every sample's walk and every call reads (spec §5.1).
 ///
 /// **The open files are the memory bill.** A measured 11 to 15 MiB of live heap **per open
-/// alignment file** (slope 12.0 MiB a file, `examples/dhat_ng_open_files.rs`), so a sample
+/// alignment file** (slope 12.0 MiB a file), so a sample
 /// sequenced across four lanes costs four times that. Spec §5.1's figures — 0.9 GB at 63
 /// samples, 15 GB at a thousand — are at one file a sample; multiply by the mean file count.
 /// When that bill does not fit, the answer is psp mode and the failure must say so.
@@ -296,9 +296,8 @@ pub struct AlignedFilesVariantCaller {
     segmentation: Arc<Segmentation>,
     /// Every number the pre-pass fitted, frozen for the run.
     parameters: RunParameters,
-    /// How the calling loop runs — already validated, because
-    /// [`RunnableCallingLoopConfig`] is the only shape a checked configuration takes.
-    calling_loop_config: RunnableCallingLoopConfig,
+    /// How the calling loop runs.
+    calling_loop_config: CallingLoopConfig,
     /// Which alleles a locus is called over.
     candidate_selection: CandidateSelectionConfig,
     /// What the merge admits and how wide a locus it will build.
@@ -329,7 +328,7 @@ impl AlignedFilesVariantCaller {
         alignments: AlignmentInputs<'_>,
         segmentation: Segmentation,
         parameters: RunParameters,
-        calling_loop_config: RunnableCallingLoopConfig,
+        calling_loop_config: CallingLoopConfig,
         candidate_selection: CandidateSelectionConfig,
         merge_parameters: MergeParameters,
     ) -> Result<Self, RunError> {
@@ -651,14 +650,7 @@ impl AlignedFilesVariantCaller {
         // `call_locus` runs before it reads anything.
         let mut shaping = GenericEvidenceScratch::default();
         let mut tract_shaping = SsrEvidenceScratch::default();
-        // The discovery pre-pass is a *selection* pass (research doc
-        // tract_genotype_accuracy_2026-09-03 §6.5), so the loop configuration's discovery
-        // setting is honoured by handing selection its bar — on by default; `None`, where a
-        // run switched discovery off, runs no pre-pass.
-        let tract_selection = SsrSelectionConfig {
-            discovery: calling_loop_config.discovery.pre_pass_bar(),
-            ..SsrSelectionConfig::at_ploidy(frozen.ploidy())
-        };
+        let tract_selection = SsrSelectionConfig::at_ploidy(frozen.ploidy());
         let mut scratch: CallingScratch<S> = CallingScratch::default();
         let mut called_loci = Vec::new();
         let mut loci_too_wide_to_assemble = Vec::new();
@@ -888,7 +880,7 @@ pub(crate) struct CohortCallingInputs<'a> {
     /// The model's numbers. Frozen once, at the top of the loop.
     pub parameters: &'a RunParameters,
     /// How long a locus's calling loop may run and how it decides it has settled.
-    pub calling_loop_config: &'a RunnableCallingLoopConfig,
+    pub calling_loop_config: &'a CallingLoopConfig,
     /// Which alleles a locus is called over.
     pub candidate_selection: &'a CandidateSelectionConfig,
     /// **Handed over rather than borrowed, and it is one accessor for the whole run.** A record
@@ -941,7 +933,7 @@ struct LocusCallingContext<'a, G> {
     candidate_selection: &'a CandidateSelectionConfig,
     /// The repeat-tract selection, at the run's ploidy and with the loop's discovery bar.
     tract_selection: SsrSelectionConfig,
-    calling_loop_config: &'a RunnableCallingLoopConfig,
+    calling_loop_config: &'a CallingLoopConfig,
     /// Read off the cache rather than passed beside it — see [`split_the_inputs`].
     run_sample_count: usize,
     /// The one accessor the records' padding bases and flanks are read through.
@@ -985,14 +977,7 @@ fn split_the_inputs<'a, G, Source>(
         cache.explaining_drops(regions.clone());
     }
     let frozen = parameters.view();
-    // The discovery pre-pass is a *selection* pass (research doc
-    // tract_genotype_accuracy_2026-09-03 §6.5), so the loop configuration's discovery setting is
-    // honoured by handing selection its bar — `None`, the shipped default, runs no pre-pass and
-    // selects byte-identically. Same as `call_cohort`.
-    let tract_selection = SsrSelectionConfig {
-        discovery: calling_loop_config.discovery.pre_pass_bar(),
-        ..SsrSelectionConfig::at_ploidy(frozen.ploidy())
-    };
+    let tract_selection = SsrSelectionConfig::at_ploidy(frozen.ploidy());
     let context = LocusCallingContext {
         genotyper,
         explain,
@@ -1524,7 +1509,7 @@ fn call_one_cohort_locus<S, G, R>(
     parameters: &FrozenParameters<'_>,
     candidate_selection: &CandidateSelectionConfig,
     tract_selection: &SsrSelectionConfig,
-    calling_loop_config: &RunnableCallingLoopConfig,
+    calling_loop_config: &CallingLoopConfig,
     run_sample_count: usize,
     shaping: &mut GenericEvidenceScratch,
     tract_shaping: &mut SsrEvidenceScratch,
@@ -1694,7 +1679,7 @@ fn call_one_ssr_locus<S, G, R>(
     detail: &SsrDetail,
     parameters: &FrozenParameters<'_>,
     tract_selection: &SsrSelectionConfig,
-    calling_loop_config: &RunnableCallingLoopConfig,
+    calling_loop_config: &CallingLoopConfig,
     run_sample_count: usize,
     tract_shaping: &mut SsrEvidenceScratch,
     tracts: &mut TractOutcomes,
@@ -1791,7 +1776,7 @@ fn call_one_ssr_bundle_locus<S, G, R>(
     detail: &SsrBundleDetail,
     parameters: &FrozenParameters<'_>,
     tract_selection: &SsrSelectionConfig,
-    calling_loop_config: &RunnableCallingLoopConfig,
+    calling_loop_config: &CallingLoopConfig,
     run_sample_count: usize,
     tract_shaping: &mut SsrEvidenceScratch,
     tracts: &mut TractOutcomes,
@@ -1894,7 +1879,7 @@ fn call_one_generic_locus<S, G, R>(
     reference_beside: ReferenceBesideLocus<'_>,
     parameters: &FrozenParameters<'_>,
     candidate_selection: &CandidateSelectionConfig,
-    calling_loop_config: &RunnableCallingLoopConfig,
+    calling_loop_config: &CallingLoopConfig,
     run_sample_count: usize,
     shaping: &mut GenericEvidenceScratch,
     scratch: &mut CallingScratch<S>,
@@ -1972,7 +1957,7 @@ struct RunReadyToWalk {
     /// One per sample, in the run's sample order.
     walkers: Vec<RunWalker>,
     parameters: RunParameters,
-    calling_loop_config: RunnableCallingLoopConfig,
+    calling_loop_config: CallingLoopConfig,
     candidate_selection: CandidateSelectionConfig,
     assembly_check: AssemblyCheckOutcome,
 }
@@ -2043,8 +2028,7 @@ pub struct CalledCohort {
     ///
     /// The yardstick half of the hidden-duplication filter's input: the per-locus pairs say what
     /// a sample's depth *was* around a locus, and this says what one copy's depth looks like in
-    /// that sample, so the filter divides one by the other. **Nothing reads it yet** — the filter
-    /// is built on its own plan — and it is carried here rather than dropped because the
+    /// that sample, so the filter divides one by the other. It is carried here because the
     /// accumulators stop existing when the merge returns its sources, and nothing downstream can
     /// recompute them without a second pass over the reads.
     pub window_coverage_histograms: Vec<SampleHistogram>,
@@ -2401,7 +2385,7 @@ pub(super) fn refuse_parameters_assembled_for_another_cohort(
 /// parameters hold more than one group, and the ploidy is not two.
 pub(super) fn refuse_a_split_cohort_that_is_not_diploid(
     parameters: &RunParameters,
-    calling_loop_config: &RunnableCallingLoopConfig,
+    calling_loop_config: &CallingLoopConfig,
 ) -> Result<(), RunError> {
     let membership = parameters.group_membership();
     let ploidy = parameters.ploidy().get();
@@ -2853,13 +2837,11 @@ mod tests {
         }
     }
 
-    fn unusual_calling_loop_config() -> RunnableCallingLoopConfig {
+    fn unusual_calling_loop_config() -> CallingLoopConfig {
         CallingLoopConfig {
             max_passes: NonZeroU32::new(11).expect("not zero"),
             ..CallingLoopConfig::DEFAULT
         }
-        .validate()
-        .expect("eleven passes is a runnable setting")
     }
 
     /// Open a caller over the given BAM paths, with every setting deliberately unlike its
@@ -3015,10 +2997,7 @@ mod tests {
             CandidateSelectionConfig::DEFAULT
         );
         assert_ne!(unusual_merge_parameters(), MergeParameters::DEFAULT);
-        assert_ne!(
-            unusual_calling_loop_config(),
-            RunnableCallingLoopConfig::default(),
-        );
+        assert_ne!(unusual_calling_loop_config(), CallingLoopConfig::default(),);
     }
 
     /// **Locus-generator settings the walk could not use are refused at the door, before a
@@ -3176,7 +3155,7 @@ mod construction_checks {
             // check has its own fixtures below.
             segmentation_built_on(verified.md5.unwrap_or([7; 16])),
             parameters,
-            RunnableCallingLoopConfig::default(),
+            CallingLoopConfig::default(),
             CandidateSelectionConfig::DEFAULT,
             MergeParameters::DEFAULT,
         )
@@ -3216,7 +3195,7 @@ mod construction_checks {
             "a diploid split cohort is what the grouped exact posterior is written for"
         );
 
-        let shipped = RunnableCallingLoopConfig::default();
+        let shipped = CallingLoopConfig::default();
         let error = refuse_a_split_cohort_that_is_not_diploid(&split_at(4), &shipped)
             .expect_err("the grouped exact posterior is written for diploids");
         assert!(
@@ -3238,9 +3217,7 @@ mod construction_checks {
         let multi_allele_only = CallingLoopConfig {
             exact_posterior_at_two_allele_sites: false,
             ..CallingLoopConfig::DEFAULT
-        }
-        .validate()
-        .expect("a configuration this caller runs");
+        };
         assert!(
             refuse_a_split_cohort_that_is_not_diploid(&split_at(4), &multi_allele_only).is_err(),
             "the exact posterior at sites of three or more alleles is diploid-only in a split \
@@ -3251,9 +3228,7 @@ mod construction_checks {
             exact_posterior_at_two_allele_sites: false,
             minor_alleles_together_at_multi_allele_sites: false,
             ..CallingLoopConfig::DEFAULT
-        }
-        .validate()
-        .expect("a configuration this caller runs");
+        };
         assert!(
             refuse_a_split_cohort_that_is_not_diploid(&split_at(4), &loop_only).is_ok(),
             "with the exact posterior off, the loop calls a split cohort at any ploidy"
@@ -3446,7 +3421,7 @@ mod construction_checks {
     /// **It was one term until the merge was driven over walkers**, and that was wrong in the
     /// unsafe direction: 63 samples over 63 files were budgeted 158 and the walking run held
     /// 253, so a run could pass this check and die at `EMFILE` — the failure it exists to
-    /// prevent (`examples/ng_open_cohort_descriptors.rs`).
+    /// prevent.
     #[test]
     fn the_descriptor_count_grows_with_files_and_with_samples_separately() {
         assert_eq!(
@@ -3775,7 +3750,7 @@ mod checks_that_needed_their_own_fixtures {
             },
             segmentation_built_on(with_checksums.md5.unwrap_or([7; 16])),
             parameters,
-            RunnableCallingLoopConfig::default(),
+            CallingLoopConfig::default(),
             CandidateSelectionConfig::DEFAULT,
             MergeParameters::DEFAULT,
         )
@@ -4072,7 +4047,7 @@ mod checks_that_needed_their_own_fixtures {
             },
             segmentation_built_on(of_another),
             parameters_for(&read_groups),
-            RunnableCallingLoopConfig::default(),
+            CallingLoopConfig::default(),
             CandidateSelectionConfig::DEFAULT,
             MergeParameters::DEFAULT,
         )
@@ -4115,7 +4090,7 @@ mod checks_that_needed_their_own_fixtures {
             },
             segmentation_built_on([0xab; 16]),
             parameters_for(&read_groups),
-            RunnableCallingLoopConfig::default(),
+            CallingLoopConfig::default(),
             CandidateSelectionConfig::DEFAULT,
             MergeParameters::DEFAULT,
         )
@@ -4142,7 +4117,7 @@ mod checks_that_needed_their_own_fixtures {
             },
             segmentation_built_on([7; 16]),
             parameters_for(&read_groups),
-            RunnableCallingLoopConfig::default(),
+            CallingLoopConfig::default(),
             CandidateSelectionConfig::DEFAULT,
             MergeParameters::DEFAULT,
         )
@@ -4316,10 +4291,8 @@ mod the_merge_over_walkers {
 
     /// The calling-loop settings this caller ships, checked once so the fixtures below need
     /// not repeat the validation.
-    pub(super) fn shipped_calling_loop() -> RunnableCallingLoopConfig {
+    pub(super) fn shipped_calling_loop() -> CallingLoopConfig {
         CallingLoopConfig::DEFAULT
-            .validate()
-            .expect("the shipped calling-loop settings are runnable")
     }
 
     /// The same, with the settings the *calls* are made under named — for the tests that ask
@@ -4329,7 +4302,7 @@ mod the_merge_over_walkers {
         paths: &[PathBuf],
         reference: &OpenReference,
         candidate_selection: CandidateSelectionConfig,
-        calling_loop: RunnableCallingLoopConfig,
+        calling_loop: CallingLoopConfig,
     ) -> AlignedFilesVariantCaller {
         open_over_with_settings(
             paths,
@@ -4372,7 +4345,7 @@ mod the_merge_over_walkers {
         merge: MergeParameters,
         locus_generator_settings: PileupGeneratorConfig,
         candidate_selection: CandidateSelectionConfig,
-        calling_loop: RunnableCallingLoopConfig,
+        calling_loop: CallingLoopConfig,
         inbreeding: &DeclaredInbreeding,
     ) -> AlignedFilesVariantCaller {
         let read_groups = build_read_groups(paths).expect("the fixtures declare read groups");
@@ -4670,7 +4643,7 @@ mod the_merge_over_walkers {
             },
             segmentation_built_on([7; 16]),
             parameters,
-            CallingLoopConfig::DEFAULT.validate().expect("runnable"),
+            CallingLoopConfig::DEFAULT,
             CandidateSelectionConfig::DEFAULT,
             MergeParameters::DEFAULT,
         )
@@ -5055,7 +5028,7 @@ mod what_the_fixtures_above_could_not_distinguish {
             },
             segmentation,
             parameters,
-            CallingLoopConfig::DEFAULT.validate().expect("runnable"),
+            CallingLoopConfig::DEFAULT,
             CandidateSelectionConfig::DEFAULT,
             MergeParameters::DEFAULT,
         )
@@ -5101,7 +5074,7 @@ mod what_the_fixtures_above_could_not_distinguish {
             },
             super::tests::segmentation_built_on([7; 16]),
             parameters,
-            CallingLoopConfig::DEFAULT.validate().expect("runnable"),
+            CallingLoopConfig::DEFAULT,
             CandidateSelectionConfig::DEFAULT,
             MergeParameters::DEFAULT,
         )
@@ -5555,9 +5528,7 @@ mod calling_joined_to_the_merge {
             CallingLoopConfig {
                 exact_posterior_at_two_allele_sites: false,
                 ..CallingLoopConfig::DEFAULT
-            }
-            .validate()
-            .expect("the shipped settings with the loop everywhere"),
+            },
         )
         .call_cohort(&the_shipped_genotyper())
         .expect("calls");
@@ -5569,9 +5540,7 @@ mod calling_joined_to_the_merge {
                 max_passes: NonZeroU32::new(1).expect("not zero"),
                 exact_posterior_at_two_allele_sites: false,
                 ..CallingLoopConfig::DEFAULT
-            }
-            .validate()
-            .expect("one pass is a runnable setting"),
+            },
         )
         .call_cohort(&the_shipped_genotyper())
         .expect("calls");
@@ -6204,7 +6173,7 @@ mod a_locus_nobody_can_be_called_at {
     /// so a guard written `<= 1` rather than `== 0` would drop **every** locus of a
     /// single-sample run and hand back an empty output with a count beside it. A single sample
     /// is the thinnest end of the range this caller commits to
-    /// (`doc/devel/ng/spec/design_principles.md` §0) and the one no other fixture in this file
+    /// (`doc/devel/specs/design_principles.md` §0) and the one no other fixture in this file
     /// exercises.
     #[test]
     fn a_cohort_of_one_sample_is_called() {
@@ -6722,7 +6691,7 @@ mod records_handed_over_as_the_run_finishes_them {
     }
 
     /// **A cohort of one sample writes its records**, which is the end of the range the caller
-    /// commits to (`doc/devel/ng/spec/design_principles.md` §0) and the shape most likely to
+    /// commits to (`doc/devel/specs/design_principles.md` §0) and the shape most likely to
     /// have a guard written `<= 1` where it meant `== 0`.
     #[test]
     fn a_cohort_of_one_sample_writes_its_records() {
@@ -7113,10 +7082,9 @@ mod records_handed_over_as_the_run_finishes_them {
     /// The analysed ground E2 calls over: an ordinary stretch, a repeat tract, an ordinary
     /// stretch — so ordinary sites and a tract are interleaved, as the plan's oracle asks.
     ///
-    /// The tract routes to an unfilled generator slot and is charged to *not built yet*
-    /// (every E2 read lies inside the first stretch), which is exactly what a run over
-    /// tract-bearing ground does today; what the fixture pins is that the routing and the
-    /// accounting are identical at every thread count, not that a tract is called.
+    /// The tract goes to the tract generator, which finds no read there: every E2 read lies
+    /// inside the first stretch. What the fixture pins is that the routing and the accounting
+    /// are identical at every thread count, not that a tract is called.
     fn ground_with_a_tract_interleaved() -> Segmentation {
         use crate::region_typing::segment_criteria::SsrSegment;
         use crate::region_typing::{GenomeRegions, RegionKind, TypedRegion};
@@ -7423,9 +7391,7 @@ mod records_handed_over_as_the_run_finishes_them {
         //
         // **The second number was 1 until the tract slot was filled** (C2, 2026-09-02): the
         // fixture's tract was a region whose generator did not exist, and is now a region with
-        // one. What the run cannot do with the *locus* it builds there is a different count —
-        // `tract_loci_set_aside` below — and keeping the two apart is the point: one says
-        // ground nobody looked at, the other says loci nobody scored.
+        // one.
         assert_eq!(
             baseline
                 .walk

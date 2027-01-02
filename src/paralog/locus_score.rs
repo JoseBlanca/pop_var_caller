@@ -731,6 +731,14 @@ fn h2_log_likelihood(usable: &[UsableSample], precompute: &ParalogScorePrecomput
 /// duplication nobody carries is exactly a real variant, and every real variant would be half
 /// explained by it. So each point leaves out the case of no carrier, and is divided by the
 /// probability of having one.
+///
+/// **A ratio below about −35 is rounding, not evidence.** The case of no carrier is left out by
+/// taking one minus its share of the point. Where that share is 1 to every digit an `f64` keeps,
+/// what is left is rounding, about 1e-16, whose logarithm is about −37. Six GIAB samples all
+/// `1/1` gave −37.3 where adding the same terms without the subtraction gives −111, and the
+/// number changes with the order of the samples. Between −24 and −34 the order moved it by
+/// 0.0001 to 0.015. No call and no filter changes: the probability of a duplication is written
+/// as 0 either way (`doc/devel/reports/reviews/bug_hunt_by_running_2027-01.md`, finding 6).
 fn polymorphic_duplication_log_likelihood(
     usable: &[UsableSample],
     precompute: &ParalogScorePrecompute,
@@ -1969,5 +1977,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// **A product too small to be a number has its own logarithm all the same**: 16 samples of 1e-30
+    /// each, beside 16 whose product is an ordinary number.
+    #[test]
+    fn the_logarithm_of_a_product_is_right_where_the_product_is_not_a_number() {
+        let [small, usual] = log_products(20, |_| [1e-30, 0.5]);
+        assert!((small - 20.0 * float::ln(1e-30)).abs() < 1e-9, "{small}");
+        assert!((usual - 20.0 * float::ln(0.5)).abs() < 1e-9, "{usual}");
     }
 }

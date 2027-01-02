@@ -30,8 +30,8 @@
 //!    carries. "Carries" is one test throughout: the reads that show the substitution at
 //!    [`INTERIOR_MARGIN`] bases or more from both their ends (those cannot be ends cut short),
 //!    put to the look-ahead's own one-column test
-//!    ([`column_calls_variant`](super::misplacement::column_calls_variant)) on the column's
-//!    depth. An indel is carried by the same test on the reads that write it with a gap.
+//!    ([`column_calls_variant`]) on the column's depth. An indel is carried by the same test on
+//!    the reads that write it with a gap.
 //! 4. **What is done.** An end that fits an indel has two or more readings: as the aligner
 //!    wrote it, and one for each indel it fits. **The sample's other reads weigh them**: a
 //!    reading made of variants the sample carries stands above one that needs a variant a
@@ -497,6 +497,7 @@ impl IndelReadEnds {
             .is_none_or(|(first, last)| anchor >= first && last_deleted <= last)
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn counts(&self) -> RereadCounts {
         self.counts
@@ -609,6 +610,7 @@ impl IndelReadEnds {
     }
 
     /// Judge a read the look-ahead released, and queue it in start order.
+    #[cfg(test)]
     pub fn take<R: RawRefSeq + ?Sized>(&mut self, mut read: PreparedRead, reference: &R) {
         let original_start = read.alignment_start;
         self.judge(&mut read, reference);

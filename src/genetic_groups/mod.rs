@@ -958,86 +958,40 @@ mod tests {
         #[test]
         fn dosages_and_the_counts_of_markers_are_the_ones_worked_by_hand() {
             let mut table = MarkerLikelihoods::new(4);
-            table.push(0.3, &[[1.0; 3], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 0.5]]);
+            table.push(
+                0.3,
+                &[[1.0; 3], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 0.5]],
+            );
             let mut dosages = [0.0; 4];
             table.dosages(0, &mut dosages);
-            let want = [0.6, 1.0, 0.42 / 0.91, (0.42 + 2.0 * 0.5 * 0.09) / (0.49 + 0.42 + 0.5 * 0.09)];
+            let want = [
+                0.6,
+                1.0,
+                0.42 / 0.91,
+                (0.42 + 2.0 * 0.5 * 0.09) / (0.49 + 0.42 + 0.5 * 0.09),
+            ];
             for (got, want) in dosages.iter().zip(want) {
                 assert!((got - want).abs() < 1e-12, "{dosages:?} against {want}");
             }
             assert_eq!(table.markers_with_reads(), [0, 1, 1, 1]);
-            table.push(0.3, &[[1.0, 0.5004, 0.0], [1.0, 0.25, 0.0], [1.0, 0.5, 0.0], [0.2, 0.2, 0.2]]);
+            table.push(
+                0.3,
+                &[
+                    [1.0, 0.5004, 0.0],
+                    [1.0, 0.25, 0.0],
+                    [1.0, 0.5, 0.0],
+                    [0.2, 0.2, 0.2],
+                ],
+            );
             assert_eq!(table.markers_informative_about_inbreeding(), [0, 2, 1, 1]);
         }
     }
 }
 
 #[cfg(test)]
-mod separation_probe {
+mod sample_order {
     use super::tests::drawn_cohort;
     use super::*;
-
-    #[test]
-    #[ignore = "a measurement, printed"]
-    fn pair_fst_against_break_even() {
-        for &(sizes, depth) in &[
-            (&[16_usize, 16, 16][..], 3.0),
-            (&[16, 16, 16][..], 10.0),
-            (&[50, 50, 50][..], 3.0),
-            (&[5, 5, 5][..], 3.0),
-        ] {
-            for fst in [0.0, 0.01, 0.02, 0.05, 0.10, 0.25] {
-                let (table, truth) = drawn_cohort(sizes, fst, depth, 5000, 21);
-                let start: Vec<Option<usize>> = truth.iter().map(|&g| Some(g)).collect();
-                let fit = admixture::fit_admixture(&table, &start, sizes.len(), 500, 1e-6);
-                let pairs = separation::group_pairs(&table, &fit.shares, &fit.frequencies, 3);
-                let full = fit_genetic_groups(&table, &GroupFitConfig::default());
-                println!(
-                    "sizes {sizes:?} depth {depth} fst {fst}: {} | fitted groups {} merged {}",
-                    pairs
-                        .iter()
-                        .map(|p| format!("{:.3}/{:.3}", p.fst, p.break_even))
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                    full.group_count(),
-                    full.merged
-                );
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod margin_probe {
-    use super::tests::drawn_cohort;
-    use super::*;
-
-    #[test]
-    #[ignore = "a measurement, printed"]
-    fn groups_invented_without_structure() {
-        for &n in &[10_usize, 15, 20, 30, 48] {
-            for margin in [1.5, 1.0] {
-                let config = GroupFitConfig {
-                    noise_margin: margin,
-                    ..GroupFitConfig::default()
-                };
-                let (mut axes_found, mut kept) = (0, 0);
-                for seed in 0..20 {
-                    let (table, _) = drawn_cohort(&[n], 0.0, 3.0, 2000, 100 + seed);
-                    let fit = fit_genetic_groups(&table, &config);
-                    if fit.axes.as_ref().is_some_and(|a| a.kept() > 0) {
-                        axes_found += 1;
-                    }
-                    if fit.group_count() > 1 {
-                        kept += 1;
-                    }
-                }
-                println!(
-                    "n {n} margin {margin}: axes in {axes_found}/20, groups kept in {kept}/20"
-                );
-            }
-        }
-    }
 
     /// The fit of `table` with its samples listed in `order`.
     fn fitted_in_order(table: &MarkerLikelihoods, order: &[usize]) -> GroupFit {
@@ -1159,5 +1113,41 @@ mod margin_probe {
             "each sample's row, group by group"
         );
         assert_eq!(a.fst_between_groups(), b.fst_between_groups());
+    }
+
+    /// **The closest two groups are the ones merged, and only they.** 48 samples in three groups
+    /// of 16; at 5,000 markers every group is 0.02 apart, and at 600 more the third is 0.25 from
+    /// the other two, which are alike there.
+    #[test]
+    fn two_groups_too_alike_are_merged_and_the_third_is_kept() {
+        let (alike, _) = drawn_cohort(&[16, 16, 16], 0.02, 3.0, 5_000, 21);
+        let (distant, truth) = drawn_cohort(&[32, 16], 0.25, 3.0, 600, 22);
+        let mut table = MarkerLikelihoods::new(48);
+        for part in [&alike, &distant] {
+            for marker in 0..part.markers() {
+                table.push(part.pooled(marker), part.of_marker(marker));
+            }
+        }
+        // Three groups to start from, whatever the noise: the merging is what is asked about.
+        let config = GroupFitConfig {
+            max_axes: 2,
+            noise_margin: 0.1,
+            ..GroupFitConfig::default()
+        };
+        let fit = fit_genetic_groups(&table, &config);
+        assert_eq!((fit.group_count(), fit.merged), (2, 1), "{:?}", fit.pairs);
+        let membership = fit.membership().expect("two groups");
+        let in_first = |i: usize| membership.shares_of(i)[0] > 0.5;
+        for i in 0..48 {
+            assert_eq!(in_first(i) == in_first(0), truth[i] == truth[0], "{i}");
+        }
+    }
+
+    /// **Groups are numbered from the lowest total frequency up**: 0.3, 0.9 and 0.6 over two
+    /// markers.
+    #[test]
+    fn groups_are_numbered_by_their_frequencies_lowest_first() {
+        let frequencies = [0.1, 0.5, 0.4, 0.2, 0.4, 0.2];
+        assert_eq!(order_by_frequencies(&frequencies, 3), [0, 2, 1]);
     }
 }

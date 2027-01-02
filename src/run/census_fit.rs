@@ -39,7 +39,6 @@ use crate::calling::parameters_file::{
 use crate::calling::run_parameters::RunParameters;
 use crate::genetic_groups::{GroupFit, GroupMembership, GroupOutcome};
 use crate::misread_context::MisreadTable;
-use crate::parameter_estimation::calibration::MintedReadErrors;
 use crate::parameter_estimation::joint::census::{
     CensusError, CohortCensusEvidence, RecordingTerms,
 };
@@ -479,42 +478,8 @@ pub fn parameters_from_the_fit(
         }
     }
 
-    // **What each library's own base qualities claimed**, which every census carries beside who
-    // its read groups are. A calibration is fitted from this and the measured rate together;
-    // `assemble` refuses one without the other, and says why.
-    //
-    // **A read group nothing scored gets empty totals**, which is what they are: the census sums
-    // them at ordinary positions only (`calibration::minted_error_by_read_group`), so a sample whose
-    // walk wrote repeat-tract sections and no ordinary one has none, while the fit still lists its
-    // read group with a defaulted rate from no observation. Empty totals have no mean, and
-    // `ReadGroupCalibration::from_fitted_rate` gives such a library the defaulted multiplier of
-    // one. Until 2026-10-06 a cohort holding such a sample stopped here with a panic. **Only such a
-    // read group**: a fitted rate with no totals behind it is a lost read-group axis, and
-    // `RunParameters::assemble` still refuses it.
-    let census_totals: BTreeMap<ReadGroupId, MintedReadErrors> = cohort
-        .samples()
-        .iter()
-        .flat_map(|sample| {
-            sample
-                .minted_read_errors()
-                .iter()
-                .map(|(group, totals)| (*group, *totals))
-        })
-        .collect();
-    let minted_by_read_group: BTreeMap<ReadGroupId, MintedReadErrors> = error_rate_by_read_group
-        .iter()
-        .filter_map(|(group, rate)| match census_totals.get(group) {
-            Some(totals) => Some((*group, *totals)),
-            None if rate.provenance == Provenance::Defaulted && rate.observations == 0 => {
-                Some((*group, MintedReadErrors::default()))
-            }
-            None => None,
-        })
-        .collect();
-
     RunParameters::assemble(
         &error_rate_by_read_group,
-        &minted_by_read_group,
         &contamination_by_read_group,
         batching,
         inbreeding.iter().map(|estimate| estimate.value).collect(),
@@ -1203,16 +1168,6 @@ mod writing_the_parameters_file {
     //! **`parameter_prepass_runs.md` plan step C5**: the fit's numbers, assembled and written as
     //! the file a calling run takes.
     //!
-    //! # What made this run at all
-    //!
-    //! `RunParameters::assemble` refuses a read group that has a fitted error rate and no minted
-    //! read-error total, and says why: the two come from one pass over one set of reads. The plan
-    //! had assumed the pair would fall back to a defaulted calibration; it does not, it panics,
-    //! and these tests found that on their first run. **The owner's answer, 2026-09-05, was to
-    //! build those totals early** (the same plan's Milestone E): the census now accumulates the
-    //! totals as its loci go past, so both halves are present and the calibration is fitted
-    //! rather than defaulted.
-
     use super::tests::the_censuses_in;
     use super::*;
     use crate::calling::parameters_file::Warrant;
@@ -1565,21 +1520,6 @@ mod a_sample_with_repeat_tracts_only {
             0.2,
             0x5EED_0E20_0000_0002,
         );
-        // **Real claimed-error totals for the four drawn read groups** — a thousand reads at Q30
-        // each — so that four read groups have both halves and the fifth has none: before
-        // 2026-12-09 that made four fitted multipliers beside a defaulted one, and now all five must
-        // come out the same. Drawn samples are built without any.
-        drawn.samples = std::mem::take(&mut drawn.samples)
-            .into_iter()
-            .enumerate()
-            .map(|(s, sample)| {
-                let group = ReadGroupId(u32::try_from(s).expect("four samples"));
-                sample.with_minted_read_errors(BTreeMap::from([(
-                    group,
-                    MintedReadErrors::of_observation(-6.907_755 * 1_000.0, 1_000),
-                )]))
-            })
-            .collect();
         let terms = as_cohort(&drawn.samples)
             .terms()
             .expect("a drawn cohort records terms")
@@ -1588,7 +1528,6 @@ mod a_sample_with_repeat_tracts_only {
             "tracts_only".to_string(),
             terms.clone(),
             NamedReadGroup::drawn_for("tracts_only", [ReadGroupId(4)]),
-            BTreeMap::new(),
             BTreeMap::from([(
                 SectionKey::Ssr(
                     ReadGroupId(4),
@@ -1650,7 +1589,7 @@ mod a_sample_with_repeat_tracts_only {
             assert_eq!(
                 parameters.calibration_by_read_group()[group],
                 ReadGroupCalibration::recalibrated(),
-                "read group {group}, with minted totals or without"
+                "read group {group}"
             );
         }
 

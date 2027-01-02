@@ -53,8 +53,7 @@ use crate::types::{BaseQual, Bp, ContigId, MapQual, MismatchFraction};
 /// by design — one field per active filter, no dormant levers (downsampling,
 /// read pooling enter only when they enter the pipeline). [`Default`] is the
 /// production policy the lab runs with, its thresholds the reused `DEFAULT_*`
-/// constants from [`crate::bam::alignment_input`]. Mirrors the filtering subset
-/// of the existing `AlignmentMergedReaderConfig`.
+/// constants from [`crate::bam::alignment_input`].
 ///
 /// `Option<T>` is the "no threshold" state, never a sentinel: `None` means *no
 /// minimum*, `Some(q)` means *drop below `q`* — so `Some(0)` (drop nothing, but
@@ -83,11 +82,12 @@ pub struct ReadFilterConfig {
 /// **The longest deletion the generic-path walk can hold: 4,999 bases.**
 ///
 /// The walk opens one record for a deletion, covering the deleted bases and the base before
-/// them, and refuses a record wider than its `max_record_span` of 5,000 bases
-/// (`locus_generation::pileup::DEFAULT_MAX_RECORD_SPAN`) with an error that stops the run. So
-/// a deletion of 5,000 bases or more in a single read stopped the whole run. Dropping such a
-/// read here, and counting it, lets the run carry on; `pileup/mod.rs` asserts at compile time
-/// that this stays one below the walk's cap.
+/// them, and holds no record wider than its `max_record_span` of 5,000 bases
+/// (`locus_generation::pileup::DEFAULT_MAX_RECORD_SPAN`). A read with a longer deletion is
+/// dropped here and counted; `pileup/mod.rs` asserts at compile time that this stays one below
+/// the walk's cap. A shorter deletion can still pass the cap where it starts inside a record
+/// another read opened: the walk leaves that read out around the deletion only (`LeftOutRead` in
+/// `open_record.rs`).
 ///
 /// What is lost is the read, from both paths. A deletion that long is beyond what the generic
 /// path can call in any case, and before this filter the read was lost together with the run.

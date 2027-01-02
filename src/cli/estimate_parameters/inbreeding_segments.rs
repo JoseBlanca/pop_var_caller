@@ -27,13 +27,14 @@ use rayon::prelude::*;
 
 use super::first_pass_misplacement::{self, MisplacementPlan};
 use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
+use crate::calling::inference::CallingLoopConfig;
 use crate::calling::local_inbreeding::emission_file::{
     EmissionFileError, EmissionFileStats, EmissionFileWriter, LARGEST_PHRED, SiteHeader, SiteRow,
     likelihoods_of, read_samples,
 };
 use crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods;
 use crate::calling::local_inbreeding::model::{
-    ChromosomeSites, Clusters, DecisionMeasures, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES,
+    ChromosomeSites, DecisionMeasures, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES,
     GenotypeFrequencySource, SampleInbreeding, evidence_of_inbreeding, fit_not_inbred, fit_sample,
     frequency_without_sample, judge_sample, segment_model_parameters,
 };
@@ -130,22 +131,6 @@ fn forced_outcome_from_environment() -> Result<Option<SampleInbreeding>, Autozyg
     }
 }
 
-/// **The variable that leaves the heterozygous-cluster state out, for measurement only**: `off`;
-/// unset, the model holds it (spec §3.3).
-const CLUSTERS_VARIABLE: &str = "PVC_AUTOZYGOSITY_CLUSTERS";
-
-fn clusters_from_environment() -> Result<Clusters, AutozygosityStepError> {
-    match std::env::var(CLUSTERS_VARIABLE).ok().as_deref() {
-        None | Some("") | Some("on") => Ok(Clusters::Modelled),
-        Some("off") => Ok(Clusters::Absent),
-        Some(other) => Err(AutozygosityStepError::UnknownValue {
-            variable: CLUSTERS_VARIABLE,
-            value: other.to_owned(),
-            takes: "on or off",
-        }),
-    }
-}
-
 /// **The variable that keeps the first pass's emission file, for diagnosis**: set to anything
 /// (`examples/autozygosity_probe.rs` reads the file). Unset, the file is removed after the fit.
 const KEEP_EMISSIONS_VARIABLE: &str = "PVC_AUTOZYGOSITY_KEEP_EMISSIONS";
@@ -153,11 +138,7 @@ const KEEP_EMISSIONS_VARIABLE: &str = "PVC_AUTOZYGOSITY_KEEP_EMISSIONS";
 /// **The variables of this step that are set and do nothing in a run that looks for duplicated
 /// segments**, which estimates the inbreeding without this step.
 pub(super) fn warn_of_variables_without_effect() {
-    for variable in [
-        FORCED_PRIOR_VARIABLE,
-        CLUSTERS_VARIABLE,
-        KEEP_EMISSIONS_VARIABLE,
-    ] {
+    for variable in [FORCED_PRIOR_VARIABLE, KEEP_EMISSIONS_VARIABLE] {
         if std::env::var_os(variable).is_some_and(|value| !value.is_empty()) {
             tracing::warn!(
                 "{variable} is set and does nothing in this run: it acts on the inbreeding \
@@ -213,8 +194,8 @@ pub(super) struct EstimatedSegments {
 ///
 /// # Errors
 ///
-/// When the psps cannot be walked, the emission file cannot be written or read, or one of the
-/// measurement variables holds a word it does not take.
+/// When the psps cannot be walked, the emission file cannot be written or read, or
+/// [`FORCED_PRIOR_VARIABLE`] holds a word it does not take.
 pub(super) fn estimate_the_segments(
     fitted_text: &str,
     output: &Path,
@@ -433,7 +414,7 @@ fn first_pass_over_the_psps(
         },
         walked.segmentation,
         numbers.parameters,
-        calling_run::calling_loop_config_for_this_run().map_err(calling)?,
+        CallingLoopConfig::default(),
         candidate_selection,
         merge_parameters,
     )
@@ -536,7 +517,6 @@ fn fit_every_sample(
             })
         })
         .collect();
-    let clusters = clusters_from_environment()?;
     for first in (0..samples).step_by(batch) {
         batches += 1;
         let indices: Vec<usize> = (first..(first + batch).min(samples)).collect();
@@ -587,7 +567,7 @@ fn fit_every_sample(
                     ));
                     chromosome.likelihoods.push(likelihoods);
                 }
-                let result = fit_sample(&chromosomes, source, clusters);
+                let result = fit_sample(&chromosomes, source);
                 let not_inbred = fit_not_inbred(&chromosomes, source);
                 let site_count: usize = chromosomes.iter().map(ChromosomeSites::len).sum();
                 let gain_per_site = (result.log_likelihood_over_all_sites
@@ -595,7 +575,7 @@ fn fit_every_sample(
                     / site_count.max(1) as f64;
                 let evidence = evidence_of_inbreeding(
                     result.log_likelihood_over_all_sites,
-                    segment_model_parameters(clusters, source),
+                    segment_model_parameters(source),
                     &not_inbred,
                     site_count,
                 );
@@ -963,8 +943,6 @@ mod tests {
             log: None,
             ploidy: 2,
             inbreeding: None,
-            str_param_estimates_at_once: None,
-            skip_contamination: false,
             sequencing_batches: None,
             start_from: None,
             segments: None,

@@ -18,15 +18,10 @@ pub mod first_pass;
 pub mod model;
 pub mod segments;
 
-/// **What a calling run uses in place of each sample's genome-wide coefficient.**
+/// **What a calling run uses in place of each sample's genome-wide coefficient**: each sample's
+/// segments, in the run's sample order.
 #[derive(Debug, Clone)]
-pub enum LocalInbreeding {
-    /// One coefficient for every sample at every locus: the first pass, which sets 0 so its
-    /// allele frequencies are the cohort's under random mating (spec §3.2).
-    Constant(InbreedingF),
-    /// Each sample's segments, in the run's sample order.
-    Segments(Arc<Vec<segments::SampleSegments>>),
-}
+pub struct LocalInbreeding(pub Arc<Vec<segments::SampleSegments>>);
 
 impl LocalInbreeding {
     /// The coefficient sample `run_sample` is called with at `region`, which starts the locus;
@@ -40,17 +35,12 @@ impl LocalInbreeding {
         region: GenomeRegion,
         genome_wide: InbreedingF,
     ) -> InbreedingF {
-        match self {
-            Self::Constant(coefficient) => *coefficient,
-            Self::Segments(samples) => {
-                let sample = &samples[run_sample];
-                if sample.outcome != segments::SEGMENTS {
-                    return genome_wide;
-                }
-                let value = sample.coefficient_at(region.contig.get(), region.start.get());
-                InbreedingF::try_new(value).expect("a segment's coefficient is checked in [0, 1)")
-            }
+        let sample = &self.0[run_sample];
+        if sample.outcome != segments::SEGMENTS {
+            return genome_wide;
         }
+        let value = sample.coefficient_at(region.contig.get(), region.start.get());
+        InbreedingF::try_new(value).expect("a segment's coefficient is checked in [0, 1)")
     }
 }
 
@@ -102,7 +92,7 @@ mod tests {
     #[test]
     fn the_per_site_coefficient_replaces_the_genome_wide_one_and_is_never_combined_with_it() {
         let segment = 0.3;
-        let source = LocalInbreeding::Segments(Arc::new(vec![SampleSegments {
+        let source = LocalInbreeding(Arc::new(vec![SampleSegments {
             sample: "plant".to_owned(),
             genome_wide_mixture: 0.5,
             by_contig: BTreeMap::from([(0, vec![(1, segment)])]),
@@ -129,7 +119,7 @@ mod tests {
     /// it is.
     #[test]
     fn a_declared_sample_takes_the_parameters_files_coefficient() {
-        let source = LocalInbreeding::Segments(Arc::new(vec![SampleSegments::without_segments(
+        let source = LocalInbreeding(Arc::new(vec![SampleSegments::without_segments(
             "plant",
             segments::DECLARED,
         )]));
@@ -151,10 +141,9 @@ mod tests {
     #[test]
     fn a_not_inbred_or_untrustworthy_sample_is_called_at_its_fitted_coefficient() {
         for outcome in [segments::NOT_INBRED, segments::UNTRUSTWORTHY] {
-            let source =
-                LocalInbreeding::Segments(Arc::new(vec![SampleSegments::without_segments(
-                    "plant", outcome,
-                )]));
+            let source = LocalInbreeding(Arc::new(vec![SampleSegments::without_segments(
+                "plant", outcome,
+            )]));
             for genome_wide in [0.0, 0.42, 0.99] {
                 let genome_wide_f = InbreedingF::try_new(genome_wide).expect("a coefficient");
                 assert_eq!(
@@ -164,5 +153,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// **A locus that reaches over a segment's end is called with the coefficient where it starts.**
+    #[test]
+    fn a_locus_takes_the_coefficient_of_its_first_base() {
+        let source = LocalInbreeding(Arc::new(vec![SampleSegments {
+            sample: "plant".to_owned(),
+            genome_wide_mixture: 0.5,
+            by_contig: BTreeMap::from([(0, vec![(1, 0.9), (1_001, 0.1)])]),
+            outcome: "segments".to_owned(),
+        }]));
+        let over_the_end = GenomeRegion {
+            end: Position(1_010),
+            ..region(990)
+        };
+        let genome_wide = InbreedingF::try_new(0.5).expect("a coefficient");
+        let used = inbreeding_at(Some(&source), 0, over_the_end, genome_wide).get();
+        assert_eq!(used, 0.9);
     }
 }

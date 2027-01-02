@@ -20,8 +20,7 @@
 //! periodicity verdict was removed on 2026-10-22, spec §7), and the repeat counts that entry
 //! point hands the genotype prior. The run driver dispatches to `select_ssr`
 //! (`src/run/callers.rs`). One more pass runs inside it: the
-//! **discovery pre-pass** ([`nominate_discovered_sequences`]), on in every run (the calling loop's
-//! default hands selection its bar; this module's own constructor leaves it off), which admits the
+//! **discovery pre-pass** ([`nominate_discovered_sequences`]), which admits the
 //! tract sequences one sample showed too often for the model to book as slippage — wired here
 //! rather than around the calling loop because the eligible set is a function of the
 //! observations and the candidate table alone
@@ -29,8 +28,8 @@
 
 use super::summarise_alleles;
 use super::{CandidateSelectionConfig, LocusSelection, MaxCandidateAlleles, SelectionScratch};
-use crate::cohort_observation::MinAltReads;
 use crate::cohort_observation::{CohortObservation, SampleSupport};
+use crate::cohort_observation::{MinAltObs, MinAltReadShare, MinAltReads, non_zero_default};
 use crate::locus_generation::{
     FlankDeletion, LocusKind, SsrBundleDetail, SsrDetail, has_unknown_base, respelled_over,
 };
@@ -420,6 +419,40 @@ pub(super) fn build_ladder_keyed(
 pub const DEFAULT_MAX_CANDIDATE_ALLELES_SSR: MaxCandidateAlleles =
     MaxCandidateAlleles::new_or_panic(32);
 
+/// How many of one sample's reads must show a tract length before discovery may admit it
+/// as an allele.
+///
+/// **Both halves of the shipped bar must clear, so that a single stray read cannot mint an
+/// allele.** Inherited from HipSTR's high-depth human setting and **soft** — the two halves
+/// bind at opposite ends of the depth range, and below about 13 reads only this one does
+/// anything, because 2 reads already clears 15% (spec §4.1). That is a property of the
+/// shipped numbers rather than a guarantee of the type: [`MinAltReads`] admits a share of
+/// zero, and spec §4.1's third open question sweeps both halves.
+pub const DEFAULT_DISCOVERY_MIN_READS: u32 = 2;
+
+/// What share of one sample's **tract-spanning** reads must show a length before discovery
+/// may admit it. HipSTR's, inherited and soft — see [`DEFAULT_DISCOVERY_MIN_READS`] for
+/// why the pair cannot be right at both ends of the depth range.
+///
+/// **Of one sample's reads, not of the cohort's.** HipSTR's other admission route is
+/// cohort-wide — above 5% of samples, or 5% of reads — and ng builds neither, so the two
+/// readings are live and this is the one that applies.
+pub const DEFAULT_DISCOVERY_MIN_SPANNING_READ_SHARE: f64 = 0.15;
+
+/// How much evidence one sample must show before discovery admits a tract length:
+/// [`DEFAULT_DISCOVERY_MIN_READS`] reads, or
+/// [`DEFAULT_DISCOVERY_MIN_SPANNING_READ_SHARE`] of that sample's tract-spanning reads,
+/// whichever is more.
+///
+/// **The merge's own type, with discovery's own numbers.** Sharing the type is what stops a
+/// negative share or a floor of zero reads being expressible at all; keeping the numbers
+/// separate is what lets spec §4.1's third open question sweep them without moving the rule
+/// that decides whether a locus is built.
+pub const DEFAULT_DISCOVERY_BAR: MinAltReads = MinAltReads {
+    floor: MinAltObs(non_zero_default(DEFAULT_DISCOVERY_MIN_READS)),
+    share: MinAltReadShare::new_or_panic(DEFAULT_DISCOVERY_MIN_SPANNING_READ_SHARE),
+};
+
 /// **The repeat-tract path's settings** — the shared support rule and cap, and the copy number a
 /// sample is nominated at (arch §2.2).
 ///
@@ -440,26 +473,24 @@ pub struct SsrSelectionConfig {
     /// parameters, never a constant in this module: production hard-asserts diploid at its own
     /// genotyping step and ng does not, and a polyploid run changes only this number.
     pub ploidy: Ploidy,
-    /// **The discovery pre-pass's evidence bar, or `None` — the shipped default — for no
-    /// pre-pass at all.** `None` is *off*, not *no bar*: with it absent
-    /// [`nominate_discovered_sequences`] never runs and the selection is byte-identical to what
-    /// it was before discovery existed.
+    /// **The discovery pre-pass's evidence bar**, [`DEFAULT_DISCOVERY_BAR`] in every run.
     ///
-    /// When set, [`select_ssr`] runs the discovery decision
-    /// ([`nominate_discovered_sequences`]) as a pre-pass over the
-    /// merge's rows: a sequence one sample showed with reads clearing this bar is admitted as a
-    /// candidate even where nomination's top-`ploidy` cut left its length behind. The bar's
-    /// numbers are discovery's own ([`DEFAULT_DISCOVERY_BAR`](crate::calling::inference::DEFAULT_DISCOVERY_BAR),
-    /// 2 reads **and** 15% of the sample's tract-spanning reads), handed down from the run's
-    /// [`DiscoveryConfig`](crate::calling::inference::DiscoveryConfig) by the driver —
-    /// never a constant here, so a sweep of discovery's bar cannot fork into two spellings.
+    /// [`select_ssr`] runs the discovery decision ([`nominate_discovered_sequences`]) as a
+    /// pre-pass over the merge's rows: a sequence one sample showed with reads clearing this bar
+    /// is admitted as a candidate even where nomination's top-`ploidy` cut left its length
+    /// behind. [`select_ssr_bundle`] does not read it.
+    ///
+    /// Adopted by the owner on 2026-09-03 (`doc/devel/ng/research/tract_accuracy_program_report.md`,
+    /// lever L7): +0.11 and +0.04 points at 30× and +0.13 and +0.03 at 50×, with 0 and 2 more
+    /// spurious heterozygotes; on 63 tomato accessions at about 3 reads a position, 2 records of
+    /// 228,852 changed.
     ///
     /// **A pre-pass and not a round around the loop**, which is what building discovery found
     /// (`doc/devel/ng/research/tract_genotype_accuracy_2026-09-03.md` §6.5): the tract locus
     /// generator realigns every read before the caller sees it, so the eligible set is a
     /// function of the observations and the candidate table alone, and a second look with the
     /// first's admissions on the table finds nothing.
-    pub discovery: Option<MinAltReads>,
+    pub discovery_bar: MinAltReads,
 }
 
 impl SsrSelectionConfig {
@@ -493,10 +524,7 @@ impl SsrSelectionConfig {
                 ..CandidateSelectionConfig::DEFAULT
             },
             ploidy,
-            // Off. The driver switches it on from the run's `DiscoveryConfig`
-            // (`NG_TRACT_DISCOVERY=1` today), and off must stay byte-identical to the
-            // selection that shipped before discovery was wired.
-            discovery: None,
+            discovery_bar: DEFAULT_DISCOVERY_BAR,
         }
     }
 }
@@ -1106,10 +1134,8 @@ pub(super) fn nominate_discovered_sequences(
 /// rung or none — that is the pre-pass's whole point, since the length it finds is exactly the
 /// one the top-`ploidy` cut left behind ([`nominate_discovered_sequences`]). Past this filter it
 /// is an alternative like any other: ranked by [`compare_best_first`](super::compare_best_first),
-/// cut by the cap when it ranks last, and booked in the leftover like the rest when it is. With
-/// discovery off — the flags empty, this module's own default; the run turns it on — this
-/// clause is dead and the filter is
-/// byte-identical to what it was before discovery existed.
+/// cut by the cap when it ranks last, and booked in the leftover like the rest when it is. At a
+/// bundle the pre-pass does not run, the flags are empty and this clause admits nothing.
 ///
 /// **No representative is privileged and no recurrence term applies.** Production promotes the
 /// rung's best-supported sequence unconditionally and makes any sibling clear three further
@@ -1282,14 +1308,13 @@ pub(super) fn admit_promoted_sequences_on(
         "the promotion flags run parallel to the ladder's rungs, one each, at {}",
         observation.region
     );
-    // Empty is *discovery off* — the shipped default, under which this function must admit
-    // byte-identically to what it did before discovery was wired. Anything else must be one
+    // Empty at a bundle, where the discovery pre-pass does not run. Anything else must be one
     // flag per merge allele; a buffer of another locus's width would nominate by a
     // neighbour's evidence, silently.
     assert!(
         discovery_nominated.is_empty() || discovery_nominated.len() == observation.alleles.len(),
         "the discovery flags hold {} entries over a merge table of {} at {}: they are either \
-         empty (discovery off) or one per allele, and any other width is another locus's buffer",
+         empty (no discovery pre-pass) or one per allele, and any other width is another locus's buffer",
         discovery_nominated.len(),
         observation.alleles.len(),
         observation.region
@@ -1562,7 +1587,7 @@ fn one_base_apart(
 /// `deciding_partial_reads` module); the leftover's read count and error mass are still the
 /// merge's own rows'.
 ///
-/// **With discovery on there is a fifth, between nomination and admission**: the discovery
+/// **There is a fifth pass, between nomination and admission**: the discovery
 /// pre-pass ([`nominate_discovered_sequences`]) flags the sequences some single sample showed
 /// too often for slippage to explain, and admission ORs them in — so their reads land in the
 /// record's `AD` through the remap rather than in the "no written allele explains these"
@@ -1570,8 +1595,7 @@ fn one_base_apart(
 /// pre-pass and not a round around the calling loop, which is what building discovery found
 /// (`doc/devel/ng/research/tract_genotype_accuracy_2026-09-03.md` §6.5): the eligible set is a
 /// function of the observations and the candidate table alone, so a second look after these
-/// admissions finds nothing. Off — [`SsrSelectionConfig::discovery`] `None`, this module's own
-/// default; the run turns it on — nothing of it executes.
+/// admissions finds nothing.
 ///
 /// **Public because the run driver calls it** (`src/run/callers.rs`), its one caller.
 ///
@@ -1607,14 +1631,12 @@ pub fn select_ssr(
     summarise_alleles(observation, config.shared.min_allele_support, scratch);
     build_ladder(observation, &detail.motif, scratch);
     promote_rungs_for_cohort(observation, detail, config, scratch);
-    if let Some(bar) = config.discovery {
-        nominate_discovered_sequences(
-            observation,
-            &detail.motif,
-            bar,
-            &mut scratch.discovery_nominated,
-        );
-    }
+    nominate_discovered_sequences(
+        observation,
+        &detail.motif,
+        config.discovery_bar,
+        &mut scratch.discovery_nominated,
+    );
     let selection = admit_promoted_sequences(observation, merge_rows, detail, config, scratch);
     let repeat_counts = selection
         .alleles()
@@ -1655,7 +1677,7 @@ pub struct SsrBundleSelection {
 ///   smaller vector;
 /// - **the tie-break toward the purest spelling** counts the parse's edited bases.
 ///
-/// **The discovery pre-pass is not run on bundles**, though every run uses it on segments; its
+/// **The discovery pre-pass is not run on bundles**, only on segments; its
 /// bar is written in a segment's repeat counts and nothing has measured it on a bundle.
 ///
 /// # Panics
@@ -1816,7 +1838,6 @@ mod tests {
     use super::super::fixtures::*;
     use super::super::{SelectionVerdict, summarise_alleles};
     use super::*;
-    use crate::calling::inference::DEFAULT_DISCOVERY_BAR;
     use crate::types::{AlleleId, ReadGroupId};
 
     /// **The record's `REPCN` and the genotype prior's repeat count are the same integer.**
@@ -3841,9 +3862,8 @@ mod tests {
         b"AT".repeat(n)
     }
 
-    /// The path's defaults at `ploidy` and `cap`, with the bar spelled out and **the discovery
-    /// pre-pass on at its shipped bar** — 2 reads and 15% of the sample's spanning reads
-    /// ([`DEFAULT_DISCOVERY_BAR`]).
+    /// The path's defaults at `ploidy` and `cap`, discovery's bar among them
+    /// ([`DEFAULT_DISCOVERY_BAR`]), with selection's own bar spelled out.
     fn discovering_config(ploidy: u8, cap: u16) -> SsrSelectionConfig {
         let copies = Ploidy::try_new(ploidy).expect("at least one copy");
         SsrSelectionConfig {
@@ -3851,9 +3871,21 @@ mod tests {
                 min_allele_support: support_rule_of(2, 0.0),
                 max_candidate_alleles: MaxCandidateAlleles::new(cap).expect("a cap of two or more"),
             },
-            discovery: Some(DEFAULT_DISCOVERY_BAR),
             ..SsrSelectionConfig::at_ploidy(copies)
         }
+    }
+
+    /// **Every run's bar is discovery's own**: 2 reads and 15% of the sample's spanning reads
+    /// (HipSTR's numbers, inherited), stated apart from the numbers candidate selection asks of
+    /// the other sequences, so that a change to one does not move the other.
+    #[test]
+    fn the_shipped_discovery_bar_is_two_reads_and_fifteen_in_a_hundred() {
+        let bar = SsrSelectionConfig::at_ploidy(diploid()).discovery_bar;
+        assert_eq!(bar.floor.get(), 2);
+        assert_eq!(bar.share.get(), 0.15);
+        assert_eq!(bar.required_of(3), 2);
+        assert_eq!(bar.required_of(100), 15);
+        assert_ne!(bar, super::super::DEFAULT_MIN_ALLELE_SUPPORT);
     }
 
     /// **The shape discovery was built for, as one merge locus**: a diploid sample showing 12 reads at the
@@ -3871,65 +3903,45 @@ mod tests {
         )
     }
 
-    /// **Selection's own defaults run no pre-pass**: discovery is switched on by the calling
-    /// loop's defaults, which hand selection its bar, so a caller of selection alone selects
-    /// byte-identically to the path before discovery was wired.
-    #[test]
-    fn the_defaults_run_no_discovery_pre_pass() {
-        assert!(SsrSelectionConfig::at_ploidy(diploid()).discovery.is_none());
-    }
-
     /// **The case the pre-pass exists for**: the third length one sample carries clears the bar
     /// — 8 of its 30 spanning reads, against `max(2, ceil(0.15 × 30)) = 5` — and is admitted,
-    /// where the same locus with discovery off drops it at the top-`ploidy` cut.
+    /// though nomination cuts it: a diploid sample puts forward two lengths, here 8 and 7.
     ///
     /// And the bookkeeping moves with it: the merge index gains a candidate id in the remap, so
-    /// the sample's 8 reads leave the "no written allele explains these" leftover — which is
+    /// the sample's 8 reads are not in the "no written allele explains these" leftover — which is
     /// what puts them in the record's `AD` — and the table the loop is handed carries all three
     /// candidates with their repeat counts.
     #[test]
     fn a_third_length_clearing_the_bar_is_admitted_and_its_reads_leave_the_leftover() {
         let observation = tract_hiding_a_third_length();
 
-        let off = selected_with_counts(&observation, 2);
-        assert_eq!(
-            admitted_bases(&off.selection),
-            vec![at_repeats(8), at_repeats(7)],
-            "with discovery off the two peaks are all a diploid sample puts forward"
-        );
-        assert_eq!(
-            off.selection.unmatched()[0].num_reads,
-            8,
-            "the third length's reads sit in the leftover: no written allele explains them"
-        );
-
-        let on = select_ssr(
+        let selected = select_ssr(
             &observation,
             &discovering_config(2, 32),
             &mut SelectionScratch::new(),
         );
         assert_eq!(
-            admitted_bases(&on.selection),
+            admitted_bases(&selected.selection),
             vec![at_repeats(8), at_repeats(5), at_repeats(7)],
             "the discovered length joins the table, in the order of the bases"
         );
         assert_eq!(
-            on.repeat_counts,
+            selected.repeat_counts,
             vec![8, 5, 7],
             "and the loop sees three candidates, each with the repeat count the prior indexes by"
         );
         assert_eq!(
-            on.selection.remap().candidate_for(2),
+            selected.selection.remap().candidate_for(2),
             Some(AlleleId(1)),
             "the merge's third sequence now has a candidate id"
         );
         assert_eq!(
-            on.selection.unmatched()[0].num_reads,
+            selected.selection.unmatched()[0].num_reads,
             0,
             "its 8 reads left the leftover — they are explained by a written allele now, which \
              is what books them in AD"
         );
-        assert_eq!(on.selection.verdict(), SelectionVerdict::Selected);
+        assert_eq!(selected.selection.verdict(), SelectionVerdict::Selected);
     }
 
     /// **A length below either half of the bar is not admitted.** The floor half: one read is
@@ -4001,13 +4013,13 @@ mod tests {
                 sample_showing(2, vec![row(0, 5, -5.0), row(1, 1, -1.0)]),
             ],
         );
-        let on = select_ssr(
+        let selected = select_ssr(
             &observation,
             &discovering_config(2, 32),
             &mut SelectionScratch::new(),
         );
         assert_eq!(
-            admitted_bases(&on.selection),
+            admitted_bases(&selected.selection),
             vec![at_repeats(8)],
             "three reads across the cohort is one read in each sample, and no single sample \
              clears the floor of two"
@@ -4030,19 +4042,19 @@ mod tests {
                 vec![row(0, 12, -12.0), row(1, 10, -10.0), row(2, 8, -8.0)],
             )],
         );
-        let on = select_ssr(
+        let selected = select_ssr(
             &observation,
             &discovering_config(2, 32),
             &mut SelectionScratch::new(),
         );
         assert_eq!(
-            admitted_bases(&on.selection),
+            admitted_bases(&selected.selection),
             vec![b"AAAA".to_vec(), b"AAA".to_vec()],
             "zero copies has no rung on the ladder the stutter model is written over, so the \
              deleted tract is not offered however many reads showed it"
         );
         assert_eq!(
-            on.repeat_counts,
+            selected.repeat_counts,
             vec![4, 3],
             "so the counts handed to the loop stay non-zero and the locus stays callable"
         );
@@ -4050,14 +4062,14 @@ mod tests {
 
     /// **A second pass over the same evidence admits nothing — the reason discovery is a
     /// pre-pass, held through the wiring.** The eligible set is a function of the observations and the candidate table
-    /// alone: after one `select_ssr` with discovery on, every sequence the decision nominates
+    /// alone: after one `select_ssr`, every sequence the decision nominates
     /// already holds a candidate id, so a second round would have nothing left to add — which
     /// is why discovery is a pre-pass here and not a loop around the caller.
     #[test]
     fn a_second_discovery_pass_over_the_same_evidence_admits_nothing() {
         let observation = tract_hiding_a_third_length();
         let mut scratch = SelectionScratch::new();
-        let on = select_ssr(&observation, &discovering_config(2, 32), &mut scratch);
+        let selected = select_ssr(&observation, &discovering_config(2, 32), &mut scratch);
 
         let motif = Motif::new(b"AT").expect("a two-base motif");
         let mut nominated_again = Vec::new();
@@ -4071,7 +4083,7 @@ mod tests {
             .iter()
             .enumerate()
             .filter(|&(index, &nominated)| {
-                nominated && on.selection.remap().candidate_for(index).is_none()
+                nominated && selected.selection.remap().candidate_for(index).is_none()
             })
             .map(|(index, _)| index)
             .collect();
@@ -4095,23 +4107,23 @@ mod tests {
         let observation = tract_hiding_a_third_length();
         // Two alleles counting the reference, so of the two alternatives — the 7 on its 10
         // reads and the discovered 5 on its 8 — the ranking keeps one.
-        let on = select_ssr(
+        let selected = select_ssr(
             &observation,
             &discovering_config(2, 2),
             &mut SelectionScratch::new(),
         );
         assert_eq!(
-            on.selection.verdict(),
+            selected.selection.verdict(),
             SelectionVerdict::Truncated { dropped: 1 },
             "the discovered allele entered the ranking and the cap's count says one was cut"
         );
         assert_eq!(
-            admitted_bases(&on.selection),
+            admitted_bases(&selected.selection),
             vec![at_repeats(8), at_repeats(7)],
             "the 7 outranks the discovered 5 — 10 reads of 30 against 8 of 30 on the first key"
         );
         assert!(
-            on.selection.unmatched()[0].genotype_must_be_missing(),
+            selected.selection.unmatched()[0].genotype_must_be_missing(),
             "the sample's own 8 reads were on the sequence the cap cut, so it is uncallable \
              here — a discovered allele is not exempt from the rule that makes truncation \
              defensible"

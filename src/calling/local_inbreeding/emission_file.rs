@@ -451,4 +451,55 @@ mod tests {
             Err(EmissionFileError::Malformed { .. })
         ));
     }
+
+    /// **Another kind of file is refused by its first bytes.**
+    #[test]
+    fn a_file_that_does_not_start_as_an_emission_file_is_refused() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("emissions.bin");
+        written(&path, 2, 10);
+        let mut bytes = std::fs::read(&path).expect("read");
+        bytes[0] ^= 1;
+        std::fs::write(&path, bytes).expect("written");
+        assert!(matches!(
+            read_samples(&path, 2, &[0]),
+            Err(EmissionFileError::NotAnEmissionFile { .. })
+        ));
+    }
+
+    /// **A chunk whose blocks hold more sites than it says is refused**, whether it is the block
+    /// of sites or a sample's likelihoods: read on, a site would get another's numbers.
+    #[test]
+    fn a_chunk_whose_blocks_do_not_hold_its_sites_is_refused() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("emissions.bin");
+        // One sample and one chunk that says it holds 2 sites.
+        let read = |site_bytes: usize, likelihood_bytes: usize| {
+            let sites = zstd::stream::encode_all(vec![0u8; site_bytes].as_slice(), 1).unwrap();
+            let slice =
+                zstd::stream::encode_all(vec![0u8; likelihood_bytes].as_slice(), 1).unwrap();
+            let bytes = [
+                MAGIC.as_slice(),
+                &1u32.to_le_bytes(),
+                &2u32.to_le_bytes(),
+                &(sites.len() as u64).to_le_bytes(),
+                &sites,
+                &(slice.len() as u32).to_le_bytes(),
+                &slice,
+            ]
+            .concat();
+            std::fs::write(&path, bytes).expect("written");
+            read_samples(&path, 1, &[0])
+        };
+        assert_eq!(read(2 * 20, 2 * 3).expect("well formed").headers.len(), 2);
+        for (site_bytes, likelihood_bytes) in [(3 * 20, 2 * 3), (2 * 20, 3 * 3)] {
+            assert!(
+                matches!(
+                    read(site_bytes, likelihood_bytes),
+                    Err(EmissionFileError::Malformed { .. })
+                ),
+                "{site_bytes} bytes of sites, {likelihood_bytes} of likelihoods"
+            );
+        }
+    }
 }

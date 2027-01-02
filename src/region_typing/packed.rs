@@ -321,6 +321,9 @@ mod tests {
             [region(2, 91, 140), region(2, 141, 200)]
         );
         assert_eq!(list.str_ground_overlapping(region(2, 201, 950)).count(), 0);
+        // One that starts at the region's last base overlaps it.
+        assert_eq!(list.str_ground_overlapping(region(2, 1, 90)).count(), 0);
+        assert_eq!(list.str_ground_overlapping(region(2, 1, 91)).count(), 1);
     }
 
     #[test]

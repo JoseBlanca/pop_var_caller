@@ -62,7 +62,7 @@ use crate::float;
 /// sentence.
 ///
 /// **What should eventually set it is the mass it discards**, which
-/// [`StutterModel::unreachable_mass`] now computes per candidate.
+/// `StutterModel::unreachable_mass` computes for the tests.
 pub const MAX_WHOLE_REPEAT_SLIP: u32 = 10;
 
 /// Largest **part-repeat** change this model scores at all, counted in **re-indexed steps**
@@ -491,12 +491,13 @@ impl StutterModel {
     ///
     /// # Closed form, checked against enumeration
     ///
-    /// This sums five geometric tails rather than walking the support, because it is called
-    /// once per candidate per read group. `the_reported_loss_equals_one_minus_the_reachable_sum`
+    /// This sums five geometric tails rather than walking the support, so that it can be checked
+    /// against one. `the_reported_loss_equals_one_minus_the_reachable_sum`
     /// is the guard: it enumerates the support by calling [`Self::probability`] over every
     /// length a read could show and requires the two to agree. Deriving the closed form and
     /// checking it by enumeration is the point — a version that enumerated would make that
     /// test compare a thing with itself.
+    #[cfg(test)]
     #[must_use]
     pub fn unreachable_mass(&self, period: NonZeroU8, repeat_count: NonZeroU32) -> f64 {
         let period_bases = u32::from(period.get());
@@ -545,7 +546,7 @@ impl StutterModel {
 
     /// **Every length change a read of this candidate could actually show**, each paired with
     /// the mass this model puts on it — the support whose total
-    /// [`Self::unreachable_mass`] reports the complement of.
+    /// `Self::unreachable_mass` reports the complement of.
     ///
     /// # Why the support is a thing to hand out, and not just a thing to sum
     ///
@@ -569,7 +570,7 @@ impl StutterModel {
     /// **The boundary, and where else it is written.** A read of this candidate must still
     /// show a repeat, so at most `repeat_count − 1` repeats can go, and on the part-repeat
     /// branch at most the `(repeat_count − 1) · (period − 1)` non-multiples of the period
-    /// inside the part of the tract that can go. [`Self::unreachable_mass`] states the same
+    /// inside the part of the tract that can go. `Self::unreachable_mass` states the same
     /// boundary from the other side, and the two share [`contractable_repeats`] so they
     /// cannot drift.
     ///
@@ -586,8 +587,7 @@ impl StutterModel {
     ///
     /// `(length change in base pairs, its probability)`. **The order is a contract, not an
     /// accident**: same-length first, then whole-repeat expansions ascending, whole-repeat
-    /// contractions, part-repeat expansions, part-repeat contractions — pinned by
-    /// `the_handed_out_support_is_bounded_and_ordered_as_documented`, so a caller may index
+    /// contractions, part-repeat expansions, part-repeat contractions, so a caller may index
     /// or zip against it.
     ///
     /// Two things a reader cannot get from the code below at a glance. **No change appears
@@ -598,7 +598,7 @@ impl StutterModel {
     /// The support is bounded by the two cutoffs at
     /// `1 + 2 · MAX_WHOLE_REPEAT_SLIP + 2 · MAX_PART_REPEAT_SLIP` = 41 changes, **whatever the
     /// tract's length** — which is what makes walking it affordable per observation per
-    /// candidate, and is asserted by the same test.
+    /// candidate.
     ///
     /// # Each mass comes from [`Self::probability`], deliberately
     ///
@@ -686,7 +686,7 @@ impl StutterModel {
     /// actually reach**, `1 − unreachable_mass` — and **not 1**. Spec §12's twelfth test
     /// says so and calls that quantity the truncated distribution's own total; the word this
     /// module uses is *reachable*, because the cutoffs are only one of the three reasons mass
-    /// goes missing (see [`Self::unreachable_mass`]).
+    /// goes missing (see `Self::unreachable_mass`).
     ///
     /// **How far short of 1 it falls, measured over the grid
     /// `the_censored_tail_and_its_complement_make_the_reachable_total` sweeps, which asserts
@@ -933,9 +933,7 @@ mod tests {
     /// fixture whose longer and shorter shares are equal — `0.05/0.05`, `0.1/0.1`,
     /// `0.01/0.01`. Measured by this step's review: making `part_repeat_longer_share()`
     /// return the shorter field left the whole library green at 4,354 passing tests, while
-    /// the accessor returned 0.012 where 0.004 is right. The two part-repeat accessors have
-    /// no caller outside this module yet, and the genotyping likelihood is the named coming
-    /// one — so the crossing would have been waiting for it rather than caught before it.
+    /// the accessor returned 0.012 where 0.004 is right.
     #[test]
     fn every_accessor_returns_its_own_rate() {
         let model = all_distinct();

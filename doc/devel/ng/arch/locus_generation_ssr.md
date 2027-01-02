@@ -190,7 +190,7 @@ Every row read at the cited line (2026-07-22). Convergence, not new types.
 
 ## Test & bench shape
 
-The definition of done is a dump tool, not "compiles": **`examples/ng_ssr_loci_dump.rs`**
+The definition of done was a dump tool, since deleted, not "compiles": **`examples/ng_ssr_loci_dump.rs`**
 (following `examples/ssr_psp_seqdump.rs`), a `#`-header of counts plus TSV rows, asserted on a
 small committed fixture (spec §9). The regression anchors: one locus per `SsrSegment` including
 uncovered; every fetched read accounted for; **complete observations match production's

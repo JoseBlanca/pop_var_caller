@@ -10,8 +10,8 @@ everything else there stands. The generic generator's own interfaces are in
 [`locus_generation_pileup.md`](locus_generation_pileup.md). Signatures are illustrative; the
 **contract** is the deliverable.*
 
-**No code yet.** The spec settles the design; this settles the shapes; the implementation plan
-orders the work.
+**Built** in `src/locus_generation/witness.rs`. The spec settles the design; this settles the shapes;
+the implementation plan orders the work.
 
 ## Module home
 

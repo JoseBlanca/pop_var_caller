@@ -5,8 +5,9 @@ on the same genotype likelihoods.
     compare: python loop_parity_check.py compare <sim.npz> <seed_json> <in.txt> <pvc_out.txt>
 
 `export` picks n_variable truly variable rows and n_nonvariable non-variable rows (default 5,000
-each), evenly spread, and writes them in the probe's format (src/calling/freq_loop_probe.rs) with
-the genome-wide seed seed_vs_grid fitted (read from its JSON). `compare` runs dm_loop on the same
+each), evenly spread, and writes them in the format read by pvc's
+probe, an ignored test deleted 2027-01-02 (50d5d9f3:src/calling/freq_loop_probe.rs), with the
+genome-wide seed seed_vs_grid fitted (read from its JSON). `compare` runs dm_loop on the same
 rows and reports how far the two loops' posteriors are apart and how often their calls differ.
 """
 

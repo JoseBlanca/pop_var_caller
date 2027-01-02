@@ -146,8 +146,8 @@ commands refuse one for these reasons:
   its duplicated segments do not add up to the bases that line gives, its segments are out of order
   or overlap, a contig is not in the reference, or a position is past the contig's end. So is a value
   the detection never writes: a probability or a share outside 0 to 1, an inbreeding coefficient
-  outside 0 to below 1, a negative number of copies, `NaN`, or a contig whose first `inbreeding`
-  line does not begin at position 1.
+  outside 0 to below 1, a negative number of copies, `NaN`, `inbreeding` lines for a sample whose
+  outcome is not `segments`, or a contig whose first `inbreeding` line does not begin at position 1.
 - **It has a sample the psps do not.** The digest already refuses a file made from more or fewer
   psps, so a subset of a cohort is never called with the whole cohort's file: run
   `estimate-parameters` on the subset. A file with this run's digest and one more sample was altered.

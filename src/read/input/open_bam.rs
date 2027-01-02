@@ -3683,8 +3683,8 @@ mod tests {
     /// and then fetched the wrong contig for every read. Order-aware equality
     /// catches it on the first transposed name.
     ///
-    /// Mutation-verified below by
-    /// `a_resolves_only_check_accepts_the_permutation_this_gate_rejects`.
+    /// What the replaced check did is recorded below, in
+    /// `the_superseded_resolves_only_probe_cannot_see_order`.
     #[test]
     fn t1_a_permuted_sq_list_is_rejected_naming_the_first_transposed_contig() {
         let permuted = vec![("chr2", 200, None), ("chr1", 100, None)];

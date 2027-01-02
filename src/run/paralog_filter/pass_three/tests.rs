@@ -22,6 +22,7 @@ use crate::paralog::{
     calibrate_from_the_ratio_histogram,
 };
 use crate::read_phase::fragments::RecordFragments;
+use crate::run::paralog_filter::shared_differences::RecordPlaces;
 use crate::run::paralog_filter::{
     LrHistogramShape, ParalogVerdicts, SpillEntry, SpillFile, SpilledSample, WindowCoverage,
 };
@@ -72,7 +73,7 @@ fn verdicts_over(ratios: Vec<f64>, target_fdr: f64) -> ParalogVerdicts {
     }
     let records_in_the_fit = histogram.total();
     ParalogVerdicts {
-        shared_differences: None,
+        record_places: RecordPlaces::default(),
         calibration: calibrate_from_the_ratio_histogram(
             &histogram,
             target_fdr,
@@ -81,7 +82,6 @@ fn verdicts_over(ratios: Vec<f64>, target_fdr: f64) -> ParalogVerdicts {
         ratios,
         records_in_the_fit,
         ratios_outside_the_histogram: 0,
-        config: CalibrationConfig::default(),
         lr_histogram,
         windowed: None,
     }
@@ -102,7 +102,7 @@ fn verdicts_that_remove_everything(ratios: Vec<f64>) -> ParalogVerdicts {
     };
     let curve = ParalogFdrCurve::from_histogram(&histogram, &prior);
     ParalogVerdicts {
-        shared_differences: None,
+        record_places: RecordPlaces::default(),
         calibration: ParalogCalibration {
             prior,
             curve,
@@ -112,7 +112,6 @@ fn verdicts_that_remove_everything(ratios: Vec<f64>) -> ParalogVerdicts {
         ratios,
         records_in_the_fit,
         ratios_outside_the_histogram: 0,
-        config: CalibrationConfig::default(),
         lr_histogram,
         windowed: None,
     }

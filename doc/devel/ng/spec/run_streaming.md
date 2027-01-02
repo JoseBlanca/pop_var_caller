@@ -775,32 +775,35 @@ merge — and not a second cut through the genome. Which axis is worth building 
   check has lowered the base qualities of a part of a read it judged misplaced, a read end that
   stopped inside an indel has been re-read, two overlapping mates have become one read. Calling
   neither undoes nor repeats any of it, so the settings those steps ran with are part of what the
-  file is. They are research switches read from the environment (`PVC_*`,
-  `src/cli/environment_switches.rs`), with defaults that move: two moved in the week of
-  2026-12-22 with no new format number.
+  file is. Most are constants of the code, and were research switches read from the environment
+  (`PVC_*`, `src/cli/environment_switches.rs`) until 2027-01-02, when the alternatives already
+  measured were removed (their code is in commit 50d5d9f3); three can still be set that way. The
+  values move: two moved in the week of 2026-12-22 with no new format number.
+  (A command checks these variables before it reads anything, and refuses a value a
+  switch does not take and, since 2027-01-02, a `PVC_…` name that is not one of its switches.)
 
   Thirteen entries in `[writer.parameters]`, each beginning `read-preparation-` (twelve in the
   files written on 2026-12-24 before `rewritten-ends-regain-quality` was added that day). **Each
-  holds the value the walk ran with, whether a switch set it or the default did**, so a default
+  holds the value the walk ran with, whether a switch set it or the code did**, so a value
   that moves is recorded without anyone remembering to. Every walk writes all thirteen; a setting
   that is off is the string `"off"` (`false` for the two that are yes or no,
   `rewritten-ends-regain-quality` and `reference-at-homozygous-variants`), never an absent key.
 
-  | key (after `read-preparation-`) | switch | what it records | default on 2026-12-24 |
+  | key (after `read-preparation-`) | switch | what it records | value with no switch set |
   |---|---|---|---|
   | `indel-read-end` | `PVC_INDEL_READ_END` | whether a read end that stops inside an indel is re-read as reads are collected (`reads`, `reads-only`), only at calling (`one-base`), or not at all (`off`) | `"reads"` |
   | `rewritten-ends-regain-quality` | `PVC_SHIFT_RESTORE` | whether a read end rewritten to an indel gets back the base qualities the shift check lowered on the bases laid anew (`indel_read_end.md` §7) | `true` |
-  | `mate-overlap` | `PVC_MATE_OVERLAP` | how the two reads of a pair are counted where they overlap: `fragment-posterior`, `fragment` or `sum` | `"fragment-posterior"` |
-  | `shift-check-prior-phred` | `PVC_SHIFT_PRIOR_PHRED` | the shift check's prior, in Phred, that a part of a read belongs some bases along; `"off"` where the check did not run | `60.0` |
-  | `shift-check-reach-bp` | `PVC_SHIFT_REACH` | how many bases to either side the shift check looks | `500` (60 before 2026-12-23) |
-  | `shift-check-min-moved-bp` | `PVC_SHIFT_MIN_SPAN` | the fewest aligned bases of a part the shift check may move | `10` (8 before 2026-12-23) |
-  | `clip-mismatches` | `PVC_CLIP_MISMATCH` | whether mismatches inside a read's soft clips count among its unexplained differences: `off`, `on` or `confirmed` | `"off"` |
-  | `reference-at-homozygous-variants` | `PVC_MISPLACE_REF_AT_HOM`, else `PVC_READ_STRAY` | whether a read's reference bases at its column's homozygous variants count among its unexplained differences | `true` |
-  | `clipped-snp-evidence` | `PVC_SOFTCLIP` | whether soft-clipped bases give SNP evidence: `on`, `capped` (without the condition that an aligned read shows the reference base) or `off` | `"on"` |
-  | `clipped-snp-min-matching-bases` | `PVC_SOFTCLIP_MIN_MATCH` | the fewest other clipped bases that must match the reference; `"off"` with the rule | `1` |
-  | `clipped-snp-ends` | `PVC_SOFTCLIP_ENDS` | which clips are used: `both`, or `five` for the read's 5′ end only; `"off"` with the rule | `"both"` |
-  | `partial-read-rescore-min-indel-bp` | `PVC_EXP_PARTIAL` | the shortest indel whose partial reads are re-scored with their soft-clipped bases; `"off"` where none is | `10` |
-  | `own-variant-positions` | `PVC_FINGERPRINT_OWN` | how many positions the research list of the sample's own variants held; `"off"` without a list | `"off"` |
+  | `mate-overlap` | none (`PVC_MATE_OVERLAP` until 2027-01-02) | how the two reads of a pair are counted where they overlap; `fragment` and `sum` only in files written under the switch | `"fragment-posterior"` |
+  | `shift-check-prior-phred` | none (`PVC_SHIFT_PRIOR_PHRED` until 2027-01-02) | the shift check's prior, in Phred, that a part of a read belongs some bases along | `60.0` |
+  | `shift-check-reach-bp` | none (`PVC_SHIFT_REACH` until 2027-01-02) | how many bases to either side the shift check looks | `500` (60 before 2026-12-23) |
+  | `shift-check-min-moved-bp` | none (`PVC_SHIFT_MIN_SPAN` until 2027-01-02) | the fewest aligned bases of a part the shift check may move | `10` (8 before 2026-12-23) |
+  | `clip-mismatches` | none (`PVC_CLIP_MISMATCH` until 2027-01-02) | whether mismatches inside a read's soft clips count among its unexplained differences; `on` and `confirmed` only in files written under the switch | `"off"` |
+  | `reference-at-homozygous-variants` | `PVC_READ_STRAY` (and `PVC_MISPLACE_REF_AT_HOM` until 2027-01-02) | whether a read's reference bases at its column's homozygous variants count among its unexplained differences | `true` |
+  | `clipped-snp-evidence` | none (`PVC_SOFTCLIP` until 2027-01-02) | whether soft-clipped bases give SNP evidence; `capped` (without the condition that an aligned read shows the reference base) and `off` only in files written under the switch | `"on"` |
+  | `clipped-snp-min-matching-bases` | none (`PVC_SOFTCLIP_MIN_MATCH` until 2027-01-02) | the fewest other clipped bases that must match the reference | `1` |
+  | `clipped-snp-ends` | none (`PVC_SOFTCLIP_ENDS` until 2027-01-02) | which clips are used: `both`, or `five` for the read's 5′ end only | `"both"` |
+  | `partial-read-rescore-min-indel-bp` | none (`PVC_EXP_PARTIAL` until 2027-01-02) | the shortest indel whose partial reads are re-scored with their soft-clipped bases | `10` |
+  | `own-variant-positions` | none (`PVC_FINGERPRINT_OWN` until 2027-01-02) | how many positions the research list of the sample's own variants held; always `"off"` since the list was removed (`read_stray.md` §3.5) | `"off"` |
 
   Switches that act on the walk and are not in the table: `PVC_MIN_MAPQ` is recorded already, as
   `read-filter-min-mapq`; `PVC_READ_STRAY` as the header's `read-stray`; `PVC_FAST_COLUMN` chooses

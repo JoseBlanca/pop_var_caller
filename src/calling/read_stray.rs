@@ -33,9 +33,9 @@ pub const UNCLASSED: ReadClassCode = ReadClassCode(u8::MAX);
 pub struct ReadStrayParameters {
     read_groups: Vec<ReadGroupStray>,
     /// `δ`, the chance the other copy carries a variant at a site; `None` scores reads placed here
-    /// from elsewhere at `u = 1` (spec §3.1, amended 2026-12-14).
+    /// from elsewhere at `u = 1`, which only tests ask for ([`Self::with_uniform_elsewhere`]).
     site_divergence: Option<f64>,
-    /// `q`, the chance a foreign read shows a variant; `None` scores it at `u = 1`.
+    /// `q`, the chance a foreign read shows a variant; `None` scores it at `u = 1`, in tests only.
     foreign_variant_frequency: Option<f64>,
 }
 
@@ -90,47 +90,28 @@ pub enum ReadStrayParametersError {
     FileOlderThanItsDeepRows { format: u32, wanted: u32 },
 }
 
-/// `δ` by default: the misplacement model's divergence between copies (3 in 100).
-/// `PVC_READ_STRAY_SITE=off` gives `u = 1`, and `=<δ>` another value; for measurement, not an
-/// interface.
-fn default_site_divergence() -> Option<f64> {
-    match std::env::var("PVC_READ_STRAY_SITE") {
-        Ok(v) if v == "off" => None,
-        Ok(v) => v.parse::<f64>().ok().filter(|v| *v > 0.0 && *v < 1.0),
-        Err(_) => Some(crate::read::misplacement::DEFAULT_MODEL.divergence),
-    }
-}
-
-/// **`q` by default, where no batches are declared: 1 in 3.** Not fitted: without batches the
-/// contaminant's frequency at the site is unknown, and 1 in 3 is the value measured (spec §3.1,
-/// amended 2026-12-14). `PVC_READ_STRAY_FOREIGN_Q=off` gives `u = 1`, and `=<q>` another value;
-/// for measurement, not an interface.
-fn default_foreign_variant_frequency() -> Option<f64> {
-    match std::env::var("PVC_READ_STRAY_FOREIGN_Q") {
-        Ok(v) if v == "off" => None,
-        Ok(v) => v.parse::<f64>().ok().filter(|v| (0.0..=1.0).contains(v)),
-        Err(_) => Some(FOREIGN_VARIANT_FREQUENCY),
-    }
-}
-
-/// [`default_foreign_variant_frequency`]'s value.
+/// **`q`, the chance a foreign read shows a variant, where no batches are declared: 1 in 3.** Not
+/// fitted: without batches the contaminant's frequency at the site is unknown, and 1 in 3 is the
+/// value measured (spec §3.1, amended 2026-12-14).
 pub const FOREIGN_VARIANT_FREQUENCY: f64 = 1.0 / 3.0;
 
 impl ReadStrayParameters {
     /// Every table and every foreign share absent: each read's aligner share at its stated MAPQ,
-    /// and no foreign share. What a run without a `[misplacement]` section calls with, and the
+    /// and no foreign share; `δ` is the misplacement model's divergence between copies, 3 in 100,
+    /// and `q` is [`FOREIGN_VARIANT_FREQUENCY`]. What a run without a `[misplacement]` section calls with, and the
     /// starting point [`Self::from_section`] fills in.
     #[must_use]
     pub fn absent(read_group_count: usize) -> Self {
         Self {
             read_groups: vec![ReadGroupStray::default(); read_group_count],
-            site_divergence: default_site_divergence(),
-            foreign_variant_frequency: default_foreign_variant_frequency(),
+            site_divergence: Some(crate::read::misplacement::DEFAULT_MODEL.divergence),
+            foreign_variant_frequency: Some(FOREIGN_VARIANT_FREQUENCY),
         }
     }
 
     /// The same tables with reads from elsewhere scored at `u = 1` in both slots, as before the
     /// 2026-12-14 amendment: for tests that check the tables' plumbing against that row.
+    #[cfg(test)]
     #[must_use]
     pub fn with_uniform_elsewhere(mut self) -> Self {
         self.site_divergence = None;
@@ -202,16 +183,6 @@ impl ReadStrayParameters {
                 out.read_groups[at].ln_placed_by_class = Some(vec![None; ReadClassCode::COUNT]);
             }
         }
-        let shares: Vec<f64> = out
-            .read_groups
-            .iter()
-            .filter_map(|group| group.foreign_share)
-            .collect();
-        if !shares.is_empty() {
-            crate::calling::quality::artifact_correction::record_run_foreign_share(
-                shares.iter().sum::<f64>() / shares.len() as f64,
-            );
-        }
         for row in &section.classes {
             let at = slot(&row.sample, row.read_group)?;
             let placement = match row.mate.as_str() {
@@ -226,17 +197,12 @@ impl ReadStrayParameters {
                 }
             };
             let code = usize::from(row.mapq_part) * 3 + placement;
-            if code >= ReadClassCode::UNFINGERPRINTED {
+            if code >= ReadClassCode::COUNT {
                 return Err(ReadStrayParametersError::UnknownClass {
                     mapq_part: row.mapq_part,
                     mate: row.mate.clone(),
                 });
             }
-            let code = if row.fingerprint {
-                code + usize::from(ReadClassCode::FINGERPRINT_OFFSET)
-            } else {
-                code
-            };
             if !(0.0..=1.0).contains(&row.chance) {
                 return Err(ReadStrayParametersError::ChanceOutOfRange {
                     read_group: row.read_group,
@@ -254,6 +220,7 @@ impl ReadStrayParameters {
 
     /// Set read group `read_group`'s table from `ln(1 − t_k)` per class code (`None` for a class
     /// without an entry) and its foreign share. For tests.
+    #[cfg(test)]
     pub fn set_read_group(
         &mut self,
         read_group: ReadGroupId,
@@ -371,7 +338,6 @@ mod tests {
             read_group,
             mapq_part,
             mate: mate.to_owned(),
-            fingerprint: false,
             chance,
             warrant: "fitted".to_owned(),
             reads: 500.0,
@@ -457,30 +423,6 @@ mod tests {
         assert_eq!(read.foreign_share(ReadGroupId(1)), None);
     }
 
-    /// **A fingerprinted class row lands in the fingerprinted half of the codes** (spec §3.5), and
-    /// the unfingerprinted class of the same MAPQ band and placement keeps its own chance.
-    #[test]
-    fn a_fingerprinted_class_row_is_its_own_class() {
-        let mut fingerprinted = class_row("a", 0, 2, "elsewhere", 0.3);
-        fingerprinted.fingerprint = true;
-        let section = Misplacement {
-            read_groups: vec![read_group_row(0, "a", Some(1e-4))],
-            classes: vec![class_row("a", 0, 2, "elsewhere", 0.2), fingerprinted],
-        };
-        let parameters =
-            ReadStrayParameters::from_section(&section, &[("a", &[ReadGroupId(0)])]).unwrap();
-        let rg0 = ReadGroupId(0);
-        let plain = ReadClassCode(2 * 3 + 1);
-        assert_eq!(
-            parameters.ln_aligner_placed(rg0, plain, 3, 75),
-            float::ln_1p(-0.2)
-        );
-        assert_eq!(
-            parameters.ln_aligner_placed(rg0, plain.with_fingerprint(), 3, 75),
-            float::ln_1p(-0.3)
-        );
-    }
-
     #[test]
     fn a_section_for_another_run_is_refused() {
         let section = Misplacement {
@@ -503,5 +445,34 @@ mod tests {
             ReadStrayParameters::from_section(&bad_class, &[("a", &[ReadGroupId(0)])]),
             Err(ReadStrayParametersError::UnknownClass { .. })
         ));
+    }
+
+    /// **A share above one half or a chance outside 0 to 1 is refused**: the first would say most
+    /// of a library's reads are another sample's, the second has no logarithm.
+    #[test]
+    fn a_share_or_a_chance_out_of_range_is_refused() {
+        let refused = |share: f64, chance: f64| {
+            let mut group = read_group_row(0, "a", Some(1e-4));
+            group.foreign_share = Some(share);
+            let section = Misplacement {
+                read_groups: vec![group],
+                classes: vec![class_row("a", 0, 2, "elsewhere", chance)],
+            };
+            ReadStrayParameters::from_section(&section, &[("a", &[ReadGroupId(0)])]).err()
+        };
+        assert!(refused(0.5, 1.0).is_none());
+        assert!(matches!(
+            refused(0.51, 0.2),
+            Some(ReadStrayParametersError::ShareOutOfRange { .. })
+        ));
+        for chance in [1.01, -0.01, f64::NAN] {
+            assert!(
+                matches!(
+                    refused(0.01, chance),
+                    Some(ReadStrayParametersError::ChanceOutOfRange { .. })
+                ),
+                "a chance of {chance}"
+            );
+        }
     }
 }

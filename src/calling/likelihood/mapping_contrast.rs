@@ -61,7 +61,8 @@
 //! (1 − m) · own(read | g)  +  m,       m = π·LR / (1 − π + π·LR),   LR = f_M(q) / f_L(q)
 //! ```
 //!
-//! `m` is what this module computes, one per complete observation.
+//! `m` is what this module computes, one per allele of the sample: every complete observation of an
+//! allele gets the same.
 //!
 //! # When it is zero
 //!
@@ -81,9 +82,17 @@
 //! # What it reads, and why that satisfies the aggregation contract
 //!
 //! An observation carries the sum and the sum of squares of its reads' mapping qualities, not
-//! each read's. Its reads are scored at their **mean** mapping quality: `m` is one number per
-//! observation, so pooling its reads stays the same arithmetic as before (spec §2.3). The normal
-//! distribution's own likelihood needs only the mean and the spread, which the two sums give.
+//! each read's. An allele's reads are scored at their **mean** mapping quality, so pooling its reads
+//! stays the same arithmetic as before (spec §2.3). The normal distribution's own likelihood needs
+//! only the mean and the spread, which the two sums give.
+//!
+//! **Both means are over all the sample's read groups** (amended 2027-01-02). Which copy of the
+//! sequence a read came from is a question about the locus and the sample, not about the lane. Until
+//! then the other alleles were averaged within each read group, so dividing a sample's reads into
+//! more read groups could leave its worst-mapped read alone in one. The share grows much faster than
+//! the deficit, so that read was nearly ignored: 3 reads at 70, 31 and 27 beside 6 at 67 have shares of
+//! 0, 0.17 and 0.7 one by one, and 0.0004 at their mean
+//! (`doc/devel/reports/reviews/sample_over_several_read_groups_2027-01-02.md` §5, §6).
 //!
 //! # The range
 //!
@@ -95,7 +104,7 @@
 //!   moves the evidence from about 4.8 natural-log units for `0/1` to about 0.8 for `1/1`: the
 //!   prior, not the reads, decides such a site.
 //! - **Hundreds of reads**: the top allele's spread is measured rather than floored, and the
-//!   comparison is per observation, so a few low-quality reads among many good ones of the same
+//!   comparison is per allele, so a few low-quality reads among many good ones of the same
 //!   allele are not singled out — they are pooled into that allele's mean.
 
 use super::GenericObservation;
@@ -110,43 +119,11 @@ pub const LOCUS_SPREAD_FLOOR: f64 = 10.0;
 /// The number of mapping-quality values a read placed here from elsewhere is spread over, 0 to 60.
 pub const MAPQ_VALUES: f64 = 61.0;
 
-/// The spread floor in force: [`LOCUS_SPREAD_FLOOR`] unless `PVC_FIXA_SPREAD` names another, and
-/// `None` when `PVC_FIXA=off` switches the term off. **An experiment's switches, not an
-/// interface** — kept so the term can be measured against its absence in the same build.
-fn spread_floor_in_force() -> Option<f64> {
-    static FLOOR: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
-    *FLOOR.get_or_init(|| {
-        if std::env::var("PVC_FIXA").is_ok_and(|v| v == "off" || v == "0") {
-            return None;
-        }
-        Some(
-            std::env::var("PVC_FIXA_SPREAD")
-                .ok()
-                .and_then(|v| v.parse::<f64>().ok())
-                .filter(|v| *v > 0.0)
-                .unwrap_or(LOCUS_SPREAD_FLOOR),
-        )
-    })
-}
-
 /// Fill `out` — one entry per observation in `supported`, cleared first — with each complete
 /// observation's chance of having come from elsewhere, `m` in the module's formula.
 pub fn fill_mismapped_shares(supported: &[GenericObservation], out: &mut Vec<f64>) {
     out.clear();
     out.resize(supported.len(), 0.0);
-    let Some(spread_floor) = spread_floor_in_force() else {
-        return;
-    };
-    fill_mismapped_shares_with(supported, spread_floor, out);
-}
-
-/// [`fill_mismapped_shares`] at a given spread floor, into an `out` already sized and zeroed.
-pub(crate) fn fill_mismapped_shares_with(
-    supported: &[GenericObservation],
-    spread_floor: f64,
-    out: &mut [f64],
-) {
-    debug_assert_eq!(out.len(), supported.len());
     // **The most-read allele, pooled over read groups.** Observations arrive ascending on
     // `(allele, read group)`, but nothing below relies on it: an allele is summed wherever its
     // rows are, which costs one pass per distinct allele and a sample shows few.
@@ -189,31 +166,55 @@ pub(crate) fn fill_mismapped_shares_with(
     } else {
         0.0
     };
-    let spread = measured_variance.sqrt().max(spread_floor);
+    let spread = measured_variance.sqrt().max(LOCUS_SPREAD_FLOOR);
     // ln f_M − ln of the normal density's constant: the ratio at zero deficit, in logs.
     let ln_ratio_at_zero_deficit =
         float::ln(spread * (2.0 * std::f64::consts::PI).sqrt()) - float::ln(MAPQ_VALUES);
 
+    // **Each other allele's reads are judged at their mean over the sample's read groups**, as the
+    // top allele's are, so the answer does not depend on how the reads were divided into read
+    // groups. An allele's observations usually follow one another: its share is worked out once.
+    let mut judged: Option<(u16, f64)> = None;
     for (slot, observation) in out.iter_mut().zip(supported) {
-        if observation.allele.get() == top_allele || observation.num_reads == 0 {
+        let allele = observation.allele.get();
+        if allele == top_allele || observation.num_reads == 0 {
             continue;
         }
-        let mean = f64::from(observation.mapq_sum) / f64::from(observation.num_reads);
-        let deficit = locus_mean - mean;
-        if deficit <= 0.0 {
-            continue;
-        }
-        let ln_ratio = ln_ratio_at_zero_deficit + deficit * deficit / (2.0 * spread * spread);
-        if ln_ratio <= 0.0 {
-            continue;
-        }
-        let prior = float::powf(10.0, -mean / 10.0).min(1.0);
-        let weighted = prior * float::exp(ln_ratio);
-        *slot = if weighted.is_finite() {
-            weighted / (1.0 - prior + weighted)
-        } else {
-            1.0
+        let share = match judged {
+            Some((of, share)) if of == allele => share,
+            _ => {
+                let (reads, sum) = supported
+                    .iter()
+                    .filter(|o| o.allele.get() == allele)
+                    .fold((0_u64, 0_u64), |(n, s), o| {
+                        (n + u64::from(o.num_reads), s + u64::from(o.mapq_sum))
+                    });
+                let mean = sum as f64 / reads as f64;
+                share_at(mean, locus_mean, spread, ln_ratio_at_zero_deficit)
+            }
         };
+        judged = Some((allele, share));
+        *slot = share;
+    }
+}
+
+/// `m` for reads of mean mapping quality `mean`, where the sample's most-read allele has mean
+/// `locus_mean` and spread `spread` (the module's formula).
+fn share_at(mean: f64, locus_mean: f64, spread: f64, ln_ratio_at_zero_deficit: f64) -> f64 {
+    let deficit = locus_mean - mean;
+    if deficit <= 0.0 {
+        return 0.0;
+    }
+    let ln_ratio = ln_ratio_at_zero_deficit + deficit * deficit / (2.0 * spread * spread);
+    if ln_ratio <= 0.0 {
+        return 0.0;
+    }
+    let prior = float::powf(10.0, -mean / 10.0).min(1.0);
+    let weighted = prior * float::exp(ln_ratio);
+    if weighted.is_finite() {
+        weighted / (1.0 - prior + weighted)
+    } else {
+        1.0
     }
 }
 
@@ -240,8 +241,8 @@ mod tests {
     }
 
     fn shares(rows: &[GenericObservation]) -> Vec<f64> {
-        let mut out = vec![0.0; rows.len()];
-        fill_mismapped_shares_with(rows, LOCUS_SPREAD_FLOOR, &mut out);
+        let mut out = Vec::new();
+        fill_mismapped_shares(rows, &mut out);
         out
     }
 
@@ -324,5 +325,26 @@ mod tests {
     fn a_read_at_mapping_quality_zero_below_a_good_majority_drops_out() {
         let rows = [observation(0, 0, &[0]), observation(1, 0, &[60; 10])];
         assert_eq!(shares(&rows)[0], 1.0);
+    }
+    /// **How the sample's reads are divided into read groups does not change what they are worth.**
+    /// A true heterozygote of HG002 (chr2:801474): 6 reference reads at 67 and 3 alternative reads
+    /// at 70, 31 and 27. With each alternative read in a read group of its own, the one at 27 was
+    /// taken as misplaced with chance 0.7, and the site was called `0/0`.
+    #[test]
+    fn a_minority_over_several_read_groups_is_judged_at_its_mean_over_them() {
+        let one = shares(&[
+            observation(0, 0, &[67; 6]),
+            observation(1, 0, &[70, 31, 27]),
+        ]);
+        let several = shares(&[
+            observation(0, 0, &[67; 2]),
+            observation(0, 1, &[67; 3]),
+            observation(0, 3, &[67; 1]),
+            observation(1, 0, &[70]),
+            observation(1, 1, &[31]),
+            observation(1, 2, &[27]),
+        ]);
+        assert!(one[1] > 0.0 && one[1] < 1e-3, "{}", one[1]);
+        assert_eq!(several, vec![0.0, 0.0, 0.0, one[1], one[1], one[1]]);
     }
 }

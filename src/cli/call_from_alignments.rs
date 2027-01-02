@@ -22,9 +22,8 @@
 //! rather than from a document.
 //!
 //! **The catalog is not optional and it is not a repeat caller's input.** It is what says where
-//! the repeat tracts are, so the run can route them; every locus is called down the SNP/indel
-//! path today and a tract is counted as ground this caller has not built yet, which the run's
-//! own counts say out loud.
+//! the repeat tracts are, so the run can route them: a tract is called down its own path, as
+//! below, and everything else down the SNP/indel path.
 //!
 //! # Where this run is short, and it says so rather than being wrong
 //!
@@ -51,6 +50,7 @@ use clap::Args;
 use thiserror::Error;
 
 use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
+use crate::calling::inference::CallingLoopConfig;
 use crate::calling::inference::summarise_condition::SummariseConditionLoop;
 use crate::calling::likelihood::ssr_emission::StutterSubstitutionEmission;
 use crate::cli::calling_run::{self, AdvancedCallingFlags, CallingFlags};
@@ -315,7 +315,9 @@ pub enum CallFromAlignmentsCliError {
     },
 
     /// The `--explain-loci` explanation could not be written.
-    #[error("writing the --explain-loci explanation to {path}")]
+    #[error(
+        "the VCF is complete, but the --explain-loci explanation could not be written to {path}"
+    )]
     ExplanationNotWritten {
         /// The TSV.
         path: PathBuf,
@@ -354,9 +356,12 @@ pub enum CallFromAlignmentsCliError {
         parameters: PathBuf,
     },
 
-    /// The hidden-duplication filter could not finish the run.
-    #[error("the hidden-duplication filter could not finish this run")]
+    /// A step after calling failed. Its text says whether the calls are kept, and how to finish
+    /// the run from them.
+    #[error("{calls}")]
     ParalogFilter {
+        /// What is left of the calling.
+        calls: crate::cli::calls_kept::CallsAfterAFailure,
         /// What the filter said.
         #[source]
         source: crate::run::paralog_filter::ParalogFilterError,
@@ -481,7 +486,9 @@ impl From<calling_run::RunTailError> for CallFromAlignmentsCliError {
             calling_run::RunTailError::CallsNotWritten { path, source } => {
                 Self::CallsNotWritten { path, source }
             }
-            calling_run::RunTailError::ParalogFilter { source } => Self::ParalogFilter { source },
+            calling_run::RunTailError::ParalogFilter { calls, source } => {
+                Self::ParalogFilter { calls, source }
+            }
             calling_run::RunTailError::ExplanationNotWritten { path, source } => {
                 Self::ExplanationNotWritten { path, source }
             }
@@ -710,7 +717,7 @@ pub fn run_call_from_alignments(
         },
         segmentation,
         numbers.parameters,
-        calling_run::calling_loop_config_for_this_run()?,
+        CallingLoopConfig::default(),
         candidate_selection,
         merge_parameters,
     )
@@ -765,8 +772,8 @@ pub fn run_call_from_alignments(
     // decided nothing.
     // **The run's own scratch directory, made only where something will be parked in it**, and
     // removed when `scratch` is dropped — at the end of this function, on its success or on any
-    // error that returns through it, unless the run failed with `--keep-tmp-on-error`: only the
-    // last step, `the_run_succeeded`, counts as success.
+    // error that returns through it, unless the run failed after calling had ended or was given
+    // `--keep-tmp-on-error`: only the last step, `the_run_succeeded`, counts as success.
     calling_run::warn_of_read_phase_without_the_duplication_filter(asked_for.is_some(), ploidy);
     let mut scratch = match asked_for {
         Some(_) => Some(calling_run::scratch_directory_for(

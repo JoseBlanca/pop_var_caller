@@ -124,7 +124,7 @@ impl ReadsBehindEachCalibration {
     ///   refusing.
     /// - **each rate's warrant is the one that read group's calibration carries**, with one
     ///   legitimate disagreement: a rate assembly *refused* leaves the calibration `Defaulted`
-    ///   beside a rate that is not (`from_fitted_rate` refuses a zero rate). Anything else means
+    ///   beside a rate that is not (a zero rate gives no multiplier). Anything else means
     ///   the two came from different fits.
     ///
     /// **A `Recalibrated` calibration is held to neither per-row rule and writes no count**: its
@@ -177,8 +177,8 @@ impl ReadsBehindEachCalibration {
                          entry was fitted over a different set of read groups than the run has",
                         calibration.provenance
                     );
-                    // **The scale carries the rate's own warrant** — `from_fitted_rate` copies
-                    // it — with the one legitimate disagreement named above.
+                    // **The scale carries the rate's own warrant** —
+                    // with the one legitimate disagreement named above.
                     assert!(
                         calibration.provenance == Provenance::Defaulted
                             || rate.is_none_or(|rate| calibration.provenance == rate.provenance),
@@ -1245,8 +1245,6 @@ mod tests {
     use super::*;
     use crate::calling::genotype_prior::SpectrumSeed;
     use crate::calling::likelihood::ssr::{DEFAULT_OUTLIER_WEIGHT, RepeatTractOutlierWeight};
-    use crate::float;
-    use crate::parameter_estimation::calibration::MintedReadErrors;
     use crate::parameter_estimation::joint::contamination::{
         ContaminationEstimate, NotIdentifiedReason,
     };
@@ -1292,19 +1290,13 @@ mod tests {
         }
     }
 
-    /// The accumulator's total for a read group whose reads averaged `mean_reported_error` apiece.
-    fn a_read_groups_minted_totals(mean_reported_error: f64, reads: u32) -> MintedReadErrors {
-        MintedReadErrors::of_observation(float::ln(mean_reported_error) * f64::from(reads), reads)
-    }
-
     /// **Three fitted rates whose scales all differ**, so a row written under the wrong read
     /// group cannot pass a value check. **The scales are what
     /// [`calibrations_built_from_the_runs_rates`] makes of them**; an assembled run scores every
     /// read group at 1, `Recalibrated`, whatever its rate:
     ///
     /// - read group 0: 0.004 over reads averaging 0.008, so a **scale of 0.5**, fitted;
-    /// - read group 1: a rate of **zero**, which `ReadGroupCalibration::from_fitted_rate` refuses
-    ///   — so its calibration is the honest defaulted one, scale 1.0, and the 4,242 reads behind
+    /// - read group 1: a rate of **zero**, which gives no multiplier — so its calibration is the honest defaulted one, scale 1.0, and the 4,242 reads behind
     ///   the refused rate are what the file must **not** write beside that 1.0;
     /// - read group 2: 0.001 over reads averaging 0.004, so a **scale of 0.25**, borrowed.
     fn the_runs_fitted_rates() -> BTreeMap<ReadGroupId, Estimate<ErrorRate>> {
@@ -1331,14 +1323,6 @@ mod tests {
         rates: &BTreeMap<ReadGroupId, Estimate<ErrorRate>>,
     ) -> ReadsBehindEachCalibration {
         ReadsBehindEachCalibration::of_the_fits_rates(rates, run.calibration_by_read_group())
-    }
-
-    fn the_runs_minted_totals() -> BTreeMap<ReadGroupId, MintedReadErrors> {
-        BTreeMap::from([
-            (ReadGroupId(0), a_read_groups_minted_totals(0.008, 1_000)),
-            (ReadGroupId(1), a_read_groups_minted_totals(0.008, 1_000)),
-            (ReadGroupId(2), a_read_groups_minted_totals(0.004, 1_000)),
-        ])
     }
 
     /// A contamination fraction this read group's own reads produced.
@@ -1637,7 +1621,6 @@ mod tests {
         let _ = read_groups;
         RunParameters::assemble(
             &the_runs_fitted_rates(),
-            &the_runs_minted_totals(),
             contamination,
             batching,
             the_runs_inbreeding()
@@ -1680,22 +1663,23 @@ mod tests {
     /// **The calibrations [`the_runs_fitted_rates`] make when built by hand**, as
     /// `RunParameters::assemble` built them before base-quality recalibration (2026-12-09): each
     /// rate over its read group's own mean minted error, and the honest `Defaulted` where
-    /// `from_fitted_rate` refuses. So 0.5 fitted, 2.0 defaulted and 0.25 borrowed.
+    /// the rate is zero. So 0.5 fitted, 2.0 defaulted and 0.25 borrowed.
     ///
     /// **Not what any run assembles now** — every assembled read group is `Recalibrated` at 1 —
     /// but what a file's `fitted_here`, `borrowed` and `defaulted` multipliers still are, and the
     /// only calibrations against which `of_the_fits_rates`' per-row rules and the count beside a
     /// multiplier can be exercised.
     fn calibrations_built_from_the_runs_rates() -> Vec<ReadGroupCalibration> {
-        let rates = the_runs_fitted_rates();
-        let totals = the_runs_minted_totals();
-        (0..3)
-            .map(|group| {
-                let id = ReadGroupId(group);
-                ReadGroupCalibration::from_fitted_rate(&rates[&id], totals[&id])
-                    .unwrap_or_else(ReadGroupCalibration::defaulted)
-            })
-            .collect()
+        let over_its_mean = |scale: f64, provenance: Provenance| ReadGroupCalibration {
+            scale,
+            provenance,
+            scale_standard_error: None,
+        };
+        vec![
+            over_its_mean(0.5, Provenance::FittedHere),
+            ReadGroupCalibration::defaulted(),
+            over_its_mean(0.25, Provenance::Borrowed),
+        ]
     }
 
     /// **The fixture run, scored under [`calibrations_built_from_the_runs_rates`]** rather than
@@ -2522,7 +2506,6 @@ mod tests {
             ReadGroupId(0),
             a_fitted_rate(0.004, Provenance::FittedHere, 812_344),
         )]);
-        let totals = BTreeMap::from([(ReadGroupId(0), a_read_groups_minted_totals(0.008, 1_000))]);
         let one_coefficient = vec![an_inbreeding_estimate(
             0.42,
             Provenance::FittedHere,
@@ -2530,7 +2513,6 @@ mod tests {
         )];
         let run = RunParameters::assemble(
             &rates,
-            &totals,
             &BTreeMap::new(),
             DeclaredBatches::all_together(&read_groups),
             one_coefficient
@@ -2572,10 +2554,8 @@ mod tests {
     /// **A run whose error rates were themselves defaulted writes a multiplier of 1, warranted
     /// `recalibrated`, with no count, and its own reader accepts the file.**
     ///
-    /// **The state, and how a run reaches it.**
-    /// [`resolve_error_rates`](crate::parameter_estimation::generic::fallback::resolve_error_rates)
-    /// hands a read group with too few sites to fit, no sibling above the floor to borrow from
-    /// and nothing supplied the pre-pass's own constant —
+    /// **The state, and how a run reaches it.** A read group with too few sites to fit, no sibling
+    /// above the floor to borrow from and nothing supplied gets the pre-pass's own constant —
     /// [`DEFAULT_ERROR_RATE`](crate::parameter_estimation::DEFAULT_ERROR_RATE) at
     /// 0.001, marked `Defaulted`. That is the low-data corner `CLAUDE.md` commits this caller to:
     /// one gene, a panel, a shallow single sample.
@@ -2584,9 +2564,7 @@ mod tests {
     /// each library's own mean minted error, with the rate's warrant copied on. Since
     /// base-quality recalibration every read was charged its read group's table when it was
     /// walked, so the multiplier is 1 whatever the rate and whatever its warrant: a defaulted rate
-    /// must not leak onto the multiplier as `defaulted`, nor its zero-read count as a count. The
-    /// two libraries still report different qualities, either side of HG002's measured
-    /// 2.9055 × 10⁻⁴, so a multiplier still built from the rate could not come out at 1 on both.
+    /// must not leak onto the multiplier as `defaulted`, nor its zero-read count as a count.
     #[test]
     fn a_run_whose_rates_were_defaulted_writes_a_file_its_own_reader_accepts() {
         let read_groups =
@@ -2604,18 +2582,12 @@ mod tests {
                 a_fitted_rate(defaulted_rate, Provenance::Defaulted, 0),
             ),
         ]);
-        // Two libraries at real reported qualities — about Q36 and Q33.
-        let totals = BTreeMap::from([
-            (ReadGroupId(0), a_read_groups_minted_totals(2.5e-4, 1_000)),
-            (ReadGroupId(1), a_read_groups_minted_totals(5e-4, 1_000)),
-        ]);
         let coefficients = vec![
             an_inbreeding_estimate(0.42, Provenance::FittedHere, 180_600_412),
             an_inbreeding_estimate(0.11, Provenance::FittedHere, 180_600_412),
         ];
         let run = RunParameters::assemble(
             &rates,
-            &totals,
             &BTreeMap::new(),
             DeclaredBatches::all_together(&read_groups),
             coefficients.iter().map(|estimate| estimate.value).collect(),
@@ -3262,7 +3234,6 @@ mod tests {
         )];
         let run = RunParameters::assemble(
             &rates,
-            &BTreeMap::from([(ReadGroupId(0), a_read_groups_minted_totals(0.008, 1_000))]),
             &BTreeMap::from([(ReadGroupId(0), identified(0.031, 4_211, 90_233))]),
             DeclaredBatches::all_together(&read_groups),
             inbreeding.iter().map(|estimate| estimate.value).collect(),
@@ -3510,7 +3481,6 @@ mod tests {
         )];
         let run = RunParameters::assemble(
             &rates,
-            &BTreeMap::from([(ReadGroupId(0), a_read_groups_minted_totals(0.008, 1_000))]),
             &BTreeMap::from([(ReadGroupId(0), identified(0.031, 4_211, 90_233))]),
             DeclaredBatches::all_together(&read_groups),
             inbreeding.iter().map(|estimate| estimate.value).collect(),

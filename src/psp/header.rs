@@ -552,12 +552,12 @@ pub const MAX_HEADER_BODY_BYTES: u64 = (16 * 1024 * 1024) - HEADER_FRAMING_BYTES
 ///
 /// **1.7 since 2026-12-16** (branch `read-stray`), when each record body gained
 /// `observation-shared-difference-masks`: which of an observation's shared differences each of its
-/// read pairs carries. A 1.6 psp carries none, and the share-of-pairs rule would see no pair carry
-/// anything, so it is refused.
+/// read pairs carries. A 1.6 psp carries none, and the share-of-pairs rule (removed since)
+/// would have seen no pair carry anything, so it is refused.
 ///
 /// **1.8 since 2026-12-20** (branch `day-merge`), when two overlapping mates of one read pair
-/// became one read at the positions both cover (`locus_generation_pileup.md` §5;
-/// `MateOverlapRule::FragmentPosterior`). The layout is unchanged; what an observation's
+/// became one read at the positions both cover (`locus_generation_pileup.md` §5).
+/// The layout is unchanged; what an observation's
 /// read counts and summed errors hold is not: a 1.7 psp counts such a fragment as two reads, one
 /// at the mates' summed quality and one at Phred 0, and calling it beside 1.8 psps would mix the
 /// two countings in one cohort, so it is refused.
@@ -566,7 +566,15 @@ pub const MAX_HEADER_BODY_BYTES: u64 = (16 * 1024 * 1024) - HEADER_FRAMING_BYTES
 /// ([`WriterProvenance::commit`]) and the read-preparation settings
 /// (`run::read_preparation_provenance`). No record changed, and a 1.8 psp without them is read
 /// and reported as not recording them, so no number was needed to refuse it.
-pub const FORMAT_VERSION: (u16, u16) = (1, 8);
+///
+/// **1.9 since 2027-01-02** (branch `read-own-chance`), when each record body gained
+/// `observation-singled-out-reads`: the reads of an observation with a chance above one in a
+/// thousand of having come from another copy, each with its own chance, and the reads of another
+/// class than the rest. Calling a 1.8 psp would give every read of a joined record the average of
+/// the reads sharing its bases, where this pvc gives each its own, so a 1.8 psp is refused. The
+/// same version dropped `observation-shared-difference-masks`, which no rule had read since the
+/// share-of-pairs rule was removed.
+pub const FORMAT_VERSION: (u16, u16) = (1, 9);
 
 /// The largest integer a TOML value can carry: TOML's integer is signed 64-bit.
 ///
@@ -795,9 +803,9 @@ impl Header {
                 "this pvc reads format {}.{} or a later {}.x; earlier psps lack the chain-id base \
                  read-backed phase needs, type their repeats without their flank window, carry no \
                  shared differences, charge their reads without a base-quality recalibration, \
-                 fold a read's misplacement into its error, carry no read classes, carry no \
-                 shared-difference masks, or count two overlapping mates of a read pair as two \
-                 reads",
+                 fold a read's misplacement into its error, carry no read classes, count two \
+                 overlapping mates of a read pair as two reads, or do not say which of a \
+                 position's reads may have come from another copy",
                 FORMAT_VERSION.0, FORMAT_VERSION.1, FORMAT_VERSION.0
             )));
         }
@@ -2175,7 +2183,7 @@ mod tests {
         assert_eq!(&bytes[..4], b"NGP\n");
         let body = body_of(&bytes);
         for expected in [
-            "format-version = \"1.8\"",
+            "format-version = \"1.9\"",
             "read-stray = \"off\"",
             // Each read group's shape, in its recalibration row (format 1.6).
             "top-mapq = 60",
@@ -2353,9 +2361,8 @@ mod tests {
         }
     }
 
-    /// **A psp of the minor before this one is refused, and told why and what to do.** A 1.7 psp
-    /// has this format's layout, but counts two overlapping mates of a read pair as two reads
-    /// where this pvc counts one (format 1.8), so it must not be called beside 1.8 psps.
+    /// **A psp of the minor before this one is refused, and told why and what to do.** A 1.8 psp
+    /// does not say which of an observation's reads may have come from elsewhere (format 1.9).
     #[test]
     fn a_psp_of_the_minor_before_is_refused_and_told_to_be_written_again() {
         let written = a_written_header();
@@ -2398,7 +2405,7 @@ mod tests {
             .filter(|line| !line.starts_with("repeat-ground"))
             .map(|line| format!("{line}\n"))
             .collect();
-        let an_older_layout = "format-version = \"1.8\"\n\
+        let an_older_layout = "format-version = \"1.9\"\n\
                                sample = 7\n\
                                [segmentation]\n\
                                whatever-1-2-had = true\n";
@@ -2423,10 +2430,10 @@ mod tests {
         let mut written = a_written_header();
         let bytes = written.encode().expect("a valid header encodes");
         let body = body_of(&bytes)
-            .replace("format-version = \"1.8\"", "format-version = \"1.9\"")
+            .replace("format-version = \"1.9\"", "format-version = \"1.10\"")
             .replace("sample = ", "a-key-a-later-minor-added = 4000\nsample = ");
 
-        written.format_version = (1, 9);
+        written.format_version = (1, 10);
         let (read_back, _) = decoded(&framed(&body)).expect("a later minor of this major reads");
         assert_eq!(
             read_back, written,
@@ -2441,9 +2448,9 @@ mod tests {
     fn the_writer_refuses_to_stamp_a_version_it_does_not_produce() {
         let mut header = a_written_header();
         header.format_version = (2, 1);
-        let refused = header.encode().expect_err("this writer produces 1.8");
+        let refused = header.encode().expect_err("this writer produces 1.9");
         assert!(
-            refused.to_string().contains("produces 1.8"),
+            refused.to_string().contains("produces 1.9"),
             "got {refused}"
         );
     }

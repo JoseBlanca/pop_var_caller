@@ -681,10 +681,8 @@ pub struct SelectionScratch {
     /// `doc/devel/ng/research/tract_genotype_accuracy_2026-09-03.md` §6.5 for why the pre-pass
     /// lives in selection).
     ///
-    /// **Empty except on the repeat-tract path with discovery switched on** — the ordinary path
-    /// never fills it, and a tract with discovery off (the shipped default) leaves it as
-    /// [`reset_for`](Self::reset_for) did, so admission can tell "off" from "on and nothing
-    /// found" by its length.
+    /// **Empty except at an STR segment**: the ordinary path never fills it, and an STR bundle
+    /// runs no discovery pre-pass and leaves it as [`reset_for`](Self::reset_for) did.
     discovery_nominated: Vec<bool>,
 }
 
@@ -1779,9 +1777,8 @@ mod tests {
         );
         assert!(
             scratch.discovery_nominated.is_empty(),
-            "a reset locus must not see the previous tract's discovery nominations — and empty \
-             is also how admission reads *discovery off*, so a leftover flag would switch \
-             discovery on at a locus that never asked for it"
+            "a reset locus must not see the previous tract's discovery nominations: an STR bundle \
+             runs no discovery pre-pass, and a leftover flag would admit an allele at it"
         );
     }
 

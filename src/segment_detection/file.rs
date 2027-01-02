@@ -430,6 +430,13 @@ fn parse(text: &str, contigs: &ContigList) -> Result<Parsed, (usize, String)> {
                     .parse::<u64>()
                     .map_err(|_| wrong("a count is not a whole number"))
             };
+            let coefficients_left = count(coefficients)?;
+            // Calling would leave them unread, whatever they say.
+            if coefficients_left != 0 && outcome != SEGMENTS {
+                return Err(wrong(
+                    "inbreeding segments for a sample whose outcome says it is called without them",
+                ));
+            }
             current = Some(InProgress {
                 sample: SampleInFile {
                     duplicated: DuplicatedSegments::default(),
@@ -440,7 +447,7 @@ fn parse(text: &str, contigs: &ContigList) -> Result<Parsed, (usize, String)> {
                         .ok_or_else(|| wrong("the share told apart is not a number from 0 to 1"))?,
                 },
                 duplicated_left: count(duplicated)?,
-                coefficients_left: count(coefficients)?,
+                coefficients_left,
                 bases_left: count(duplicated_bases)?,
             });
             continue;
@@ -763,7 +770,12 @@ mod tests {
             "inbreeding\ta\tone\t1\t0.990000",
         ];
         for (line, field, values) in [
-            (0, 3, &["NaN", "-0.1", "1"][..]),
+            (
+                0,
+                2,
+                &["not_inbred", "untrustworthy", "declared", "other"][..],
+            ),
+            (0, 3, &["NaN", "-0.1", "1"]),
             (0, 4, &["NaN", "inf", "-1"]),
             (0, 5, &["NaN", "1.1", "-0.1"]),
             (0, 6, &["2499", "2501", "-1", "many"]),
@@ -787,6 +799,57 @@ mod tests {
         }
     }
 
+    /// **However the file is damaged, it is refused or read as a cohort that it could have been
+    /// written for**: every sample's segments in order, apart and within their contigs, and every
+    /// coefficient possible.
+    #[test]
+    fn a_damaged_file_is_refused_or_says_something_possible() {
+        let (_, text) = a_file();
+        let contigs = contigs();
+        let mut damage = crate::damaged_text::Damage::seeded(20_270_102);
+        let (mut refused, mut read_all_the_same) = (0, 0);
+        for _ in 0..20_000 {
+            let damaged = damage.of(&text);
+            let Ok(read) = parse(&damaged, &contigs) else {
+                refused += 1;
+                continue;
+            };
+            read_all_the_same += 1;
+            for sample in read.by_name.values() {
+                let along = &sample.inbreeding;
+                assert!(
+                    along.outcome == SEGMENTS || along.by_contig.is_empty(),
+                    "{damaged}"
+                );
+                for (&contig, coefficients) in &along.by_contig {
+                    let length = contigs.entries[contig as usize].length;
+                    assert_eq!(coefficients[0].0, 1, "{damaged}");
+                    assert!(
+                        coefficients.is_sorted_by(|one, next| one.0 < next.0),
+                        "{damaged}"
+                    );
+                    assert!(
+                        coefficients
+                            .iter()
+                            .all(|(first, f)| *first <= length && (0.0..1.0).contains(f)),
+                        "{damaged}"
+                    );
+                }
+                let mut before = (0, 0);
+                for (contig, segment) in sample.duplicated.iter() {
+                    assert!(before < (contig, segment.first), "{damaged}");
+                    assert!(segment.first <= segment.last, "{damaged}");
+                    assert!(
+                        segment.last <= contigs.entries[contig as usize].length,
+                        "{damaged}"
+                    );
+                    before = (contig, segment.last);
+                }
+            }
+        }
+        assert!(refused > 10_000 && read_all_the_same > 500);
+    }
+
     #[test]
     fn a_place_touches_a_segment_by_one_base_or_not_at_all() {
         let duplicated = SampleInFile::found(&a_sample("a")).duplicated;
@@ -795,6 +858,10 @@ mod tests {
         assert!(duplicated.touch(0, 2_000, 2_000));
         assert!(!duplicated.touch(0, 2_001, 9_000));
         assert!(duplicated.touch(0, 2_001, 9_001));
+        assert!(
+            duplicated.touch(0, 1_900, 2_100),
+            "it starts inside and ends past the segment"
+        );
         assert!(!duplicated.touch(1, 501, 600));
         assert!(!duplicated.touch(7, 1, 1_000_000));
     }

@@ -1456,10 +1456,10 @@ surveyed, which is the failure this section's instrument was rebuilt to make lou
 
 **And the instrument built to supply it cannot reach below the floors — measured 2026-08-07, and
 this is why the table was pending.** The obvious way to see under a floor is to lower it and
-re-type, which is what `examples/ng_str_stutter_by_library.rs` and
-`scripts/ng_str_library_survey.sh` were built to do. It does not work, and the reason is structural
-rather than a bug in either. *(Both tools survive and both now read the catalog rather than typing
-the genome themselves, so "re-type" below means "read the file back at a lower floor". The
+re-type, which is what `d4bb3dff:examples/ng_str_stutter_by_library.rs` and
+`50d5d9f3:scripts/ng_str_library_survey.sh` were built to do. It does not work, and the reason is
+structural rather than a bug in either. *(Both tools are deleted; before that, both had come to read
+the catalog rather than typing the genome themselves, so "re-type" below means "read the file back at a lower floor". The
 structural failure is unchanged — it is a property of what a low floor does to bundling, not of
 where the repeats came from — and a second bound now sits under it, §5.3.)*
 
@@ -1940,7 +1940,7 @@ entries rather than millions — with the current numbers recorded when the real
 walks each cohort.
 
 1. **The fit recovers known stutter behaviour, exactly rather than by simulation.**
-   [`../../../../examples/ng_str_stutter_harness.rs`](../../../../examples/ng_str_stutter_harness.rs)
+   `50d5d9f3:examples/ng_str_stutter_harness.rs` (deleted 2027-01-02)
    weights every entry by its exact probability under a known truth, so what it reports is bias with
    no sampling noise in it. **Three algebraic checks run before any fit, and each rejects a broken
    scoring rule in one line**: the rule sums to one over the entry space at any parameter values; no

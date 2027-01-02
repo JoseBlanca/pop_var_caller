@@ -61,9 +61,8 @@
 //!   **⚑ And it is the one row of this table whose `defaulted` warrant does not mean the run took
 //!   the number in the middle column.** The other three warranted numbers are *taken* from a
 //!   constant, so `defaulted` fixes the value; a multiplier is a fitted error **rate** divided by
-//!   the geometric mean of that read group's minted error, and
-//!   [`from_fitted_rate`](crate::calling::likelihood::ReadGroupCalibration::from_fitted_rate)
-//!   copies the **rate's** warrant onto the ratio. The pre-pass's error-rate ladder has a
+//!   the geometric mean of that read group's minted error, and assembly, until 2026-12-09,
+//!   copied the **rate's** warrant onto the ratio. The pre-pass's error-rate ladder has a
 //!   `Defaulted` bottom rung of its own —
 //!   [`DEFAULT_ERROR_RATE`](crate::parameter_estimation::DEFAULT_ERROR_RATE) at
 //!   0.001, taken by a read group with too few sites to fit, no sibling to borrow from and nothing
@@ -629,7 +628,7 @@ mod tests {
     /// writes, and the file's own reader accepts that.**
     ///
     /// **Contamination's absence is already held elsewhere** — `to_run_parameters`'s
-    /// `an_absent_contamination_table_is_not_a_table_of_zeros` is spec §5's first-row fixture and
+    /// `an_absent_contamination_table_gives_an_uncontaminated_run` is spec §5's first-row fixture and
     /// covers what the run then scores and reports, and `to_toml` pins that no section is
     /// written. What no test held is the pair above: that a file naming **no slippage row and no
     /// substitution-rate row at all** is a legal file rather than a broken one, which is what a

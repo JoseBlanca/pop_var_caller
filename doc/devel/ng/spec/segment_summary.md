@@ -105,7 +105,7 @@ that, and the census in front of it can still be read.
 
 **The data.** Tomato, chromosome 1, 4 to 9 Mb, four accessions, each at all its reads and cut to
 about 3 reads a position. Human, HG002 and HG06807 at 30 reads a position, chromosome 20, 10 to
-14 Mb. Measured by [`examples/segment_summary_probe.rs`](../../../../examples/segment_summary_probe.rs)
+14 Mb. Measured by `50d5d9f3:examples/segment_summary_probe.rs`
 from psps, before the code was written. §4.5 to §4.7 were measured with the code itself.
 
 ### 4.1 Which positions are stored
@@ -243,7 +243,7 @@ The non-inbred stretches agree too. With all the sites, the exact counts give 8.
 all the reads, 10.72 and 10.31 Mb, 10.30 in both. Tomato has no truth set, so this shows agreement
 with exact counts and not that the segments are right. (Measured with
 [`examples/segment_summary_read.rs`](../../../../examples/segment_summary_read.rs) and
-[`examples/inbred_stretch_probe.rs`](../../../../examples/inbred_stretch_probe.rs).)
+`50d5d9f3:examples/inbred_stretch_probe.rs`.)
 
 **At those sites**, of the confident heterozygotes that pass the filters and have a read of the
 alternative allele, 33 of 9,769 are not stored at 3 reads and none of 13,626 with all the reads.

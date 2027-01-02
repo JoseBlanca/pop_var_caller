@@ -1,6 +1,6 @@
 # ng — reading a reference's info: contig table, digest, and index (`reference_info`)
 
-*Status: design spec (2026-07-17, revised 2026-07-18). **No code yet.** The missing direction of
+*Status: design spec (2026-07-17, revised 2026-07-18). **Built: `src/reference_info.rs`.** The missing direction of
 the reference stack: every contig table in the tree is built from an alignment file's `@SQ`
 headers and the `.fai` is only ever validated *against* one. This module builds the table **from
 the reference itself** — a FASTA (optionally checked against a `.fai`) or a `.fai` alone — and
@@ -45,7 +45,7 @@ So a consumer holding a reference and no alignment file has no table, and ng has
    zero-length fetch. **A BAM whose `@SQ` list is a permutation of the `.fai` passes, then
    fetches the wrong contig for every read in filter #8.** Only a missing contig is caught
    (`read_filter_new_rejects_a_contig_missing_from_the_reference`). Closing that needs two
-   tables compared; this module builds the one that does not exist yet. The comparison itself
+   tables compared; this module builds the missing one. The comparison itself
    is **not** here — §7.
 
 **Once this exists, it is the *only* way ng builds a `ContigList` from a reference file**
@@ -60,7 +60,7 @@ its table from bytes it already holds in memory, not from a reference *file*, so
 different operation, not a bypass. The two current hand-rolled sites are **test fixtures**
 (`ref_seq.rs`'s `build_fasta`, `8ffb0f84~1:src/ng/region_typing/anchor.rs`);
 migrating them onto this module is optional cleanup that would buy them real coverage, but the
-mandate binds *non-test* consumers, of which the first is not yet built.
+mandate binds *non-test* consumers.
 
 **And the mandate is wider than the table: this is the *only* place ng parses a `.fai`** (owner,
 2026-07-18). The reference stack's fai-driven readers — ng's `RawChromReader`, and through it

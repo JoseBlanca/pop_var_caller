@@ -104,7 +104,7 @@ pub(crate) fn unusual_read_filters() -> ReadFilterConfig {
 ///
 /// Both producers of a census need this — the one that builds it while the reads are walked
 /// ([`gatherer`](super::gatherer)) and the one that builds it afterwards from the stored psp
-/// ([`census_from_psp`](super::census_from_psp)) — and the byte-for-byte comparison between
+/// — and the byte-for-byte comparison between
 /// them is only a statement about the psp while both are selecting the same loci. So the
 /// selection is made here, once, rather than in each test module.
 ///

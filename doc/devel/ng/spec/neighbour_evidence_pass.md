@@ -422,6 +422,12 @@ Rust pass and those numbers is not by itself a defect:
 | `INFO` `AC`, `AN` | recounted from the new genotypes |
 | `QUAL`, `AF`, every other `INFO` field, `FILTER` | unchanged |
 
+**One kind of record changes its `QUAL`**: one cut from an STR window in which two or more of the
+window's alleles become one. Windows are cut after the pass, and such a record's `QUAL` is computed from
+the posteriors of the window's line (`vcf_output.md` §3.4), which are then the refined ones. In 12 tomato
+accessions at 3 reads a position, 10 of 3,126 records: SL4.0ch01:3429386 has `QUAL` 26.3 unrefined and
+57.5 refined, because a sample with no reads is now called with the alternative allele.
+
 - **`REPCN` and `REPCNB` need no tract arithmetic.** Calling writes only alternatives some sample
   carries (`drop_alternatives_no_sample_calls`), so every allele of an input record is named by some
   input call, and its repeat count is in that sample's column.

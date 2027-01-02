@@ -33,11 +33,9 @@
 //!
 //! ```text
 //!   magic     8 bytes   "NGCENSUS"
-//!   version   u16       6 (`VERSION`)
-//!   header              the sample's name, its read groups, their minted read-error totals,
-//!                       their counts of misreads after runs,
-//!                       the twelve terms it was recorded under, and one byte that is always
-//!                       zero (`encode_header`)
+//!   version   u16       7 (`VERSION`)
+//!   header              the sample's name, its read groups, their counts of misreads after
+//!                       runs, and the twelve terms it was recorded under (`encode_header`)
 //!   directory u32 n, then n × (section key, offset u64, length u64)
 //!   sections            the bytes each directory entry points at
 //! ```
@@ -55,13 +53,13 @@ use std::io::{Read, Seek, Write};
 use std::path::Path;
 
 use crate::misread_context::ENTRY_COUNT;
-use crate::parameter_estimation::calibration::MintedReadErrors;
 use crate::parameter_estimation::depth_bins::CENSUS_DEPTH_BIN_COUNT;
 use crate::parameter_estimation::joint::loci::{BlockDigest, CensusLociDigest};
 use crate::parameter_estimation::misplacement_table::{
     CLASSES, ClassReads, SITES_KEPT_PER_TIER, SampledSites, SampledTier,
 };
 use crate::parameter_estimation::misread_after_runs::{MisreadCounts, MisreadCountsByEntry};
+use crate::psp::varint::{decode_u64_leb128, encode_u64_leb128};
 use crate::repeat_catalog::StratumCounts;
 use crate::types::{ContigId, ReadGroupId};
 use std::collections::BTreeMap;
@@ -82,7 +80,7 @@ const MAGIC: &[u8; 8] = b"NGCENSUS";
 /// it, so the answer to a version this build does not know is to rebuild rather than to
 /// interpret.
 ///
-/// **Three bumps so far, each one a census this build cannot read at all.** 2 on 2026-08-16,
+/// **Every bump so far is a census this build cannot read at all.** 2 on 2026-08-16,
 /// when the depth code went from five bits on a widening ladder to eight on one with a bin for
 /// every depth to the cap — a version-1 file's depth array is a different number of bytes for
 /// the same position count and its codes index a different ladder, so nothing about it can be
@@ -91,12 +89,18 @@ const MAGIC: &[u8; 8] = b"NGCENSUS";
 /// 2026-11-02, when it began counting misreads after runs per read group
 /// (`str_context_error_fit.md` §3); 6 on 2026-12-17, when it began keeping each read group's
 /// sample of sites for the misplacement fit, a third kind of section
-/// (`impl_plan/read_stray_floor_in_census.md` §3).
+/// (`impl_plan/read_stray_floor_in_census.md` §3); 7 on 2027-01-02, when it stopped keeping each
+/// read group's total of its reads' stated errors, which nothing had been computed from since
+/// base-quality recalibration gave every read group a scale of 1, and the byte that had been zero
+/// since the census moved into the psp; and when the sites of the misplacement fit became the
+/// sample's, with a number shared by its read groups (`encode_misplacement_sites`). The two came in
+/// one version because no build had been released with 7 between them; a section written in between
+/// has the kind 2, which is refused.
 ///
 /// **Public because a psp's census is judged before it is decoded** (`psp_census_pair.md` §4.2):
 /// [`CensusVerdict`](crate::run::CensusVerdict) compares the version word at a trailer's
 /// front against this, and names both numbers when they differ.
-pub const VERSION: u16 = 6;
+pub const VERSION: u16 = 7;
 
 /// **The version, written out as a literal, so that changing it is a deliberate edit in two
 /// places.**
@@ -106,7 +110,7 @@ pub const VERSION: u16 = 6;
 /// accident. Every other test compares the file's version word against the constant, so they all
 /// pass whichever value it holds.
 #[cfg(test)]
-const THE_VERSION_THIS_BUILD_WRITES: u16 = 6;
+const THE_VERSION_THIS_BUILD_WRITES: u16 = 7;
 
 /// **How many bytes of a census say which format it is** — the magic above and the version word
 /// behind it, which is all [`version_word_of`] reads.
@@ -234,27 +238,11 @@ fn encode_header(out: &mut Vec<u8>, census: &SampleCensusEvidence) {
         put_str(out, &group.library);
     }
 
-    // **What each library's own base qualities claimed**, in a table of its own rather than a
-    // field beside the names. A calibration is fitted from this and the run's measured error
-    // rate together, so a census that carried the rate's evidence and not this one could produce
-    // no calibration at all.
-    //
-    // **Its own length, so that "no entry" and "an entry that saw no reads" stay different on
-    // the wire.** Writing one entry per declared group would turn the first into the second on
-    // every round trip, and they are different claims: a group nothing was accumulated for
-    // against a group whose reads all had a quality of zero.
-    let minted = census.minted_read_errors();
-    put_u32(out, minted.len() as u32);
-    for (id, totals) in minted {
-        put_u32(out, id.get());
-        out.extend_from_slice(&totals.log_error_sum_scaled().to_le_bytes());
-        put_u64(out, totals.reads());
-    }
-
     // **How often each library misread a base after a run**, through it and from the other
-    // side, at each entry of the table (`str_context_error_fit.md` §3.3): its own length for the
-    // same reason as the table above, and the entry count written so that a table of another
-    // shape is refused rather than read into the wrong entries.
+    // side, at each entry of the table (`str_context_error_fit.md` §3.3): its own length, so that
+    // a read group nothing was counted for and one whose counts are zero stay different, and the
+    // entry count written so that a table of another shape is refused rather than read into the
+    // wrong entries.
     let misread = census.misread_after_runs();
     put_u32(out, misread.len() as u32);
     for (id, counts) in misread {
@@ -299,17 +287,6 @@ fn encode_header(out: &mut Vec<u8>, census: &SampleCensusEvidence) {
     put_u32(out, terms.read_cap.0);
     out.extend_from_slice(&terms.depth_ladder.0);
     put_u32(out, terms.depth_cap.get());
-
-    // **One byte that is always zero, and it stays.** It used to say whether the census named
-    // the psp it was built from — a digest and a record count, so that a census kept in a file of
-    // its own could be checked against that file. A census that *is* its psp's trailer cannot come
-    // apart from it, so no shipped writer has set it since the census moved inside
-    // (`psp_census_pair.md` §3), and none can now: there is nothing left to name a psp with.
-    //
-    // **Keeping it is what leaves every census this build has written byte for byte what it was.**
-    // Dropping it would move every field of the directory and cost a format version, which makes
-    // every psp already on disk unreadable, to save one byte a sample.
-    out.push(0);
 }
 
 fn encode_key(out: &mut Vec<u8>, key: SectionKey) {
@@ -325,14 +302,15 @@ fn encode_key(out: &mut Vec<u8>, key: SectionKey) {
             put_u64(out, stratum.reference_repeats);
         }
         SectionKey::MisplacementSites(group) => {
-            out.push(2);
+            out.push(3);
             put_u32(out, group.get());
         }
     }
 }
 
-/// **One read group's sites for the misplacement fit** (`read_stray.md` §3.3): the bound the
-/// sample was kept under, then each tier's cutoff and sites, each site its classes' reads.
+/// **One read group's reads at its sample's sites for the misplacement fit** (`read_stray.md` §3.3):
+/// the bound the sites were kept under, then each tier's cutoff and sites, each site this read
+/// group's reads by class.
 ///
 /// ```text
 ///   sites kept per tier   u32     SITES_KEPT_PER_TIER, so a sample kept under another bound is
@@ -340,18 +318,23 @@ fn encode_key(out: &mut Vec<u8>, key: SectionKey) {
 ///   for each of the two tiers:
 ///     cutoff present      u8      0 or 1
 ///     cutoff              u64     only where present
-///     sites               u32
-///     for each site:
+///     the sample's sites  u32     how many the tier keeps for the whole sample
+///     sites               u32     at how many of them this read group has reads
+///     for each of those:
+///       skipped           varint  the sample's sites between the last one written and this
 ///       classes           u8      how many entries follow, at most CLASSES
 ///       for each class:
 ///         class           u8      the class index
-///         reference       u32     reads
-///         alternative     u32     reads
+///         reference       varint  reads
+///         alternative     varint  reads
 ///         error           f64     the class's base error, as the first pass computes it
 /// ```
 ///
-/// **`u32` read counts** because the walk's per-position read cap is an option; **an `f64`
-/// error** so that a fit from the census and a fit from the same sites in memory agree to the bit.
+/// **The number of a site is what its read groups share**: with it the fit puts the sample's reads at
+/// the site together. In a sample of one read group every `skipped` is 0, one byte.
+///
+/// **An `f64` error** so that a fit from the census and a fit from the same sites in memory agree
+/// to the bit.
 fn encode_misplacement_sites(sites: &SampledSites) -> Vec<u8> {
     let mut out = Vec::new();
     put_u32(&mut out, SITES_KEPT_PER_TIER as u32);
@@ -363,16 +346,20 @@ fn encode_misplacement_sites(sites: &SampledSites) -> Vec<u8> {
             }
             None => out.push(0),
         }
+        put_u32(&mut out, tier.sites_of_the_sample);
         put_u32(&mut out, tier.sites.len() as u32);
-        for site in &tier.sites {
+        let mut next = 0;
+        for (&number, site) in tier.numbers.iter().zip(&tier.sites) {
+            encode_u64_leb128(u64::from(number - next), &mut out);
+            next = number + 1;
             out.push(
                 u8::try_from(site.len())
                     .expect("a site holds one entry a class, and there are fewer than 256"),
             );
             for reads in site {
                 out.push(u8::try_from(reads.class).expect("a class index is below CLASSES"));
-                put_u32(&mut out, reads.reference);
-                put_u32(&mut out, reads.alternative);
+                encode_u64_leb128(u64::from(reads.reference), &mut out);
+                encode_u64_leb128(u64::from(reads.alternative), &mut out);
                 out.extend_from_slice(&reads.error.to_le_bytes());
             }
         }
@@ -455,7 +442,7 @@ pub fn decode_census(bytes: &[u8]) -> Result<CensusFile, CensusError> {
     if cursor.u16()? != VERSION {
         return Err(CensusError::Malformed);
     }
-    let (sample, declared, minted, misread, terms) = decode_header(&mut cursor)?;
+    let (sample, declared, misread, terms) = decode_header(&mut cursor)?;
     let directory = decode_directory(&mut cursor)?;
 
     let mut sections = std::collections::BTreeMap::new();
@@ -469,7 +456,7 @@ pub fn decode_census(bytes: &[u8]) -> Result<CensusFile, CensusError> {
     }
 
     Ok(CensusFile {
-        census: SampleCensusEvidence::resident(sample, terms, declared, minted, sections)
+        census: SampleCensusEvidence::resident(sample, terms, declared, sections)
             .with_misread_after_runs(misread),
     })
 }
@@ -535,7 +522,7 @@ pub fn open_census_within(
     let census_bytes = usize::try_from(census.len()).unwrap_or(usize::MAX);
     let mut head = Vec::new();
     let mut want = HEAD_READ_BYTES.min(census_bytes);
-    let ((sample, declared, minted, misread, terms), directory) = loop {
+    let ((sample, declared, misread, terms), directory) = loop {
         let already = head.len();
         head.resize(want, 0);
         let filled = read_as_much_as_there_is(&mut file, &mut head[already..])?;
@@ -570,7 +557,6 @@ pub fn open_census_within(
         sample,
         terms,
         declared,
-        minted,
         path.to_path_buf(),
         census.offset(),
         directory.into_iter().collect(),
@@ -653,7 +639,6 @@ pub fn decode_directory_of(bytes: &[u8]) -> Result<Vec<(SectionKey, ByteExtent)>
 type Header = (
     String,
     BTreeMap<ReadGroupId, NamedReadGroup>,
-    BTreeMap<ReadGroupId, MintedReadErrors>,
     BTreeMap<ReadGroupId, MisreadCountsByEntry>,
     RecordingTerms,
 );
@@ -673,24 +658,6 @@ fn decode_header(cursor: &mut Cursor<'_>) -> Result<Header, CensusError> {
         // would name one section's read group two ways, and only one of the two could reach a
         // cohort's merge.
         if declared.insert(id, named).is_some() {
-            return Err(CensusError::Malformed);
-        }
-    }
-
-    let minted_count = cursor.u32()? as usize;
-    let mut minted = BTreeMap::new();
-    for _ in 0..minted_count {
-        let id = ReadGroupId(cursor.u32()?);
-        let sum = i128::from_le_bytes(
-            cursor
-                .take(16)?
-                .try_into()
-                .map_err(|_| CensusError::Malformed)?,
-        );
-        if minted
-            .insert(id, MintedReadErrors::from_parts(sum, cursor.u64()?))
-            .is_some()
-        {
             return Err(CensusError::Malformed);
         }
     }
@@ -776,23 +743,9 @@ fn decode_header(cursor: &mut Cursor<'_>) -> Result<Header, CensusError> {
         return Err(CensusError::Malformed);
     }
 
-    // **The byte the pileup identity used to occupy** — see `encode_header`. It must be zero.
-    // A census with it set was written before the census moved into the psp, names a psp by a
-    // digest and a record count, and **this build does not read one**: that naming was deleted
-    // with the census's sidecar file (`doc/devel/ng/impl_plan/psp_census_pair.md`, step E2), so
-    // a reader that stepped over those 24 bytes would be accepting a file it can no longer say
-    // anything true about. Nothing in the shipped commands can produce one — the fit
-    // and the repair both read a psp's trailer, and the walk has written this byte zero since the
-    // census moved into the psp's trailer — so this refusal is reachable only from a census file
-    // kept from an older build.
-    if cursor.u8()? != 0 {
-        return Err(CensusError::Malformed);
-    }
-
     Ok((
         sample,
         declared,
-        minted,
         misread,
         RecordingTerms {
             selection: SelectionTermsDigest::from_fields(fields),
@@ -860,7 +813,7 @@ fn decode_key(cursor: &mut Cursor<'_>) -> Result<SectionKey, CensusError> {
                 },
             ))
         }
-        2 => Ok(SectionKey::MisplacementSites(ReadGroupId(cursor.u32()?))),
+        3 => Ok(SectionKey::MisplacementSites(ReadGroupId(cursor.u32()?))),
         _ => Err(CensusError::Malformed),
     }
 }
@@ -996,8 +949,9 @@ fn decode_ssr(cursor: &mut Cursor<'_>) -> Result<SsrEvidence, CensusError> {
 /// The section [`encode_misplacement_sites`] writes.
 ///
 /// **Refused where it was kept under another bound than this build's**, since its weights would
-/// then describe another sampling; **and where a tier holds more sites than the bound, a site more
-/// entries than there are classes, or an entry a class past them**, none of which a walk writes.
+/// then describe another sampling; **and where a tier holds more sites than the bound, a site whose
+/// number is past the sample's sites, a site more entries than there are classes, or an entry a
+/// class past them**, none of which a walk writes.
 fn decode_misplacement_sites(cursor: &mut Cursor<'_>) -> Result<SampledSites, CensusError> {
     if cursor.u32()? as usize != SITES_KEPT_PER_TIER {
         return Err(CensusError::Malformed);
@@ -1009,12 +963,24 @@ fn decode_misplacement_sites(cursor: &mut Cursor<'_>) -> Result<SampledSites, Ce
             1 => Some(cursor.u64()?),
             _ => return Err(CensusError::Malformed),
         };
-        let count = cursor.u32()? as usize;
-        if count > SITES_KEPT_PER_TIER {
+        tier.sites_of_the_sample = cursor.u32()?;
+        let count = cursor.u32()?;
+        if tier.sites_of_the_sample as usize > SITES_KEPT_PER_TIER
+            || count > tier.sites_of_the_sample
+        {
             return Err(CensusError::Malformed);
         }
-        tier.sites.reserve(count);
+        tier.sites.reserve(count as usize);
+        tier.numbers.reserve(count as usize);
+        let mut next = 0;
         for _ in 0..count {
+            let number = cursor
+                .varint_u32()?
+                .checked_add(next)
+                .filter(|number| *number < tier.sites_of_the_sample)
+                .ok_or(CensusError::Malformed)?;
+            tier.numbers.push(number);
+            next = number + 1;
             let classes = usize::from(cursor.u8()?);
             if classes > CLASSES {
                 return Err(CensusError::Malformed);
@@ -1025,8 +991,8 @@ fn decode_misplacement_sites(cursor: &mut Cursor<'_>) -> Result<SampledSites, Ce
                 if class >= CLASSES {
                     return Err(CensusError::Malformed);
                 }
-                let reference = cursor.u32()?;
-                let alternative = cursor.u32()?;
+                let reference = cursor.varint_u32()?;
+                let alternative = cursor.varint_u32()?;
                 let error = f64::from_le_bytes(cursor.take(8)?.try_into().expect("eight bytes"));
                 // **A base error that is not a probability is refused**, NaN included: read as it
                 // came, it reached the fit and the parameters file (review 2026-12-20, finding 12).
@@ -1098,6 +1064,14 @@ impl<'a> Cursor<'a> {
         Ok(u64::from_le_bytes(
             self.take(8)?.try_into().expect("eight bytes"),
         ))
+    }
+
+    /// An unsigned LEB128 number that fits in 32 bits.
+    fn varint_u32(&mut self) -> Result<u32, CensusError> {
+        let rest = self.bytes.get(self.at..).unwrap_or_default();
+        let (value, len) = decode_u64_leb128(rest).map_err(|_| CensusError::Malformed)?;
+        self.at += len;
+        u32::try_from(value).map_err(|_| CensusError::Malformed)
     }
 
     fn digest(&mut self) -> Result<[u8; 16], CensusError> {
@@ -1194,13 +1168,16 @@ pub(crate) mod tests_support {
     }
 
     /// **A read group's misplacement sites with every corner the encoding has**: a tier with a
-    /// cutoff and one without, a read count at its widest, a fingerprinted class, an error too
+    /// cutoff and one without, sites where only other read groups have reads, a read count at its widest, the last class, an error too
     /// small for anything but the exact bits to survive, and a site of several classes.
     pub(crate) fn corner_sites() -> SampledSites {
         SampledSites {
             tiers: [
                 SampledTier {
                     cutoff: Some(1 << 62),
+                    // The sample's other read groups alone have reads at the sites left out.
+                    sites_of_the_sample: 1_000,
+                    numbers: vec![0, 999],
                     sites: vec![
                         vec![ClassReads {
                             class: 78,
@@ -1218,6 +1195,8 @@ pub(crate) mod tests_support {
                 },
                 SampledTier {
                     cutoff: None,
+                    sites_of_the_sample: 3,
+                    numbers: vec![1],
                     sites: vec![vec![
                         ClassReads {
                             class: 0,
@@ -1300,7 +1279,6 @@ pub(crate) mod tests_support {
             "corners".to_string(),
             terms(),
             NamedReadGroup::drawn_for("corners", [ReadGroupId(0)]),
-            BTreeMap::new(),
             BTreeMap::from([
                 (
                     SectionKey::Generic(ReadGroupId(0)),
@@ -1974,7 +1952,6 @@ mod tests {
             "many-lanes".to_string(),
             terms(),
             NamedReadGroup::drawn_for("many-lanes", groups.iter().copied()),
-            BTreeMap::new(),
             sections,
         )
         .with_misread_after_runs(misread);
@@ -2169,7 +2146,6 @@ mod tests {
                     format!("s{s}"),
                     terms.clone(),
                     NamedReadGroup::drawn_for(&format!("s{s}"), [ReadGroupId(s)]),
-                    BTreeMap::new(),
                     BTreeMap::from([(
                         // **One read group a sample**: a library is one plant's DNA
                         // preparation, so a cohort's samples never share one, and the cohort's
@@ -2241,7 +2217,6 @@ mod tests {
             "generic".to_string(),
             terms(),
             NamedReadGroup::drawn_for("generic", [ReadGroupId(0)]),
-            BTreeMap::new(),
             BTreeMap::from([(
                 SectionKey::Generic(ReadGroupId(0)),
                 Section::Generic(GenericEvidence::never_walked(3)),
@@ -2253,7 +2228,6 @@ mod tests {
             "tracts".to_string(),
             terms(),
             NamedReadGroup::drawn_for("tracts", [ReadGroupId(0)]),
-            BTreeMap::new(),
             BTreeMap::from([(
                 SectionKey::Ssr(ReadGroupId(0), AT_SIX_REPEATS),
                 Section::Ssr(SsrEvidence::never_walked(0)),
@@ -2289,8 +2263,6 @@ mod tests {
                     },
                 ),
             ]),
-            // What each library's own base qualities claimed, which rides beside the names.
-            BTreeMap::from([(ReadGroupId(3), MintedReadErrors::from_parts(-4_096, 7))]),
             BTreeMap::from([(
                 SectionKey::Generic(ReadGroupId(0)),
                 Section::Generic(GenericEvidence::never_walked(3)),
@@ -2309,19 +2281,6 @@ mod tests {
             "an identifier that is not the entry's position comes back under its own number",
         );
         assert_eq!(named[&ReadGroupId(3)].library, "lib-B");
-
-        let minted = read.census.minted_read_errors();
-        assert_eq!(
-            minted[&ReadGroupId(3)],
-            MintedReadErrors::from_parts(-4_096, 7),
-            "the sum comes back as the scaled integer it went in as, not through a float",
-        );
-        assert!(
-            !minted.contains_key(&ReadGroupId(0)),
-            "a group the walk accumulated nothing for has no entry at all, which is a different \
-             claim from an entry whose sum is zero over some reads — and the table carries its \
-             own length so the two stay apart on the wire",
-        );
     }
 
     /// **The misread counts survive the round trip, entry by entry and under their own read
@@ -2345,7 +2304,6 @@ mod tests {
         let census = SampleCensusEvidence::resident(
             "misreads".to_string(),
             terms(),
-            BTreeMap::new(),
             BTreeMap::new(),
             BTreeMap::from([(
                 SectionKey::Generic(ReadGroupId(0)),
@@ -2376,7 +2334,6 @@ mod tests {
             "named".to_string(),
             terms(),
             NamedReadGroup::drawn_for("named", [ReadGroupId(0)]),
-            BTreeMap::new(),
             BTreeMap::from([(
                 SectionKey::Generic(ReadGroupId(0)),
                 Section::Generic(GenericEvidence::never_walked(1)),
@@ -2423,7 +2380,6 @@ mod tests {
                 name.to_string(),
                 terms(),
                 NamedReadGroup::drawn_for(name, [ReadGroupId(0), ReadGroupId(1)]),
-                BTreeMap::new(),
                 BTreeMap::from([
                     (
                         SectionKey::Generic(ReadGroupId(0)),
@@ -2500,14 +2456,15 @@ mod tests {
     }
 
     /// **The fit from the census is the fit from the same sites, to the bit**
-    /// (`read_stray_floor_in_census.md` §4.5): `fit_own_reads` on the sites a section decodes to
+    /// (`read_stray_floor_in_census.md` §4.5): the fit on the sites a section decodes to
     /// equals it on the sites before they were encoded. Two tiers, the lower one sampled (its
     /// sites weigh four each), with a reference read at the top class one site in twenty and reads
     /// below the top MAPQ, so every part of the fit has something to do.
     #[test]
     fn the_fit_from_a_decoded_section_is_the_fit_from_the_sites_before() {
         use crate::parameter_estimation::misplacement_table::{
-            ClassReads, IN_PLACE, MapqSpan, TOP_MAPQ_PART, class_index, fit_own_reads,
+            ClassReads, IN_PLACE, MapqSpan, TOP_MAPQ_PART, class_index, fit_one_read_group,
+            sites_of_a_sample,
         };
         let top = class_index(TOP_MAPQ_PART, IN_PLACE);
         let low = class_index(3, IN_PLACE);
@@ -2544,10 +2501,14 @@ mod tests {
             tiers: [
                 SampledTier {
                     cutoff: None,
+                    sites_of_the_sample: 3_000,
+                    numbers: (0..3_000).collect(),
                     sites: top_sites,
                 },
                 SampledTier {
                     cutoff: Some(1 << 62),
+                    sites_of_the_sample: 1_000,
+                    numbers: (0..1_000).collect(),
                     sites: low_sites,
                 },
             ],
@@ -2558,8 +2519,12 @@ mod tests {
         else {
             panic!("a misplacement section decodes to one");
         };
-        let before = fit_own_reads(&sites.fit_sites(), MapqSpan::up_to(60), true, 1.0 / 3.0);
-        let after = fit_own_reads(&decoded.fit_sites(), MapqSpan::up_to(60), true, 1.0 / 3.0);
+        let fit_of = |sites: &SampledSites| {
+            let sites = sites_of_a_sample(&[sites]).expect("one read group");
+            fit_one_read_group(&sites, MapqSpan::up_to(60), true, 1.0 / 3.0)
+        };
+        let before = fit_of(&sites);
+        let after = fit_of(&decoded);
         assert!(before.classes[top].reads > 0.0 && before.classes[low].reads > 0.0);
         assert_eq!(after, before);
     }
@@ -2579,43 +2544,34 @@ mod tests {
             Err(CensusError::Malformed)
         ));
 
-        // The first tier's cutoff flag, then its cutoff, then its site count.
-        let mut bad_flag = good.clone();
-        bad_flag[4] = 2;
-        assert!(matches!(
-            decode_section(key, &bad_flag),
-            Err(CensusError::Malformed)
-        ));
-        let mut too_many_sites = good.clone();
-        too_many_sites[13..17].copy_from_slice(&(SITES_KEPT_PER_TIER as u32 + 1).to_le_bytes());
-        assert!(matches!(
-            decode_section(key, &too_many_sites),
-            Err(CensusError::Malformed)
-        ));
-        // The first site's class count, then its first class.
-        let mut too_many_classes = good.clone();
-        too_many_classes[17] = (CLASSES + 1) as u8;
-        assert!(matches!(
-            decode_section(key, &too_many_classes),
-            Err(CensusError::Malformed)
-        ));
-        let mut no_such_class = good.clone();
-        no_such_class[18] = CLASSES as u8;
-        assert!(matches!(
-            decode_section(key, &no_such_class),
-            Err(CensusError::Malformed)
-        ));
-        // The first class's base error, after its two counts: NaN, then a share above one.
-        for error in [f64::NAN, 1.5, -0.1] {
-            let mut not_a_probability = good.clone();
-            not_a_probability[27..35].copy_from_slice(&error.to_le_bytes());
+        // The first tier's cutoff flag, then its cutoff, the sample's sites and its own.
+        let refused = |what: &str, change: &dyn Fn(&mut Vec<u8>)| {
+            let mut bytes = good.clone();
+            change(&mut bytes);
             assert!(
-                matches!(
-                    decode_section(key, &not_a_probability),
-                    Err(CensusError::Malformed)
-                ),
-                "a base error of {error}"
+                matches!(decode_section(key, &bytes), Err(CensusError::Malformed)),
+                "{what}"
             );
+        };
+        refused("a cutoff flag of 2", &|bytes| bytes[4] = 2);
+        refused("more sites than the bound", &|bytes| {
+            bytes[13..17].copy_from_slice(&(SITES_KEPT_PER_TIER as u32 + 1).to_le_bytes());
+        });
+        refused("more sites than the sample's", &|bytes| {
+            bytes[17..21].copy_from_slice(&1_001_u32.to_le_bytes());
+        });
+        // The first site's number as what was skipped before it, its class count, its first class,
+        // and that class's counts: five bytes of reference reads and one of alternative.
+        refused("a site past the sample's", &|bytes| bytes[21] = 1);
+        refused("more classes than there are", &|bytes| {
+            bytes[22] = (CLASSES + 1) as u8;
+        });
+        refused("no such class", &|bytes| bytes[23] = CLASSES as u8);
+        refused("a count past 32 bits", &|bytes| bytes[28] = 0x1f);
+        for error in [f64::NAN, 1.5, -0.1] {
+            refused("a base error that is not a probability", &|bytes| {
+                bytes[30..38].copy_from_slice(&error.to_le_bytes());
+            });
         }
         // A byte short, or a byte over.
         assert!(decode_section(key, &good[..good.len() - 1]).is_err());

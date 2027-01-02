@@ -51,12 +51,11 @@ pub enum SampleGenotypeCall {
         /// its genotype likelihoods were flat, so every genotype was equally probable
         /// under them and the prior decided alone.
         ///
-        /// **It is what turns a called sample into a `./.`** at emission
-        /// (`doc/devel/ng/spec/vcf_output.md` §7.1), and it is recorded **here**, by
-        /// whoever scored the sample, because nothing downstream can recover it: the
-        /// likelihoods live in per-sample scratch the loop overwrites at the next locus.
-        /// `vcf::assemble`'s own module note named this as the one input it could not be
-        /// given; this is the answer to it.
+        /// **It says the sample was left out of the cohort's allele counts and `QUAL`**
+        /// ([`reads_said_nothing`](crate::calling::quality::reads_said_nothing)), and the
+        /// explanation of a locus reports it. It does not decide what the file says: emission
+        /// writes `./.` wherever the sample's `PL` is 0 for every genotype, which includes every
+        /// sample marked here and a few that are not (`doc/devel/ng/spec/vcf_output.md` §7.1).
         ///
         /// **It must be the likelihood and not the posterior.** A sample with no reads is
         /// scored by the loop and comes back with a genotype, because the prior decides it
@@ -86,11 +85,13 @@ pub enum SampleGenotypeCall {
 
 #[cfg(test)]
 impl SampleGenotypeCall {
-    /// **Test fixtures only**: a called sample's rows replaced by flat ones — every genotype equally
-    /// likely and equally probable — over `allele_count` alleles at the genotype's ploidy, so a
-    /// fixture built without a calling pass still carries rows the VCF assembly can index.
+    /// **Test fixtures only**: a called sample's rows replaced by ones over `allele_count` alleles at
+    /// the genotype's ploidy, so a fixture built without a calling pass still carries rows the VCF
+    /// assembly can index. Where the reads said nothing every genotype is equally likely; otherwise
+    /// the called genotype is the most likely and every other is written `PL` 40. The posteriors are
+    /// all equal.
     #[must_use]
-    pub fn with_flat_rows(self, allele_count: usize) -> Self {
+    pub fn with_rows_over(self, allele_count: usize) -> Self {
         match self {
             Self::Called {
                 genotype,
@@ -102,14 +103,31 @@ impl SampleGenotypeCall {
                     u8::try_from(genotype.alleles().len()).expect("a fixture's ploidy fits a u8"),
                 )
                 .expect("a fixture's genotype names at least one copy");
-                let genotypes = GenotypeTable::build(ploidy, allele_count).genotype_count();
+                let table = GenotypeTable::build(ploidy, allele_count);
+                let mut called = vec![0_u32; allele_count];
+                for allele in genotype.alleles() {
+                    called[usize::from(allele.get())] += 1;
+                }
+                let log_likelihoods: Box<[f64]> = table
+                    .view()
+                    .genotype_allele_counts()
+                    .chunks_exact(allele_count)
+                    .map(|copies| {
+                        if reads_were_uninformative || *copies == called[..] {
+                            0.0
+                        } else {
+                            -4.0 * std::f64::consts::LN_10
+                        }
+                    })
+                    .collect();
+                let genotypes = log_likelihoods.len();
                 Self::Called {
                     genotype,
                     genotype_quality,
                     reads_were_uninformative,
                     genotype_rows: GenotypeRows {
                         ploidy,
-                        log_likelihoods: vec![0.0; genotypes].into(),
+                        log_likelihoods,
                         posteriors: vec![1.0 / genotypes as f64; genotypes].into(),
                     },
                 }
@@ -461,15 +479,14 @@ pub struct LocusInference {
     /// time; for sixteen days its `--min-qual` gate compared the engine's baseline while
     /// the *corrected* number went into the `QUAL` column, so sites were emitted `PASS`
     /// carrying a written quality of zero — 40 false positives at 30× on GIAB HG002 and 64
-    /// at 50×, against 14 and 14 once both read one function (§3.5). ng carries one field:
-    /// the worker writes the baseline here, the correction stage overwrites it in place,
-    /// and there is never a second quality for anything to read by mistake.
+    /// at 50×, against 14 and 14 once both read one function (§3.5). ng carries one field
+    /// here, the baseline; the corrected quality exists only on the record the correction
+    /// stage makes from it ([`Self::uncorrected_site_quality`]).
     ///
     /// **Which is why this field is private and has no public reader.** §3.5's other half
     /// is that nothing between the worker and that stage may read it, and visibility is
     /// what enforces it: [`Self::uncorrected_site_quality`] is `pub(crate)`, so no consumer
-    /// outside this crate can see the uncorrected number at all. The public accessor
-    /// arrives with the stage that makes the value public-worthy. The check that the value
+    /// outside this crate can see the uncorrected number at all. The check that the value
     /// came from the function that owns the ceiling is [`Self::new`]'s.
     pub(super) site_quality: Phred,
     /// The nine pooled read counts the artifact correction consumes — or `None` at a locus
@@ -701,14 +718,11 @@ impl LocusInference {
     /// `doc/devel/ng/spec/calling_quality.md` §3.5 rather than a default choice of
     /// visibility**: the rule is that nothing between the worker and the correction stage
     /// may read this number, and the two that legitimately do — that stage, and this
-    /// crate's tests — are both inside the crate. When the stage lands it overwrites the
-    /// field in place and publishes a reader for the corrected value; there is no moment at
-    /// which two qualities exist.
+    /// crate's tests — are both inside the crate.
     ///
-    /// **That stage now exists and this is read by it** (2026-09-01):
-    /// [`evidence_for_output`](crate::run::records::evidence_for_output) takes this as the
-    /// baseline, applies `correct_site_quality`, and the record carries the corrected number.
-    /// The `dead_code` waiver this carried until then is spent.
+    /// That stage is [`evidence_for_output`](crate::run::records::evidence_for_output): it takes
+    /// this as the baseline, applies `correct_site_quality`, and the record carries the corrected
+    /// number.
     #[inline]
     #[must_use]
     pub(crate) fn uncorrected_site_quality(&self) -> Phred {

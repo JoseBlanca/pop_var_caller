@@ -465,6 +465,8 @@ observations are new behaviour with no oracle: they are measured, not verified.
 
 ## 9. Acceptance test
 
+*(This tool and its model were deleted once the generator was in use: commit 0f9281c5.)*
+
 This generator emits no variant calls, so "done" must not decay into "compiles". The definition of
 done is a dump tool over a fixture whose output is inspectable and whose counts are asserted.
 

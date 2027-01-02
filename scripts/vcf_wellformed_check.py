@@ -23,9 +23,12 @@ What is checked:
            are not negative; PL holds a 0 and nothing below it; GP lies in 0..1 and sums to 1
            within what three decimals a genotype allow (0.0005 a genotype); AC and AN equal
            the counts in the written genotypes
+  no call  a sample that has a PL is `./.` exactly when its PL is 0 for every genotype
+           (`vcf_output.md` section 7.1). A PASS record of a run with --refine-genotypes is exempt:
+           refinement fills in genotypes from neighbouring sites, and leaves others `./.`
 
 Counted and printed, but not faults: records sharing a CHROM and POS (the format allows them);
-samples whose AD sums to more than DP; called genotypes that are not the most probable in GP;
+samples whose AD sums to more than DP; alternatives no called genotype carries; called genotypes that are not the most probable in GP;
 genotypes called at GQ 20 or more in a sample with no reads at the record; records where no
 called genotype carries an ALT.
 """
@@ -104,6 +107,7 @@ def check(path, fetch):
     declared = {"INFO": {}, "FORMAT": {}, "FILTER": {"PASS": ""}, "contig": {}}
     contig_order = {}
     samples = None
+    refined = False
     records = 0
     last = (-1, 0)
     seen_here = set()
@@ -112,6 +116,8 @@ def check(path, fetch):
         for raw in handle:
             line = raw.rstrip("\n")
             if line.startswith("##"):
+                if line.startswith("##neighbourEvidence=") and "ran=yes" in line:
+                    refined = True
                 match = HEADER_FIELD.match(line)
                 if match:
                     kind, key, rest = match.groups()
@@ -283,6 +289,11 @@ def check(path, fetch):
                             numbers = [int(part) for part in parts if part != "."]
                             if numbers and (min(numbers) != 0):
                                 faults.add("PL has no 0 or goes below it", here)
+                            if numbers and not (refined and filters == "PASS"):
+                                if called and not any(numbers):
+                                    faults.add("a genotype called where PL is 0 for every genotype", here)
+                                elif not called and any(numbers):
+                                    faults.add("no genotype where PL tells the genotypes apart", here)
                         elif key == "GP":
                             numbers = [float(part) for part in parts if part != "."]
                             if any(number < 0 or number > 1 for number in numbers):
@@ -308,6 +319,9 @@ def check(path, fetch):
                                 faults.add("PS below 1", here)
                     except ValueError:
                         faults.add(f"FORMAT {key} is not a number", here)
+            uncarried = sum(not allele_copies[index + 1] for index in range(len(alts)))
+            if 0 < uncarried < len(alts):
+                notes["alternatives no called genotype carries, beside one that is carried"] += uncarried
             if alts and not any(allele_copies[index + 1] for index in range(len(alts))):
                 notes["records where no called genotype carries an ALT"] += 1
             if "AN" in info_values and info_values["AN"].isdigit():

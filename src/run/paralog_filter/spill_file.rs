@@ -175,6 +175,7 @@ impl SpillFile {
     }
 
     /// Where the file is, or would be.
+    #[cfg(test)]
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
@@ -540,7 +541,7 @@ pub enum SpillFileError {
 }
 
 /// The spill's name inside a run's temporary directory.
-const SPILL_FILE_NAME: &str = "hidden-dup-spill.tmp";
+pub(super) const SPILL_FILE_NAME: &str = "hidden-dup-spill.tmp";
 
 #[cfg(test)]
 /// `<output>.paralog-spill.tmp`, the convention [`vcf::writer`](crate::vcf::writer) already

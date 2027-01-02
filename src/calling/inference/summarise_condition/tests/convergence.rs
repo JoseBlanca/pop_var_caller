@@ -14,16 +14,13 @@ use super::*;
 /// `converged: true` however small the threshold. The helper is honest below that and a
 /// trap above it.
 ///
-/// **`1e-300`, not zero** — [`CallingLoopConfig::validate`] refuses a threshold that is
-/// not above zero, and it is right to.
-fn settles_only_at_a_bitwise_fixed_point(max_passes: u32) -> RunnableCallingLoopConfig {
+/// **`1e-300`, not zero**, under which a pass that moves nothing would not stop the loop either.
+fn settles_only_at_a_bitwise_fixed_point(max_passes: u32) -> CallingLoopConfig {
     CallingLoopConfig {
         max_passes: NonZeroU32::new(max_passes).expect("a cap of at least one pass"),
         convergence_threshold: 1e-300,
         ..CallingLoopConfig::DEFAULT
     }
-    .validate()
-    .expect("a positive finite threshold below the ceiling")
 }
 
 /// Three samples whose reads pull them apart, at a biallelic locus — the fixture the
@@ -93,7 +90,7 @@ fn at_one_sample_the_loop_settles_on_the_second_pass() {
         &seed,
         &alleles,
         &view,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
     );
     assert!(settled.converged);
     assert_eq!(
@@ -153,7 +150,7 @@ fn a_locus_that_runs_out_of_passes_is_called_and_says_so() {
         &seed,
         &alleles,
         &view,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
     );
     assert!(
         settled.converged,
@@ -415,7 +412,7 @@ fn each_sample_is_scored_against_its_own_inbreeding_coefficient() {
     let likelihoods = three_samples_pulling_apart();
     let half = InbreedingF::try_new(0.5).expect("a coefficient");
     let most = InbreedingF::try_new(0.9).expect("a coefficient");
-    let shipped = RunnableCallingLoopConfig::default();
+    let shipped = CallingLoopConfig::default();
 
     let (_, as_given) = loop_over_inbred(
         &likelihoods,
@@ -532,7 +529,7 @@ fn the_loop_settles_at_three_alleles_and_the_copies_still_sum_to_the_chromosomes
         &[1.0, 0.000_5, 0.000_5],
         &alleles,
         &view,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
     );
     assert!(outcome.converged);
 
@@ -648,7 +645,7 @@ fn fewer_claimed_rows_than_the_scratch_was_prepared_for_are_refused() {
         &[1.0, 0.000_5],
         &alleles,
         &view,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
     );
 }
 
@@ -667,6 +664,6 @@ fn more_claimed_rows_than_the_scratch_was_prepared_for_are_refused() {
         &[1.0, 0.000_5],
         &alleles,
         &view,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
     );
 }

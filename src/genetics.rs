@@ -3,8 +3,8 @@
 //! calculation needs.
 //!
 //! What lives here is what more than one module uses. The genotype priors
-//! ([`calling::genotype_prior`](crate::calling::genotype_prior)) build a site's prior from
-//! `alpha_from_diversity` and [`wright_genotype_log_priors`]; the site quality
+//! ([`calling::genotype_prior`](crate::calling::genotype_prior)) build a site's prior with
+//! [`wright_genotype_log_priors`]; the site quality
 //! ([`calling::quality`](crate::calling::quality)) needs [`lgamma`] for the same
 //! Beta-Binomial the prior is built on; and the hidden-duplication filter
 //! ([`paralog`](crate::paralog)) walks a grid of allele frequencies with
@@ -201,8 +201,8 @@ pub fn wright_genotype_log_priors(p: f64, f: f64) -> (f64, f64, f64) {
 /// The reference-allele Dirichlet concentration `α_ref`. Fixed at `1`, the value
 /// that makes the biallelic-diploid het:hom-alt ratio `2·α_ref/(α_alt+1)`
 /// approach the defensible **2:1** as `α_alt → 0`. It doubles as the
-/// monomorphic-site weight (arch §9.2): with the small `α_alt = θ̂` from
-/// [`alpha_from_diversity`] the Dirichlet-multinomial's hom-ref probability comes
+/// monomorphic-site weight (arch §9.2): with the small `α_alt = θ̂` of
+/// an estimated diversity the Dirichlet-multinomial's hom-ref probability comes
 /// out at the genetically-correct `1 − 3θ/2`, so no separate invariant mass is
 /// needed at the default.
 pub const ALPHA_REF: f64 = 1.0;
@@ -214,52 +214,6 @@ pub const ALPHA_REF: f64 = 1.0;
 /// genuine estimate; at `θ = 0` it yields an effectively-certain hom-ref prior,
 /// matching the biallelic grid path's `θ = 0` behaviour.
 pub const MIN_ALT_CONCENTRATION: f64 = 1e-12;
-
-#[cfg(test)]
-/// The Dirichlet concentration `α = (α_ref, α_alt(1), …, α_alt(k−1))` for the SFS
-/// genotype prior at estimated diversity `theta` (`θ̂`).
-///
-/// - `α_ref = ALPHA_REF = 1`.
-/// - The total ALT concentration is `θ̂`, split evenly across the `n_alleles − 1`
-///   ALT alleles: `α_alt(a) = θ̂ / (n_alleles − 1)`, floored at
-///   [`MIN_ALT_CONCENTRATION`] so it stays strictly positive. Splitting keeps a
-///   site's total polymorphism `θ̂` independent of how many ALT alleles it
-///   carries.
-///
-/// Fed to ng's Dirichlet-multinomial
-/// ([`calling::genotype_prior::dirichlet_multinomial`](crate::calling::genotype_prior)),
-/// this yields the clean
-/// population-genetics marginals for a biallelic-diploid site (`F = 0`): `P(het)
-/// ≈ θ`, `P(hom-alt) ≈ θ/2`, monomorphic weight `≈ 1 − 3θ/2`, and a het:hom-alt
-/// ratio that stays `≈ 2:1` at every realistic diversity (because `θ̂` — hence
-/// `α_alt` — is always small). Per-sample inbreeding `F` is applied on top by the
-/// engine's Wright mixture, not here. See the SFS-prior architecture doc §9.2 for
-/// why this is the settled mapping (no calibration constant).
-///
-/// # Preconditions
-///
-/// `n_alleles >= 1` is a hard assertion (a zero-allele shape is impossible — every
-/// site has a reference allele — and would flow a wrong-length `α` into the
-/// Dirichlet-multinomial). A monomorphic shape (`n_alleles == 1`) has no ALT to
-/// carry diversity and returns `[ALPHA_REF]`. `theta` finite and `>= 0` is a
-/// `debug_assert` (a bad θ degrades the prior but cannot mis-shape `α`).
-pub fn alpha_from_diversity(n_alleles: usize, theta: f64) -> Vec<f64> {
-    assert!(n_alleles >= 1, "n_alleles must be >= 1");
-    debug_assert!(
-        theta.is_finite() && theta >= 0.0,
-        "theta must be finite and non-negative, got {theta}"
-    );
-
-    let n_alt = n_alleles - 1;
-    if n_alt == 0 {
-        return vec![ALPHA_REF];
-    }
-    let per_alt = (theta / n_alt as f64).max(MIN_ALT_CONCENTRATION);
-    let mut alpha = Vec::with_capacity(n_alleles);
-    alpha.push(ALPHA_REF);
-    alpha.resize(n_alleles, per_alt);
-    alpha
-}
 
 #[cfg(test)]
 mod tests {
@@ -347,53 +301,6 @@ mod tests {
             below.is_finite() && below > at && below < 1.0,
             "{below} against {at}"
         );
-    }
-
-    /// `alpha_from_diversity` sets `α_ref = 1` and splits `θ` across the ALTs:
-    /// biallelic → `[1, θ]`, triallelic → `[1, θ/2, θ/2]`.
-    #[test]
-    fn alpha_from_diversity_sets_ref_one_and_splits_theta() {
-        assert_eq!(alpha_from_diversity(2, 1e-3), vec![1.0, 1e-3]);
-        let tri = alpha_from_diversity(3, 2e-3);
-        assert_eq!(tri[0], 1.0);
-        assert!((tri[1] - 1e-3).abs() < 1e-18 && (tri[2] - 1e-3).abs() < 1e-18);
-        // Total ALT concentration is θ regardless of allele count.
-        assert!((tri[1] + tri[2] - 2e-3).abs() < 1e-15);
-    }
-
-    /// A monomorphic shape (`n_alleles = 1`) has no ALT to carry diversity and
-    /// returns just `[α_ref]`.
-    #[test]
-    fn alpha_from_diversity_monomorphic_shape_is_ref_only() {
-        assert_eq!(alpha_from_diversity(1, 1e-3), vec![1.0]);
-    }
-
-    /// A legitimately tiny — but non-zero — diversity passes through unfloored:
-    /// `MIN_ALT_CONCENTRATION = 1e-12` sits far below any real cohort's θ, so a
-    /// low-diversity cohort at θ = 1e-8 keeps `α_alt = 1e-8`. Guards the doc
-    /// claim that the floor "never perturbs a genuine estimate".
-    #[test]
-    fn alpha_from_diversity_tiny_real_theta_is_not_floored() {
-        let alpha = alpha_from_diversity(2, 1e-8);
-        assert_eq!(alpha[1], 1e-8, "a real θ=1e-8 was clamped by the floor");
-        assert!(alpha[1] > MIN_ALT_CONCENTRATION);
-    }
-
-    /// A nonsensical θ > 1 (reachable via `--diversity`) is passed through as
-    /// `[1, θ]` rather than rejected — documents the map has no upper clamp (the
-    /// value precondition is only θ ≥ 0).
-    #[test]
-    fn alpha_from_diversity_theta_above_one_passes_through() {
-        assert_eq!(alpha_from_diversity(2, 3.0), vec![1.0, 3.0]);
-    }
-
-    /// A zero-allele shape is impossible and trips the hard assertion rather than
-    /// silently returning a wrong-length `α` (which would then mis-shape the
-    /// Dirichlet-multinomial).
-    #[test]
-    #[should_panic(expected = "n_alleles must be >= 1")]
-    fn alpha_from_diversity_panics_on_zero_alleles() {
-        alpha_from_diversity(0, 1e-3);
     }
 
     /// A degenerate (`n <= 1`) grid returns the interval midpoint rather than

@@ -449,6 +449,8 @@ fn ng_counters(summary: super::RunSummary) -> SummaryCounters {
         reads_evicted_at_ceiling: _,
         positions_short_of_cap: _,
         short_of_cap_deficit: _,
+        // Production stops the run where ng leaves the read out.
+        reads_left_out_as_too_wide: _,
         column_depth_high_water: _,
         pending_mates_high_water: _,
         // The fairness census over capped columns — a measurement of ng's own sampling
@@ -725,10 +727,10 @@ impl PartialEq for ComparableLocus {
                         held_flank: our_held_flank,
                         // ng's, filled after the walk hands a locus over; production has none.
                         shared_differences: _,
-                        shared_difference_masks: _,
                         // ng's: production folded a read's misplacement into its error.
                         misplacement: _,
                         classes: _,
+                        singled_out: _,
                     } = ours;
                     our_observation_bases == &theirs.bases
                         && our_witness == &theirs.read_witness
@@ -1553,7 +1555,7 @@ fn both_walkers_report_the_same_error_on_the_same_malformed_input() {
                 misplacement: crate::types::MisplacementSums::NONE,
                 classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
-                shared_difference_masks: Box::default(),
+                singled_out: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: Box::from(&b"A"[..]),
@@ -1672,7 +1674,7 @@ fn both_walkers_report_the_same_error_on_the_same_malformed_input() {
             // past it arrive, so a walk that fails first never hands it over; production had no
             // such rule, and its frozen stream is compared with the rule off.
             config: WalkerConfig {
-                clipped_snp_rule: None,
+                clipped_snp_evidence: false,
                 ..WalkerConfig::default()
             },
             reads_with_live_adaptor_boundary: 0,

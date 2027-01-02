@@ -20,7 +20,7 @@ use super::*;
 use crate::genetics::lgamma;
 
 /// **Which of the two rules run, and at what settings.** [`production`](Self::production) is what
-/// `estimate-parameters` runs; [`none`](Self::none) fits every tract the guard kept, as the fit did
+/// `estimate-parameters` runs; `none` fits every tract the guard kept, as the fit did
 /// before 2026-11-02.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TractExclusion {
@@ -39,6 +39,7 @@ impl TractExclusion {
     }
 
     /// Neither rule.
+    #[cfg(test)]
     #[must_use]
     pub fn none() -> Self {
         Self {

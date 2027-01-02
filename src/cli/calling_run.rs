@@ -7,13 +7,10 @@
 //! §12.3 asks them for **the same VCF over the same cohort**. Everything between the command
 //! line and the calling loop is therefore not two decisions that happen to agree — it is one
 //! decision, and a second copy of it is a place for the two modes to drift apart while both
-//! keep running. Three of the pieces here would drift silently:
+//! keep running. Two of the pieces here would drift silently:
 //!
 //! - **the parameters** ([`run_parameters`]): which numbers a run scores with, and the
 //!   refusals that bind a supplied file to this cohort and this reference;
-//! - **the calling loop's settings** ([`calling_loop_config_for_this_run`]): the measurement
-//!   switches the tract-accuracy program reads from the environment, so a mode that did not
-//!   read one would report the frozen loop as the switched arm;
 //! - **the round width** ([`round_width_for`]): a run parameter chosen from the cohort's size,
 //!   which changes no answer but which the byte-comparison oracle would notice at once.
 //!
@@ -29,7 +26,6 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::calling::allele_candidates::{CandidateSelectionConfig, MaxCandidateAlleles};
-use crate::calling::inference::{CallingLoopConfig, DiscoveryMode, RunnableCallingLoopConfig};
 use crate::calling::likelihood::MAX_PLOIDY_COPIES;
 use crate::calling::parameters_file::{
     CensusIdentity, DeclaredInbreeding, FittedDensity, FittedDuplicatedPositions, ParametersFile,
@@ -37,6 +33,7 @@ use crate::calling::parameters_file::{
     SnpIndelFitAsReturned, SnpIndelFitStart,
 };
 use crate::calling::run_parameters::RunParameters;
+use crate::cli::calls_kept::{CallsAfterAFailure, the_resume_command};
 use crate::cli::provenance::current_command_line;
 use crate::cli::run_output;
 use crate::fasta::ContigList;
@@ -251,14 +248,6 @@ pub enum CallingRunError {
         #[source]
         source: HeaderMetadataError,
     },
-
-    /// The run's shipped calling-loop settings would not validate.
-    ///
-    /// **Not reachable from any flag** — the settings are compiled in — so this is a defect in
-    /// this binary rather than in what was typed. It is an error and not a panic because a
-    /// message naming the setting is worth more than a backtrace.
-    #[error("this binary's calling-loop settings are not runnable: {0}")]
-    CallingLoopSettings(String),
 }
 
 /// The ploidy a run assumes when it is not told.
@@ -266,18 +255,6 @@ pub enum CallingRunError {
 /// **A property of the run and not of any fit** (`doc/devel/ng/spec/parameters_file.md` §3.2),
 /// which is why it is a flag here rather than a number read out of a parameters file.
 pub const DEFAULT_PLOIDY: u8 = 2;
-
-/// **A measurement switch for STR allele discovery** (lever L7). The discovery pre-pass runs
-/// at every STR segment by default, admitting the sequences one sample showed too often for
-/// slippage to explain — 2 reads **and** 15% of that sample's spanning reads.
-///
-/// Absent or `1` is that default, [`DiscoveryMode::BeforeTheLoop`]; `0` switches it off, for
-/// measuring. Anything else is refused before a read is decoded, because a measurement switch
-/// that fell back silently would report one arm as the other.
-///
-/// **Not a user option, by the owner's decision (2026-11-23)**: discovery is fixed behaviour,
-/// documented in `doc/user/methods.md`; this variable exists only to measure without it.
-const NG_TRACT_DISCOVERY: &str = "NG_TRACT_DISCOVERY";
 
 /// Default target false-discovery rate for the hidden-duplication filter — spec §3.6's.
 ///
@@ -344,17 +321,19 @@ pub struct CallingFlags {
     /// working directory when the VCF goes to standard output.
     ///
     /// The run makes a directory of its own inside it, `pvc_tmp_<random>`, and removes it when
-    /// it ends, whether it succeeded or failed, unless --keep-tmp-on-error; a run that is
-    /// killed, or stops on an internal error, leaves it behind. While the hidden-dup filter is
+    /// it ends. A run that fails after calling has finished keeps it, and its error gives the
+    /// `pvc resume-calling` command that finishes the run from it; one that fails earlier removes
+    /// it, unless --keep-tmp-on-error. A run that is killed, or stops on an internal error,
+    /// leaves it behind. While the hidden-dup filter is
     /// on, every call waits there until the whole genome is called: several times the
     /// compressed VCF's size.
     #[arg(long)]
     pub tmp_dir: Option<PathBuf>,
 
-    /// Keep the run's scratch directory, and the hidden-dup filter's spill in it, when the run
-    /// stops on an error. Its path is logged. A run that finishes removes it as usual. A run
-    /// stopped by a refinement window over --refine-window-bytes, after calling, keeps it with or
-    /// without this flag, so `pvc resume-calling` can finish it.
+    /// Keep the run's scratch directory, and the hidden-dup filter's spill in it, also when the
+    /// run stops on an error before calling has finished. Its path is logged. A run that finishes
+    /// removes it as usual, and one that fails after calling keeps it with or without this flag,
+    /// so `pvc resume-calling` can finish it.
     ///
     /// The spill holds every called record, so on a large cohort the kept directory can take
     /// terabytes: remove it once it is no longer needed.
@@ -564,37 +543,6 @@ pub fn calling_settings(
         low_base_quality_weight,
         ..crate::run::callers::CallingSettings::default()
     }
-}
-
-/// The calling-loop configuration this run asks for: the shipped defaults, with the discovery
-/// pre-pass switched off where [`NG_TRACT_DISCOVERY`] asks for it.
-pub fn calling_loop_config_for_this_run() -> Result<RunnableCallingLoopConfig, CallingRunError> {
-    let mut config = CallingLoopConfig::DEFAULT;
-    match std::env::var(NG_TRACT_DISCOVERY) {
-        // The pre-pass has been the shipped default since the owner adopted L7 (2026-09-03),
-        // so `1` restates the default and `0` is the measurement arm that switches it off.
-        Ok(value) if value.trim() == "1" => {
-            config.discovery.mode = DiscoveryMode::BeforeTheLoop;
-        }
-        Ok(value) if value.trim() == "0" => {
-            config.discovery.mode = DiscoveryMode::Off;
-        }
-        Ok(value) => {
-            return Err(CallingRunError::CallingLoopSettings(format!(
-                "{NG_TRACT_DISCOVERY} accepts 1 (the discovery pre-pass, the shipped \
-                 default) or 0 (off, the measurement arm), not {value:?}"
-            )));
-        }
-        Err(std::env::VarError::NotPresent) => {}
-        Err(std::env::VarError::NotUnicode(value)) => {
-            return Err(CallingRunError::CallingLoopSettings(format!(
-                "{NG_TRACT_DISCOVERY} is set but is not text: {value:?}"
-            )));
-        }
-    }
-    config
-        .validate()
-        .map_err(|source| CallingRunError::CallingLoopSettings(source.to_string()))
 }
 
 /// How many observations one round may hold across the whole cohort, before the round's width
@@ -1343,26 +1291,25 @@ pub fn scratch_directory_for(
     Ok(RunScratch {
         directory: Some(made),
         on_failure,
+        holds_calls_still_to_write: false,
         the_run_succeeded: false,
     })
 }
 
 /// **The scratch directory an earlier run kept, taken over by a run that resumes it**
-/// (`pvc resume-calling`): removed when this run succeeds, kept when it fails and `on_failure`
-/// asks for that, as the run that made it would have.
+/// (`pvc resume-calling`): removed when this run succeeds, and kept when it fails, because it
+/// still holds the only copy of the calling.
 ///
 /// # Errors
 ///
 /// [`CallingRunError::ScratchDirectoryNotFound`] when `directory` is not a directory.
-pub fn kept_scratch_directory(
-    directory: &Path,
-    on_failure: ScratchOnFailure,
-) -> Result<RunScratch, CallingRunError> {
+pub fn kept_scratch_directory(directory: &Path) -> Result<RunScratch, CallingRunError> {
     refuse_a_scratch_directory_that_is_not_there(directory)?;
     tracing::debug!("scratch directory, resumed: {}", directory.display());
     Ok(RunScratch {
         directory: Some(directory.to_path_buf()),
-        on_failure,
+        on_failure: ScratchOnFailure::Kept,
+        holds_calls_still_to_write: true,
         the_run_succeeded: false,
     })
 }
@@ -1385,8 +1332,8 @@ pub fn refuse_a_scratch_directory_that_is_not_there(
     }
 }
 
-/// What becomes of a run's scratch directory when the run ends in an error —
-/// `--keep-tmp-on-error`.
+/// What becomes of a run's scratch directory when the run ends in an error before calling has
+/// ended — `--keep-tmp-on-error`. After that the directory is kept either way ([`RunScratch`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ScratchOnFailure {
     /// Removed, as on success. The default: a failed run with the hidden-duplication filter on
@@ -1395,12 +1342,6 @@ pub enum ScratchOnFailure {
     /// Left on disk, with everything in it, and its path logged — for looking at what the run
     /// had made before it stopped.
     Kept,
-    /// **Left on disk because a refinement window did not fit its budget**, whatever
-    /// `--keep-tmp-on-error` said: over `--refine-window-bytes` even at the smallest window. That
-    /// stop comes after calling has ended, so the directory holds everything `pvc resume-calling`
-    /// needs, and removing it would throw away hours of calling to a setting the user can change.
-    /// Set by [`RunScratch::keep_if_refinement_stopped`].
-    KeptForResuming,
 }
 
 impl ScratchOnFailure {
@@ -1419,7 +1360,10 @@ impl ScratchOnFailure {
 /// ends.**
 ///
 /// The directory is removed when this is dropped, unless the run never said it succeeded and
-/// [`ScratchOnFailure::Kept`] was asked for. A run says so with [`Self::the_run_succeeded`] as
+/// either [`ScratchOnFailure::Kept`] was asked for or the directory **holds finished calls that no
+/// VCF holds yet**: between [`Self::the_finished_calls_are_kept`] and
+/// [`Self::the_calls_are_written`] it is what `pvc resume-calling` finishes from, and removing it
+/// would throw away hours or days of calling. A run says it succeeded with [`Self::the_run_succeeded`] as
 /// its last step, so **every way out that is not that step counts as a failure**: an error
 /// returned through `?` from anywhere in the run drops this without it.
 ///
@@ -1433,6 +1377,8 @@ pub struct RunScratch {
     /// `None` only once `Drop` has taken it.
     directory: Option<PathBuf>,
     on_failure: ScratchOnFailure,
+    /// The directory holds a complete resume point and the VCF has not been written from it.
+    holds_calls_still_to_write: bool,
     the_run_succeeded: bool,
 }
 
@@ -1452,30 +1398,23 @@ impl RunScratch {
         self.the_run_succeeded = true;
     }
 
-    /// **Keep the directory if `error` is a refinement window over its budget**
-    /// ([`ScratchOnFailure::KeptForResuming`]); any other error leaves the choice as it was.
-    pub fn keep_if_refinement_stopped(&mut self, error: &(dyn std::error::Error + 'static)) {
-        if refinement_stopped_over_budget(error) {
-            self.on_failure = ScratchOnFailure::KeptForResuming;
-        }
+    /// Record that calling has ended and the directory holds all that resuming the run needs, so
+    /// a failure from here on keeps it, whatever `--keep-tmp-on-error` said.
+    pub fn the_finished_calls_are_kept(&mut self) {
+        self.holds_calls_still_to_write = true;
     }
-}
 
-/// **Whether `error`, or any error under it, is refinement stopping on a window over its budget**
-/// even at its smallest. Refinement never stops on its memory estimate; it only warns.
-#[must_use]
-pub fn refinement_stopped_over_budget(error: &(dyn std::error::Error + 'static)) -> bool {
-    let mut next = Some(error);
-    while let Some(this) = next {
-        if matches!(
-            this.downcast_ref::<crate::vcf::writer::VcfWriteError>(),
-            Some(crate::vcf::writer::VcfWriteError::RefinementOverBudget(_))
-        ) {
-            return true;
-        }
-        next = this.source();
+    /// Record that the VCF is complete, so the directory is no longer the only copy of the
+    /// calling, and a failure after this follows `--keep-tmp-on-error` again.
+    pub fn the_calls_are_written(&mut self) {
+        self.holds_calls_still_to_write = false;
     }
-    false
+
+    /// The directory, where it holds finished calls that no VCF holds yet.
+    #[must_use]
+    pub fn to_resume_from(&self) -> Option<&Path> {
+        self.holds_calls_still_to_write.then(|| self.path())
+    }
 }
 
 impl Drop for RunScratch {
@@ -1483,27 +1422,19 @@ impl Drop for RunScratch {
         let Some(directory) = self.directory.take() else {
             return;
         };
-        if !self.the_run_succeeded && self.on_failure != ScratchOnFailure::Removed {
-            // A run that stopped after calling left what resuming needs; one that stopped before
-            // left a spill nothing can finish.
-            let resumable = crate::run::paralog_filter::resume::is_resumable(&directory);
-            let why = if self.on_failure == ScratchOnFailure::KeptForResuming {
-                "because a refinement window did not fit --refine-window-bytes and calling had finished"
-            } else {
-                "as --keep-tmp-on-error asked"
-            };
+        if !self.the_run_succeeded && self.holds_calls_still_to_write {
+            // The run's error says so too, with the command that finishes it.
+            tracing::debug!(
+                "the scratch directory is kept, because it holds the finished calls: {}",
+                directory.display()
+            );
+            return;
+        }
+        if !self.the_run_succeeded && self.on_failure == ScratchOnFailure::Kept {
             tracing::warn!(
-                "the run did not finish; its scratch directory is kept, {why}: {} — remove it \
-                 once it is no longer needed{}",
-                directory.display(),
-                if resumable {
-                    format!(
-                        ", or finish the run from it with `pvc resume-calling --scratch-dir {}`",
-                        directory.display()
-                    )
-                } else {
-                    String::new()
-                }
+                "the run did not finish; its scratch directory is kept, as --keep-tmp-on-error \
+                 asked: {} — remove it once it is no longer needed",
+                directory.display()
             );
             return;
         }
@@ -2044,8 +1975,11 @@ pub enum RunTailError {
         /// What pass one said.
         source: crate::run::paralog_filter::PassOneError,
     },
-    /// The hidden-duplication filter could not finish the run.
+    /// A step after calling failed: the hidden-duplication filter, genotype refinement or the
+    /// writing of the VCF.
     ParalogFilter {
+        /// What is left of the calling, and how to finish the run from it.
+        calls: CallsAfterAFailure,
         /// What the filter said.
         source: crate::run::paralog_filter::ParalogFilterError,
     },
@@ -2062,8 +1996,10 @@ pub enum RunTailError {
 /// run the hidden-duplication filter's passes two and three on what it parked, write the
 /// `--explain-loci` table, log the run's report, and say how many records were written.
 ///
-/// Only the last step, [`RunScratch::the_run_succeeded`], counts as success: a run that fails
-/// here leaves `scratch` to be removed, or kept, as its flags say.
+/// **A run that fails here after calling keeps its scratch directory**, whatever its flags say,
+/// and its error names the `pvc resume-calling` command that finishes it ([`super::calls_kept`]).
+/// Calling's own report is logged first, so a run that is stopped or killed in these steps has it
+/// in its log.
 ///
 /// # Errors
 ///
@@ -2074,7 +2010,7 @@ pub fn finish_the_run<E: From<RunTailError>>(
     scratch: &mut Option<RunScratch>,
     tail: RunTail<'_>,
 ) -> Result<(), E> {
-    use crate::run::paralog_filter::{self, CalledRecordSink, PassOneError};
+    use crate::run::paralog_filter::{self, CalledRecordSink, PassOneError, resume};
     let RunTail {
         output,
         explain,
@@ -2122,35 +2058,65 @@ pub fn finish_the_run<E: From<RunTailError>>(
     let mut paralog_explanations = explain.map(|_| {
         crate::run::explain::ParalogExplanations::wanting(&called.calling_mut().explanations)
     });
+    log_the_report(
+        output,
+        &called
+            .report(contigs, read_groups, parameters_file, analysed, bounds)
+            .with_satellite_bases_on_the_generic_path(satellite_bases_on_the_generic_path)
+            .with_regions_asked_for(regions_asked_for),
+    );
     let filtered = match &parked {
-        Some(spilling) => Some(
-            paralog_filter::fit_score_and_write_the_calls_explaining(
+        Some(spilling) => {
+            // **Taken, not cloned.** `ParalogScoringContext::new` consumes the histograms so
+            // each sample's bins are freed as its model is fitted; cloning here would defeat
+            // that and hold a second copy of every sample's — about 80 kB each. Nothing else
+            // reads the field afterwards.
+            let histograms = std::mem::take(called.window_coverage_histograms_mut());
+            // PANIC-FREE: the sink is the spill only where `asked_for` is `Some`, and this
+            // arm is reached only through that sink.
+            let asked_for =
+                asked_for.expect("the records are parked only when a filter was asked for");
+            // **Before anything after calling can fail**: the histograms exist nowhere else.
+            let saved = resume::save(
                 spilling.spill(),
-                // **Taken, not cloned.** `ParalogScoringContext::new` consumes the histograms so
-                // each sample's bins are freed as its model is fitted; cloning here would defeat
-                // that and hold a second copy of every sample's — about 80 kB each. Nothing else
-                // reads the field afterwards.
-                std::mem::take(called.window_coverage_histograms_mut()),
+                &histograms,
                 inbreeding_by_sample,
-                // PANIC-FREE: the sink is the spill only where `asked_for` is `Some`, and this
-                // arm is reached only through that sink.
-                asked_for.expect("the records are parked only when a filter was asked for"),
-                output,
-                metadata,
+                asked_for,
+                &metadata,
                 ploidy,
                 Some(analysed),
-                paralog_explanations.as_mut(),
+            );
+            if let Some(scratch) = scratch.as_mut() {
+                keep_the_finished_calls(scratch, saved, output, log);
+            }
+            Some(
+                paralog_filter::fit_score_and_write_the_calls_explaining(
+                    spilling.spill(),
+                    histograms,
+                    inbreeding_by_sample,
+                    asked_for,
+                    output,
+                    metadata,
+                    ploidy,
+                    Some(analysed),
+                    paralog_explanations.as_mut(),
+                )
+                .map_err(|source| RunTailError::ParalogFilter {
+                    calls: CallsAfterAFailure::of(
+                        &source,
+                        scratch.as_ref().and_then(RunScratch::to_resume_from),
+                        output,
+                        log,
+                    ),
+                    source,
+                })?,
             )
-            .map_err(|source| {
-                // A stop on memory comes after calling: keep what resuming needs.
-                if let Some(scratch) = scratch.as_mut() {
-                    scratch.keep_if_refinement_stopped(&source);
-                }
-                RunTailError::ParalogFilter { source }
-            })?,
-        ),
+        }
         None => None,
     };
+    if let Some(scratch) = scratch.as_mut() {
+        scratch.the_calls_are_written();
+    }
 
     if let Some(verdicts) = paralog_explanations {
         verdicts.add_to(&mut called.calling_mut().explanations);
@@ -2166,18 +2132,9 @@ pub fn finish_the_run<E: From<RunTailError>>(
 
     // **What the filter did goes at the end of the report**, and is empty on a run with the
     // filter off — so an off run prints what it printed before the filter existed.
-    let filter_lines = filtered
-        .as_ref()
-        .map(paralog_filter::what_to_tell_the_operator)
-        .unwrap_or_default();
-    log_the_report(
-        output,
-        &called
-            .report(contigs, read_groups, parameters_file, analysed, bounds)
-            .with_satellite_bases_on_the_generic_path(satellite_bases_on_the_generic_path)
-            .with_regions_asked_for(regions_asked_for),
-        &filter_lines,
-    );
+    if let Some(filtered) = &filtered {
+        log_report_lines(&paralog_filter::what_to_tell_the_operator(filtered));
+    }
     // **Counted from the file**: the neighbour-evidence pass can drop a record whose alternatives
     // it left uncalled, so neither calling's count nor the filter's is the file's.
     let finished = finished_straight
@@ -2199,13 +2156,44 @@ pub fn finish_the_run<E: From<RunTailError>>(
     Ok(())
 }
 
+/// **What calling left is kept for `pvc resume-calling`, or the run says why not.** `saved` is how
+/// writing the resume point ended. Where it was written, a failure from here on keeps `scratch`,
+/// and **the log names the command that finishes the run now**, because a run that is killed
+/// says nothing when it ends. Where it was not, the run goes on: it has only lost the chance to be
+/// resumed.
+fn keep_the_finished_calls(
+    scratch: &mut RunScratch,
+    saved: Result<(), crate::run::paralog_filter::resume::ResumeError>,
+    output: &Path,
+    log: &Path,
+) {
+    match saved {
+        Ok(()) => {
+            scratch.the_finished_calls_are_kept();
+            tracing::debug!(
+                "calling has finished and its calls are kept in the scratch directory: if this \
+                 run is stopped before it ends, finish it with `{}`",
+                the_resume_command(scratch.path(), output, log)
+            );
+        }
+        Err(why) => tracing::warn!(
+            "this run could not keep what resuming it would need, and goes on without: {}",
+            crate::error_render::format_error_chain(&why)
+        ),
+    }
+}
+
 /// **The run report, written to the run's log**: the terminal says only how the run ended, and
 /// the counts behind that are the log's (`doc/devel/ng/spec/command_line.md` §7.2). Each line is
-/// prefixed `report:` so it can be found among the log's events; `filter_lines` are the
-/// hidden-dup filter's, empty on a run with the filter off.
-pub fn log_the_report(calls: &Path, report: &RunReport<'_>, filter_lines: &[String]) {
+/// prefixed `report:` so it can be found among the log's events.
+pub fn log_the_report(calls: &Path, report: &RunReport<'_>) {
     tracing::debug!("report: calls: {}", where_the_calls_went(calls));
-    for line in report.lines().iter().chain(filter_lines) {
+    log_report_lines(&report.lines());
+}
+
+/// Lines of the run's report, logged as [`log_the_report`] logs calling's own.
+pub fn log_report_lines(lines: &[String]) {
+    for line in lines {
         // **A warning in the report is a warning on the terminal too**, where the rest of the
         // report is not: it is the line a person must not miss.
         match line.trim_start().strip_prefix("warning: ") {

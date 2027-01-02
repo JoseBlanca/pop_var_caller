@@ -1042,8 +1042,7 @@ impl ParametersFile {
             )?;
             // **Strictly above zero, and no upper bound.** A zero multiplies every read's error
             // probability to nothing, which charges the whole library the error floor — maximal
-            // confidence about every base, from a number that says the fit found no errors at all;
-            // `ReadGroupCalibration::from_fitted_rate` refuses it on the way in for that reason.
+            // confidence about every base, from a number that says the fit found no errors at all.
             // Above one is legitimate and common: it says the instrument was optimistic.
             if row.error_probability_multiplier.value <= 0.0 {
                 return Err(refuse(
@@ -1083,9 +1082,8 @@ impl ParametersFile {
             // concentration, `defaulted` means *the run took this compiled-in number*, so the
             // value is determined by the warrant. Here it means something one level up: the
             // multiplier is a fitted error **rate** divided by the geometric mean of that read
-            // group's minted error, and
-            // [`from_fitted_rate`](crate::calling::likelihood::ReadGroupCalibration::from_fitted_rate)
-            // copies **the rate's** warrant onto the ratio. The pre-pass's error-rate ladder has
+            // group's minted error, and assembly, until 2026-12-09,
+            // copied **the rate's** warrant onto the ratio. The pre-pass's error-rate ladder has
             // a `Defaulted` bottom rung of its own —
             // [`DEFAULT_ERROR_RATE`](crate::parameter_estimation::DEFAULT_ERROR_RATE)
             // at 0.001, taken by a read group with too few sites to fit, no sibling to borrow

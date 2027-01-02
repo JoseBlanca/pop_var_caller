@@ -7,9 +7,9 @@ group's frequency drawn around it.** The computation is the exact posterior of
 one. It replaces the refusal of that spec's §5: a split cohort is called, not stopped.
 
 Status: specified 2026-12-11 on the owner's decision, after a Python prototype
-(`benchmarks/group_exact/proto.py`, branch `group-exact`; §8). Built on branch `group-exact`
-2026-12-11: the computation in `calling::inference::exact_posterior::groups`, called at every
-two-allele ordinary site of a split cohort (§6). Not yet measured on real data.
+(`benchmarks/group_exact/proto.py`; §8). Built 2026-12-11 and merged (commit 3c5f959b): the
+computation in `calling::inference::exact_posterior::groups`, called at every two-allele ordinary
+site of a split cohort (§6).
 
 ## 1. What this adds, and why
 

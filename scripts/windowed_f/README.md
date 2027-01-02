@@ -11,7 +11,7 @@ variable `PVC_AUTOZYGOSITY=estimate|use|estimate-and-call`, on a parameters file
 beforehand. Since 2026-12-24 `estimate-parameters` estimates the segments, at the end of its
 own fits, and `call-from-psps` only reads them (`doc/devel/ng/spec/local_autozygosity.md` §6).
 Some also set switches removed earlier (`PVC_AUTOZYGOSITY_UNTRUSTWORTHY`,
-`PVC_AUTOZYGOSITY_STRAY_READS`, `PVC_AUTOZYGOSITY_FREQUENCIES`).
+`PVC_AUTOZYGOSITY_STRAY_READS`, `PVC_AUTOZYGOSITY_FREQUENCIES`, `PVC_AUTOZYGOSITY_CLUSTERS`).
 
 To repeat one of these measurements with today's build:
 
@@ -22,4 +22,4 @@ To repeat one of these measurements with today's build:
 | `estimate` alone, keeping the emission file | `PVC_AUTOZYGOSITY_KEEP_EMISSIONS=1 pvc estimate-parameters ...` |
 | `use` on a segments file written by hand (the simulated truth) | not possible as it was: the segments file carries the digest of the parameters file and of the psps it was estimated from, and calling refuses another |
 
-`PVC_AUTOZYGOSITY_PRIOR` and `PVC_AUTOZYGOSITY_CLUSTERS` are read by `estimate-parameters`.
+`PVC_AUTOZYGOSITY_PRIOR` is read by `estimate-parameters`.

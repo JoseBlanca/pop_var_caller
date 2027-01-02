@@ -11,6 +11,7 @@
 pub mod call_from_alignments;
 pub mod call_from_psps;
 pub mod calling_run;
+pub mod calls_kept;
 pub mod command_line;
 #[cfg(test)]
 mod cross_platform_digests;

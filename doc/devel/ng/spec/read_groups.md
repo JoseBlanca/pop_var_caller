@@ -1,6 +1,6 @@
 # ng — read groups: making the library visible to every read
 
-*Status: design spec, 2026-07-27. Settled with the owner in discussion; **no code yet**. Sits
+*Status: design spec, 2026-07-27. Settled with the owner in discussion; **built in `src/read/input/`.** Sits
 between [`alignment_file.md`](alignment_file.md) (one file) and [`sample_reads.md`](sample_reads.md)
 (one sample), and changes decisions in both — see §8. Under [`ng_proposal.md`](ng_proposal.md) §1
 and [`../arch/module_layout.md`](../arch/module_layout.md). Naming: **STR** in prose, `ssr` in

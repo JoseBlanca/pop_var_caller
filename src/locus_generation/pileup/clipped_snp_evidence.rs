@@ -64,15 +64,6 @@
 //! penalties it gave 67 more true calls and 1 more false one on that stretch, against 87 and 3
 //! with no floor.
 //!
-//! # The switch
-//!
-//! `PVC_SOFTCLIP` chooses the rule ([`ClippedSnpRule::from_env`]): `off` (or `0`) is the walk
-//! without it; unset, `on` or `het` is the rule above; `capped` drops the reference-read
-//! condition and keeps only the cap, so clipped reads may complete homozygous calls too. Two more
-//! variables exist for measurement:
-//! `PVC_SOFTCLIP_MIN_MATCH` sets the floor, and `PVC_SOFTCLIP_ENDS=five` uses only the clip at
-//! the read's 5′ end.
-//!
 //! # Region edges
 //!
 //! The rule uses the clip rule's hold, so a locus near a region's end holds the walk past the
@@ -83,7 +74,7 @@
 
 use crate::locus_generation::{
     LOW_BASE_QUALITY_BELOW, LocusKind, ReadWitness, SampleLocusObservations, SequenceObservation,
-    is_low_base_quality, read_placed_left,
+    SinglingOut, is_low_base_quality, read_placed_left,
 };
 use crate::ref_seq::{RefSeq, RefSeqError};
 use crate::types::{ChainId, ContigId, ReadGroupId, SummedLogError};
@@ -95,52 +86,6 @@ use super::partial_rescore::{CLIP_REACH_LIMIT, soft_clips};
 /// One: it refuses a clip that is the variant base alone, where nothing is checked. The module
 /// note gives the measurement against higher floors.
 pub(crate) const MIN_MATCHING_CLIPPED_BASES: usize = 1;
-
-/// Which form of the rule the walk runs. See the module note.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ClippedSnpRule {
-    /// Clipped reads are counted only where an aligned read of this sample also shows the
-    /// reference base at base quality 20 or more; `false` under `PVC_SOFTCLIP=capped`.
-    pub needs_reference_read: bool,
-    /// The fewest clipped bases, besides the one at the locus, that must match the reference
-    /// (`PVC_SOFTCLIP_MIN_MATCH`, default [`MIN_MATCHING_CLIPPED_BASES`]).
-    pub min_matching_bases: usize,
-    /// Only a clip at the read's 5′ end is used — the left clip of a forward read, the right
-    /// clip of a reverse one (`PVC_SOFTCLIP_ENDS=five`; by default both ends are used).
-    pub five_prime_only: bool,
-}
-
-impl ClippedSnpRule {
-    /// The rule the environment asks for. `PVC_SOFTCLIP` set to `off` or `0` turns it off;
-    /// `capped` drops the reference-read condition; anything else, or nothing, is the rule as the
-    /// module note gives it. Read when a walker is built, so a test that never sets the variables
-    /// sees the default rule.
-    pub(crate) fn from_env() -> Option<Self> {
-        let switch = std::env::var("PVC_SOFTCLIP");
-        if matches!(switch.as_deref(), Ok("off" | "0")) {
-            return None;
-        }
-        Some(Self {
-            needs_reference_read: !matches!(switch.as_deref(), Ok("capped")),
-            min_matching_bases: std::env::var("PVC_SOFTCLIP_MIN_MATCH")
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(MIN_MATCHING_CLIPPED_BASES),
-            five_prime_only: matches!(std::env::var("PVC_SOFTCLIP_ENDS").as_deref(), Ok("five")),
-        })
-    }
-}
-
-impl Default for ClippedSnpRule {
-    /// The rule as the module note gives it.
-    fn default() -> Self {
-        Self {
-            needs_reference_read: true,
-            min_matching_bases: MIN_MATCHING_CLIPPED_BASES,
-            five_prime_only: false,
-        }
-    }
-}
 
 /// One base this sample's aligned reads show at the locus, other than the reference's.
 #[derive(Debug, Clone, Copy)]
@@ -184,13 +129,9 @@ pub(super) struct ClippedSnpScratch {
 /// The substitutions an aligned read shows at a one-base locus, each with how many aligned
 /// reads show it, or nothing when the rule cannot apply here: a locus wider than one base, not
 /// on the generic path, where the read cap set reads aside, or whose reference base is not one
-/// of `A`, `C`, `G`, `T`. When the rule needs a reference read, a locus with no aligned
-/// reference read at base quality 20 or more gives nothing too.
-fn aligned_substitutions(
-    locus: &SampleLocusObservations,
-    rule: ClippedSnpRule,
-    out: &mut Vec<AlignedSubstitution>,
-) {
+/// of `A`, `C`, `G`, `T`. A locus with no aligned reference read at base quality 20 or more gives
+/// nothing too.
+fn aligned_substitutions(locus: &SampleLocusObservations, out: &mut Vec<AlignedSubstitution>) {
     out.clear();
     if locus.region.start != locus.region.end
         || locus.kind != LocusKind::Generic
@@ -234,7 +175,7 @@ fn aligned_substitutions(
             }),
         }
     }
-    if rule.needs_reference_read && reference_reads == 0 {
+    if reference_reads == 0 {
         out.clear();
     }
 }
@@ -244,10 +185,9 @@ fn aligned_substitutions(
 /// locus the walk hands over while the rule is on, so it allocates nothing.
 pub(super) fn wants_clipped_snp_evidence(
     locus: &SampleLocusObservations,
-    rule: ClippedSnpRule,
     scratch: &mut ClippedSnpScratch,
 ) -> bool {
-    aligned_substitutions(locus, rule, &mut scratch.substitutions);
+    aligned_substitutions(locus, &mut scratch.substitutions);
     !scratch.substitutions.is_empty()
 }
 
@@ -257,19 +197,10 @@ pub(super) fn wants_clipped_snp_evidence(
 fn clipped_base_at(
     read: &super::PreparedRead,
     pos: u32,
-    rule: ClippedSnpRule,
     window: &[u8],
     window_start: u32,
 ) -> Option<(u8, u8)> {
-    let (mut left_clip, mut right_clip) = soft_clips(read);
-    // A forward read is sequenced from its left end, a reverse one from its right.
-    if rule.five_prime_only {
-        if read.is_reverse_strand {
-            left_clip = 0;
-        } else {
-            right_clip = 0;
-        }
-    }
+    let (left_clip, right_clip) = soft_clips(read);
     // The clip covering `pos`: its first read index and the reference position its first base
     // would have had.
     let (first_index, first_pos, len) = if right_clip > 0
@@ -322,7 +253,7 @@ fn clipped_base_at(
         }
     }
     let (base, quality) = shown?;
-    (matching >= rule.min_matching_bases
+    (matching >= MIN_MATCHING_CLIPPED_BASES
         && quality >= LOW_BASE_QUALITY_BELOW
         && matches!(base, b'A' | b'C' | b'G' | b'T'))
     .then_some((base, quality))
@@ -338,11 +269,10 @@ fn clipped_base_at(
 pub(super) fn add_clipped_snp_evidence<'r, F: RefSeq>(
     locus: &mut SampleLocusObservations,
     reads: impl Iterator<Item = ClipRead<'r>>,
-    rule: ClippedSnpRule,
     reference: &F,
     scratch: &mut ClippedSnpScratch,
 ) -> Result<u32, RefSeqError> {
-    aligned_substitutions(locus, rule, &mut scratch.substitutions);
+    aligned_substitutions(locus, &mut scratch.substitutions);
     if scratch.substitutions.is_empty() {
         return Ok(0);
     }
@@ -365,7 +295,7 @@ pub(super) fn add_clipped_snp_evidence<'r, F: RefSeq>(
     scratch.candidates.clear();
     for clip_read in reads {
         let read = clip_read.read;
-        let Some((base, quality)) = clipped_base_at(read, pos, rule, &scratch.window, window_start)
+        let Some((base, quality)) = clipped_base_at(read, pos, &scratch.window, window_start)
         else {
             continue;
         };
@@ -467,7 +397,7 @@ fn add_to_locus(locus: &mut SampleLocusObservations, candidate: &ClippedCandidat
                 at,
                 SequenceObservation {
                     shared_differences: Box::default(),
-                    shared_difference_masks: Box::default(),
+                    singled_out: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
                     bases: Box::new(bases),
@@ -489,6 +419,8 @@ fn add_to_locus(locus: &mut SampleLocusObservations, candidate: &ClippedCandidat
         }
     };
     let observation = &mut locus.observations[at];
+    let mut singling_out = SinglingOut::reopened(observation);
+    singling_out.add(candidate.chain_id, candidate.ln_placed, candidate.class);
     let mapq = u32::from(candidate.mapq);
     observation.num_obs += 1;
     observation.num_fwd += u32::from(candidate.fwd);
@@ -508,4 +440,10 @@ fn add_to_locus(locus: &mut SampleLocusObservations, candidate: &ClippedCandidat
     if let Err(slot) = observation.chain_ids.binary_search(&candidate.chain_id) {
         observation.chain_ids.insert(slot, candidate.chain_id);
     }
+    observation.singled_out = singling_out.finish(
+        observation.num_obs,
+        &observation.chain_ids,
+        observation.classes.commonest(),
+        observation.misplacement,
+    );
 }

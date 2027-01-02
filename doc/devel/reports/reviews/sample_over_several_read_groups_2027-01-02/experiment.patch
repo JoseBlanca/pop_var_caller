@@ -1,0 +1,137 @@
+diff --git a/src/base_quality_recalibration/table.rs b/src/base_quality_recalibration/table.rs
+index fe879ac20..44190f491 100644
+--- a/src/base_quality_recalibration/table.rs
++++ b/src/base_quality_recalibration/table.rs
+@@ -162,6 +162,31 @@ pub enum RunClassMeasuredFrom {
+ /// measured table, as before.
+ #[must_use]
+ pub fn recalibrate(tally: &SampleTally) -> Vec<ReadGroupRecalibration> {
++    // EXPERIMENT (lanes-het): every read group gets the counts of the whole sample.
++    let shared;
++    let tally = if std::env::var("LANES_POOL").is_ok_and(|v| v.contains("recal")) {
++        let mut all = QualityTally::default();
++        let mut classes: [QualityTally; RUN_EXTENSION_CLASSES] = Default::default();
++        for (_, counts) in &tally.read_groups {
++            all.add_counts(counts);
++        }
++        for group_classes in &tally.run_extension {
++            for (pooled, class) in classes.iter_mut().zip(group_classes) {
++                pooled.add_counts(class);
++            }
++        }
++        let mut copy = tally.clone();
++        for (_, counts) in &mut copy.read_groups {
++            *counts = all.clone();
++        }
++        for group_classes in &mut copy.run_extension {
++            *group_classes = classes.clone();
++        }
++        shared = copy;
++        &shared
++    } else {
++        tally
++    };
+     let mean_depth = tally.mean_depth();
+     let pooled = PooledCounts::of(tally);
+     tally
+diff --git a/src/calling/likelihood/mapping_contrast.rs b/src/calling/likelihood/mapping_contrast.rs
+index df6686a83..ac1a5da91 100644
+--- a/src/calling/likelihood/mapping_contrast.rs
++++ b/src/calling/likelihood/mapping_contrast.rs
+@@ -110,6 +110,11 @@ pub const LOCUS_SPREAD_FLOOR: f64 = 10.0;
+ /// The number of mapping-quality values a read placed here from elsewhere is spread over, 0 to 60.
+ pub const MAPQ_VALUES: f64 = 61.0;
+ 
++fn pool_over_read_groups() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("LANES_POOL").is_ok_and(|v| v.contains("contrast")))
++}
++
+ /// Fill `out` — one entry per observation in `supported`, cleared first — with each complete
+ /// observation's chance of having come from elsewhere, `m` in the module's formula.
+ pub fn fill_mismapped_shares(supported: &[GenericObservation], out: &mut Vec<f64>) {
+@@ -166,7 +171,18 @@ pub fn fill_mismapped_shares(supported: &[GenericObservation], out: &mut Vec<f64
+         if observation.allele.get() == top_allele || observation.num_reads == 0 {
+             continue;
+         }
+-        let mean = f64::from(observation.mapq_sum) / f64::from(observation.num_reads);
++        // EXPERIMENT (lanes-het): the allele's mean over the sample's read groups.
++        let (mapq_sum, num_reads) = if pool_over_read_groups() {
++            supported
++                .iter()
++                .filter(|o| o.allele == observation.allele)
++                .fold((0_u64, 0_u64), |(q, n), o| {
++                    (q + u64::from(o.mapq_sum), n + u64::from(o.num_reads))
++                })
++        } else {
++            (u64::from(observation.mapq_sum), u64::from(observation.num_reads))
++        };
++        let mean = mapq_sum as f64 / num_reads as f64;
+         let deficit = locus_mean - mean;
+         if deficit <= 0.0 {
+             continue;
+diff --git a/src/cli/estimate_parameters/misplacement.rs b/src/cli/estimate_parameters/misplacement.rs
+index 493e2d48d..69a6c4e40 100644
+--- a/src/cli/estimate_parameters/misplacement.rs
++++ b/src/cli/estimate_parameters/misplacement.rs
+@@ -177,7 +177,9 @@ pub(super) fn section_from_the_census(
+                     let sites: Vec<FitSite> = offered
+                         .into_iter()
+                         .filter(|site| {
+-                            scorer.carries_the_alternative(
++                            // EXPERIMENT (lanes-het): keep every census site.
++                            std::env::var("LANES_POOL").is_ok_and(|v| v.contains("nofilter"))
++                                || scorer.carries_the_alternative(
+                                 group.id,
+                                 CensusSite {
+                                     reads: &site.reads,
+diff --git a/src/run/misplacement_sites.rs b/src/run/misplacement_sites.rs
+index 8811e56a5..d062f01eb 100644
+--- a/src/run/misplacement_sites.rs
++++ b/src/run/misplacement_sites.rs
+@@ -49,6 +49,11 @@ pub struct MisplacementSiteGatherer {
+     shown: Vec<(bool, ReadGroupId, usize)>,
+ }
+ 
++fn sample_reads_at_each_site() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("LANES_POOL").is_ok_and(|v| v.contains("sites")))
++}
++
+ impl MisplacementSiteGatherer {
+     /// A gatherer for a sample whose read groups are `read_groups`, under the identifiers its own
+     /// census keys sections by.
+@@ -77,6 +82,21 @@ impl MisplacementSiteGatherer {
+         let key = crate::splitmix::splitmix64(
+             (u64::from(locus.region.contig.get()) << 40) ^ locus.region.start.get(),
+         );
++        // EXPERIMENT (lanes-het): every read group keeps the sample's reads at the site.
++        if sample_reads_at_each_site() {
++            let reads: Vec<ClassReads> = self.reads.iter().map(|(_, r)| *r).collect();
++            for (_, sites) in &mut self.sampled {
++                sites.offer(
++                    key,
++                    FitSite {
++                        prior: SitePrior::Shared,
++                        reads: reads.clone(),
++                        weight: 1.0,
++                    },
++                );
++            }
++            return;
++        }
+         let mut start = 0;
+         while start < self.reads.len() {
+             let group = self.reads[start].0;
+@@ -158,6 +178,11 @@ impl MisplacementSiteGatherer {
+             .sort_by_key(|(alternative, group, _)| (*alternative, *group));
+         for &(is_alternative, group, at) in &self.shown {
+             let observation = &locus.observations[at];
++            let group = if sample_reads_at_each_site() {
++                self.sampled[0].0
++            } else {
++                group
++            };
+             add_class_reads(
+                 &mut self.reads,
+                 is_alternative,

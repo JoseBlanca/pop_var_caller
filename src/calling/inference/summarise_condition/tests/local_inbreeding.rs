@@ -12,7 +12,7 @@ const COEFFICIENTS: [f64; 5] = [0.0, 0.6, 0.3, 0.95, 0.1];
 /// contig.
 fn segments_at_the_locus() -> LocalInbreeding {
     let contig = locus_region().contig.get();
-    LocalInbreeding::Segments(Arc::new(
+    LocalInbreeding(Arc::new(
         COEFFICIENTS
             .iter()
             .enumerate()
@@ -77,7 +77,7 @@ fn every_calling_route_takes_the_segments_coefficient_in_place_of_the_genome_wid
         let segments = segments_at_the_locus();
         for membership in [&whole_cohort, &groups] {
             for (route, config) in [
-                ("exact posterior", RunnableCallingLoopConfig::default()),
+                ("exact posterior", CallingLoopConfig::default()),
                 ("frequency loop", the_loop_everywhere()),
             ] {
                 let call = |inbreeding: &[InbreedingF], local: Option<&LocalInbreeding>| {

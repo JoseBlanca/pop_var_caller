@@ -1,8 +1,10 @@
 # The artifact tests as odds, not subtractions
 
-**Status: BUILT BEHIND A RESEARCH SWITCH AND MEASURED, 2026-12-14. Not adopted: it does worse
-than the penalties where there is no contamination.** Plan step 1 is built (`PVC_ARTIFACT_ODDS=on`)
-and scored on the laptop; see §9. Steps 4–5 are not built. It would replace the
+**Status: MEASURED 2026-12-14, NOT ADOPTED, AND REMOVED FROM THE CODE 2027-01-02. It does worse
+than the penalties where there is no contamination.** pvc subtracts the three penalties, as
+[`calling_quality.md`](calling_quality.md) §6 says. Plan step 1 was built and scored on the laptop
+(§9); steps 4–5 never were. The weakened penalties of §10 were measured and removed with it. The
+code of both, and the switches named below, are in commit 50d5d9f3. The proposal would have replaced the
 way [`calling_quality.md`](calling_quality.md) §6 applies its three artifact tests: the questions
 the tests ask stay, and how their answer changes the site quality does not.
 

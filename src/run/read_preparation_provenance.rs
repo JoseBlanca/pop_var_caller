@@ -9,9 +9,10 @@
 //! format number: a cohort of files written before and after was called as one, with nothing
 //! said (review `psp_route_2026-12-23.md` §1).
 //!
-//! **The values in force are recorded, not the variables that were set.** Every setting here is a
-//! `PVC_*` research switch with a default. Recording the resolved value means a default that
-//! moves is recorded without anyone having to remember it.
+//! **The values in force are recorded**, each from the constant or the switch the walk itself
+//! takes it from, so a value that moves is recorded without anyone having to remember it. Most of
+//! them are constants today and were `PVC_*` research switches until 2027-01-02: files written by
+//! other builds hold other values, and that is what the record is read back for.
 //!
 //! **Recorded in the same `[writer.parameters]` table as the read filters**
 //! ([`read_filter_provenance`](super::read_filter_provenance)), under a prefix of their own.
@@ -20,10 +21,11 @@
 
 use std::path::Path;
 
-use crate::locus_generation::pileup::{MateOverlapRule, PileupGeneratorConfig};
+use crate::locus_generation::pileup::{MIN_MATCHING_CLIPPED_BASES, PileupGeneratorConfig};
 use crate::psp::{Header, ParameterValue};
 use crate::read::indel_read_end::IndelReadEndSetting;
 use crate::read::misplacement::ReadStray;
+use crate::read::shift_check::{MIN_SHIFTED_SPAN, SHIFT_PRIOR_PHRED, SHIFT_REACH};
 
 /// **The prefix every read-preparation key begins with**, so a reader can pick the whole family
 /// out of a header another build wrote, including a key that build had and this one does not.
@@ -51,10 +53,10 @@ pub const READ_PREPARATION_PROVENANCE_KEYS: [&str; 13] = [
 /// absent key means "this file does not record it", which is another fact.
 const OFF: &str = "off";
 
-/// **Every setting that changes what a walk writes into a psp and that no option of the command
-/// line sets**, by the value the walk ran with.
+/// **The settings that change what a walk writes into a psp, that no option of the command line
+/// sets and that can differ between two walks of one build**, by the value the walk ran with.
+/// [`parameters`](Self::parameters) adds those that cannot differ, which are constants of the code.
 ///
-/// One field a switch of `src/cli/environment_switches.rs` that acts while reads are collected.
 /// The switches left out are those recorded elsewhere in the header (`PVC_MIN_MAPQ`, as
 /// `read-filter-min-mapq`; `PVC_READ_STRAY`, as `read-stray`), `PVC_FAST_COLUMN`, which chooses
 /// between two routes to the same records, and the ones that write a side file and change no
@@ -67,43 +69,14 @@ pub(crate) struct ReadPreparation {
     /// `PVC_SHIFT_RESTORE`: whether a read end rewritten to an indel gets back the base
     /// qualities the shift check lowered on the bases laid anew.
     pub rewritten_ends_regain_quality: bool,
-    /// `PVC_MATE_OVERLAP`: how the two reads of a pair are counted where they overlap.
-    pub mate_overlap: MateOverlapRule,
-    /// `PVC_SHIFT_PRIOR_PHRED`: the shift check's prior that a part of a read belongs some
-    /// bases along, in Phred. `None` where the check is off.
-    pub shift_check_prior_phred: Option<f64>,
-    /// `PVC_SHIFT_REACH`: how many bases to either side the shift check looks.
-    pub shift_check_reach_bp: i64,
-    /// `PVC_SHIFT_MIN_SPAN`: the fewest aligned bases of a part the shift check may move.
-    pub shift_check_min_moved_bp: usize,
-    /// `PVC_CLIP_MISMATCH`, as the switch spells it (`off`, `on`, `confirmed`): whether the
-    /// mismatches inside a read's soft clips count among its unexplained differences.
-    pub clip_mismatches: &'static str,
-    /// `PVC_MISPLACE_REF_AT_HOM`, or the misplacement model's own answer where the switch is
-    /// unset: whether a read's reference bases at its column's homozygous variants count among
+    /// Whether a read's reference bases at its column's homozygous variants count among
     /// its unexplained differences.
     pub reference_at_homozygous_variants: bool,
-    /// `PVC_SOFTCLIP`, `PVC_SOFTCLIP_MIN_MATCH` and `PVC_SOFTCLIP_ENDS`: whether soft-clipped
-    /// bases give SNP evidence, and under which conditions. `None` where they give none.
-    pub clipped_snp_evidence: Option<ClippedSnpEvidence>,
-    /// `PVC_EXP_PARTIAL`: the shortest indel whose partial reads are re-scored with their
-    /// soft-clipped bases. `None` where none is.
+    /// Whether soft-clipped bases give SNP evidence (module `pileup::clipped_snp_evidence`).
+    pub clipped_snp_evidence: bool,
+    /// The shortest indel whose partial reads are re-scored with their soft-clipped bases. `None`
+    /// where none is.
     pub partial_read_rescore_min_indel_bp: Option<u32>,
-    /// `PVC_FINGERPRINT_OWN`: how many positions the research list of the sample's own variants
-    /// held. `None` without a list, which is every run but a research one.
-    pub own_variant_positions: Option<usize>,
-}
-
-/// The conditions under which soft-clipped bases give SNP evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ClippedSnpEvidence {
-    /// Whether an aligned read of the sample must also show the reference base; not under
-    /// `PVC_SOFTCLIP=capped`.
-    pub needs_reference_read: bool,
-    /// The fewest clipped bases, besides the one at the locus, that must match the reference.
-    pub min_matching_bases: usize,
-    /// Whether only a clip at the read's 5′ end is used.
-    pub five_prime_only: bool,
 }
 
 impl ReadPreparation {
@@ -121,20 +94,10 @@ impl ReadPreparation {
             indel_read_end: IndelReadEndSetting::from_environment(),
             rewritten_ends_regain_quality:
                 crate::read::indel_read_end::restores_lowered_qualities_from_environment(),
-            mate_overlap: MateOverlapRule::from_env(),
-            shift_check_prior_phred: crate::read::shift_check::shift_prior_phred(),
-            shift_check_reach_bp: crate::read::shift_check::max_shift(),
-            shift_check_min_moved_bp: crate::read::shift_check::min_shifted_span(),
-            clip_mismatches: crate::read::misplacement::clip_mismatch_in_force(),
             reference_at_homozygous_variants: ReadStray::from_environment()
                 .reference_at_homozygous_variants(),
-            clipped_snp_evidence: generator.clipped_snp_rule.map(|rule| ClippedSnpEvidence {
-                needs_reference_read: rule.needs_reference_read,
-                min_matching_bases: rule.min_matching_bases,
-                five_prime_only: rule.five_prime_only,
-            }),
+            clipped_snp_evidence: generator.clipped_snp_evidence,
             partial_read_rescore_min_indel_bp: generator.clipped_partials_min_indel_len,
-            own_variant_positions: crate::locus_generation::pileup::own_variant_positions_listed(),
         }
     }
 
@@ -150,38 +113,21 @@ impl ReadPreparation {
         let Self {
             indel_read_end,
             rewritten_ends_regain_quality,
-            mate_overlap,
-            shift_check_prior_phred,
-            shift_check_reach_bp,
-            shift_check_min_moved_bp,
-            clip_mismatches,
             reference_at_homozygous_variants,
             clipped_snp_evidence,
             partial_read_rescore_min_indel_bp,
-            own_variant_positions,
         } = *self;
 
         let text = |value: &str| ParameterValue::String(value.to_owned());
         let off = || text(OFF);
-        // A count is written as a number while it fits TOML's signed integer, and as its own
-        // digits past that, which no real run reaches: a writer must not build a header its own
-        // reader refuses.
-        let count = |value: u64| match i64::try_from(value) {
-            Ok(value) => ParameterValue::Integer(value),
-            Err(_) => ParameterValue::String(value.to_string()),
-        };
+        let count = |value: usize| ParameterValue::Integer(value as i64);
 
-        let (clipped, clipped_min_matching, clipped_ends) = match clipped_snp_evidence {
-            None => (off(), off(), off()),
-            Some(ClippedSnpEvidence {
-                needs_reference_read,
-                min_matching_bases,
-                five_prime_only,
-            }) => (
-                text(if needs_reference_read { "on" } else { "capped" }),
-                count(min_matching_bases as u64),
-                text(if five_prime_only { "five" } else { "both" }),
-            ),
+        // The conditions of the clipped-base rule: an aligned read shows the reference base too, so
+        // many other clipped bases match the reference, and a clip at either end counts.
+        let (clipped, clipped_min_matching, clipped_ends) = if clipped_snp_evidence {
+            (text("on"), count(MIN_MATCHING_CLIPPED_BASES), text("both"))
+        } else {
+            (off(), off(), off())
         };
 
         [
@@ -190,23 +136,17 @@ impl ReadPreparation {
                 "rewritten-ends-regain-quality",
                 ParameterValue::Boolean(rewritten_ends_regain_quality),
             ),
-            ("mate-overlap", text(mate_overlap.spelled())),
+            // Two overlapping mates count as one read, charged what both mates' bases say
+            // (`locus_generation_pileup.md`, "Overlapping mates count as one read").
+            ("mate-overlap", text("fragment-posterior")),
             (
                 "shift-check-prior-phred",
-                match shift_check_prior_phred {
-                    Some(prior) => ParameterValue::Float(prior),
-                    None => off(),
-                },
+                ParameterValue::Float(SHIFT_PRIOR_PHRED),
             ),
-            (
-                "shift-check-reach-bp",
-                ParameterValue::Integer(shift_check_reach_bp),
-            ),
-            (
-                "shift-check-min-moved-bp",
-                count(shift_check_min_moved_bp as u64),
-            ),
-            ("clip-mismatches", text(clip_mismatches)),
+            ("shift-check-reach-bp", ParameterValue::Integer(SHIFT_REACH)),
+            ("shift-check-min-moved-bp", count(MIN_SHIFTED_SPAN)),
+            // Mismatches inside a soft clip are not among a read's unexplained differences.
+            ("clip-mismatches", off()),
             (
                 "reference-at-homozygous-variants",
                 ParameterValue::Boolean(reference_at_homozygous_variants),
@@ -221,13 +161,8 @@ impl ReadPreparation {
                     None => off(),
                 },
             ),
-            (
-                "own-variant-positions",
-                match own_variant_positions {
-                    Some(positions) => count(positions as u64),
-                    None => off(),
-                },
-            ),
+            // No walk takes a list of the sample's own variants any more.
+            ("own-variant-positions", off()),
         ]
         .into_iter()
         .map(|(setting, value)| {
@@ -619,12 +554,19 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
+    /// Header entries, key by key: what one build recorded.
+    type Settings = BTreeMap<String, ParameterValue>;
+
+    fn text(value: &str) -> ParameterValue {
+        ParameterValue::String(value.to_owned())
+    }
+
     /// A header that records `settings` and was written by the build `commit`.
-    fn header_recording(settings: Option<&ReadPreparation>, commit: Option<&str>) -> Header {
+    fn header_recording(settings: Option<&Settings>, commit: Option<&str>) -> Header {
         let mut header = crate::psp::header::a_written_header_for_tests();
         header.writer.commit = commit.map(str::to_owned);
         if let Some(settings) = settings {
-            header.writer.record_parameters(settings.parameters());
+            header.writer.record_parameters(settings.clone());
         }
         header
     }
@@ -637,7 +579,7 @@ mod tests {
                 .iter()
                 .map(PathBuf::as_path)
                 .zip(files.iter().map(|(_, header)| *header)),
-            &unusual().parameters(),
+            &unusual().into_iter().collect::<Vec<_>>(),
         )
     }
 
@@ -689,10 +631,10 @@ mod tests {
     fn a_setting_the_files_disagree_on_is_refused_by_name_value_and_file() {
         let new = header_recording(Some(&unusual()), Some("abc123"));
         let old = header_recording(
-            Some(&ReadPreparation {
-                shift_check_reach_bp: 60,
-                ..unusual()
-            }),
+            Some(&unusual_but(
+                "read-preparation-shift-check-reach-bp",
+                ParameterValue::Integer(60),
+            )),
             Some("abc123"),
         );
         let refusal = said_of(&[("a.psp", &new), ("b.psp", &old), ("c.psp", &new)])
@@ -761,10 +703,7 @@ mod tests {
     fn files_without_the_record_beside_files_recording_one_base_are_called() {
         let old = header_recording(None, None);
         let one_base = header_recording(
-            Some(&ReadPreparation {
-                indel_read_end: IndelReadEndSetting::OneBaseAtCalling,
-                ..unusual()
-            }),
+            Some(&unusual_but(READ_END_RULE_KEY, text("one-base"))),
             Some("abc123"),
         );
         let said = said_of(&[("old.psp", &old), ("new.psp", &one_base)]).expect("one rule");
@@ -795,10 +734,10 @@ mod tests {
     #[test]
     fn files_under_an_earlier_default_are_listed_with_what_this_pvc_would_write() {
         let old = header_recording(
-            Some(&ReadPreparation {
-                shift_check_reach_bp: 60,
-                ..unusual()
-            }),
+            Some(&unusual_but(
+                "read-preparation-shift-check-reach-bp",
+                ParameterValue::Integer(60),
+            )),
             Some("abc123"),
         );
         let said = said_of(&[("a.psp", &old)]).expect("one file");
@@ -828,10 +767,7 @@ mod tests {
     #[test]
     fn the_read_end_rule_is_taken_from_the_files_and_not_from_this_run() {
         let one_base = header_recording(
-            Some(&ReadPreparation {
-                indel_read_end: IndelReadEndSetting::OneBaseAtCalling,
-                ..unusual()
-            }),
+            Some(&unusual_but(READ_END_RULE_KEY, text("one-base"))),
             Some("abc123"),
         );
         let said = said_of(&[("a.psp", &one_base)]).expect("one file");
@@ -909,12 +845,12 @@ mod tests {
     /// A header written by a build that recorded every setting of [`unusual`] but
     /// `rewritten-ends-regain-quality`: the builds of 2026-12-24 between the first record
     /// (twelve settings) and the thirteenth.
-    fn header_recording_twelve(settings: &ReadPreparation) -> Header {
+    fn header_recording_twelve(settings: &Settings) -> Header {
         let mut header = crate::psp::header::a_written_header_for_tests();
         header.writer.commit = Some("abc123".to_owned());
         header.writer.record_parameters(
             settings
-                .parameters()
+                .clone()
                 .into_iter()
                 .filter(|(key, _)| key != "read-preparation-rewritten-ends-regain-quality"),
         );
@@ -1008,7 +944,6 @@ mod tests {
         let mut header = crate::psp::header::a_written_header_for_tests();
         header.writer.record_parameters(
             unusual()
-                .parameters()
                 .into_iter()
                 .filter(|(key, _)| key != READ_END_RULE_KEY),
         );
@@ -1034,80 +969,111 @@ mod tests {
         );
     }
 
-    /// A set of settings in which nothing is at its default and no two values are equal, so a
-    /// value written under another setting's key cannot pass.
-    fn unusual() -> ReadPreparation {
+    /// What a file records in which nothing is at this pvc's default and no two values are equal:
+    /// most of these values no pvc of today writes, and files written by builds that had the
+    /// switches hold them.
+    fn unusual() -> Settings {
+        [
+            ("indel-read-end", text("reads-only")),
+            (
+                "rewritten-ends-regain-quality",
+                ParameterValue::Boolean(false),
+            ),
+            ("mate-overlap", text("sum")),
+            ("shift-check-prior-phred", ParameterValue::Float(42.5)),
+            ("shift-check-reach-bp", ParameterValue::Integer(61)),
+            ("shift-check-min-moved-bp", ParameterValue::Integer(9)),
+            ("clip-mismatches", text("confirmed")),
+            (
+                "reference-at-homozygous-variants",
+                ParameterValue::Boolean(false),
+            ),
+            ("clipped-snp-evidence", text("capped")),
+            ("clipped-snp-min-matching-bases", ParameterValue::Integer(3)),
+            ("clipped-snp-ends", text("five")),
+            (
+                "partial-read-rescore-min-indel-bp",
+                ParameterValue::Integer(21),
+            ),
+            ("own-variant-positions", ParameterValue::Integer(1_000)),
+        ]
+        .into_iter()
+        .map(|(setting, value)| {
+            (
+                format!("{READ_PREPARATION_PROVENANCE_PREFIX}{setting}"),
+                value,
+            )
+        })
+        .collect()
+    }
+
+    /// [`unusual`] with one entry changed.
+    fn unusual_but(key: &str, value: ParameterValue) -> Settings {
+        let mut settings = unusual();
+        assert!(settings.insert(key.to_owned(), value).is_some(), "{key}");
+        settings
+    }
+
+    /// Settings of this pvc's own, none of those that can vary at its default.
+    fn off_the_defaults() -> ReadPreparation {
         ReadPreparation {
             indel_read_end: IndelReadEndSetting::ReadsOnly,
             rewritten_ends_regain_quality: false,
-            mate_overlap: MateOverlapRule::SummedPair,
-            shift_check_prior_phred: Some(42.5),
-            shift_check_reach_bp: 61,
-            shift_check_min_moved_bp: 9,
-            clip_mismatches: "confirmed",
             reference_at_homozygous_variants: false,
-            clipped_snp_evidence: Some(ClippedSnpEvidence {
-                needs_reference_read: false,
-                min_matching_bases: 3,
-                five_prime_only: true,
-            }),
+            clipped_snp_evidence: true,
             partial_read_rescore_min_indel_bp: Some(21),
-            own_variant_positions: Some(1_234),
         }
     }
 
-    fn written(settings: &ReadPreparation) -> BTreeMap<String, ParameterValue> {
+    fn written(settings: &ReadPreparation) -> Settings {
         settings.parameters().into_iter().collect()
     }
 
-    /// Every setting lands under its own key with its own value.
+    /// Every setting lands under its own key with its own value; those that cannot vary are
+    /// pinned at what every walk writes.
     #[test]
     fn every_setting_is_written_under_its_own_key() {
-        let text = |value: &str| ParameterValue::String(value.to_owned());
         let expected: BTreeMap<String, ParameterValue> = [
             ("read-preparation-indel-read-end", text("reads-only")),
             (
                 "read-preparation-rewritten-ends-regain-quality",
                 ParameterValue::Boolean(false),
             ),
-            ("read-preparation-mate-overlap", text("sum")),
+            ("read-preparation-mate-overlap", text("fragment-posterior")),
             (
                 "read-preparation-shift-check-prior-phred",
-                ParameterValue::Float(42.5),
+                ParameterValue::Float(60.0),
             ),
             (
                 "read-preparation-shift-check-reach-bp",
-                ParameterValue::Integer(61),
+                ParameterValue::Integer(500),
             ),
             (
                 "read-preparation-shift-check-min-moved-bp",
-                ParameterValue::Integer(9),
+                ParameterValue::Integer(10),
             ),
-            ("read-preparation-clip-mismatches", text("confirmed")),
+            ("read-preparation-clip-mismatches", text("off")),
             (
                 "read-preparation-reference-at-homozygous-variants",
                 ParameterValue::Boolean(false),
             ),
-            ("read-preparation-clipped-snp-evidence", text("capped")),
+            ("read-preparation-clipped-snp-evidence", text("on")),
             (
                 "read-preparation-clipped-snp-min-matching-bases",
-                ParameterValue::Integer(3),
+                ParameterValue::Integer(1),
             ),
-            ("read-preparation-clipped-snp-ends", text("five")),
+            ("read-preparation-clipped-snp-ends", text("both")),
             (
                 "read-preparation-partial-read-rescore-min-indel-bp",
                 ParameterValue::Integer(21),
             ),
-            (
-                "read-preparation-own-variant-positions",
-                ParameterValue::Integer(1_234),
-            ),
+            ("read-preparation-own-variant-positions", text("off")),
         ]
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
         .collect();
 
-        assert_eq!(written(&unusual()), expected);
+        assert_eq!(written(&off_the_defaults()), expected);
     }
 
     /// A setting that is off is written as `off` under its key, and the key list is the same
@@ -1116,17 +1082,13 @@ mod tests {
     fn a_setting_that_is_off_keeps_its_key() {
         let all_off = ReadPreparation {
             indel_read_end: IndelReadEndSetting::Off,
-            shift_check_prior_phred: None,
-            clip_mismatches: "off",
-            clipped_snp_evidence: None,
+            clipped_snp_evidence: false,
             partial_read_rescore_min_indel_bp: None,
-            own_variant_positions: None,
-            ..unusual()
+            ..off_the_defaults()
         };
         let entries = written(&all_off);
         for key in [
             "read-preparation-indel-read-end",
-            "read-preparation-shift-check-prior-phred",
             "read-preparation-clip-mismatches",
             "read-preparation-clipped-snp-evidence",
             "read-preparation-clipped-snp-min-matching-bases",
@@ -1142,7 +1104,7 @@ mod tests {
         }
         assert_eq!(
             entries.keys().collect::<Vec<_>>(),
-            written(&unusual()).keys().collect::<Vec<_>>(),
+            written(&off_the_defaults()).keys().collect::<Vec<_>>(),
         );
     }
 
@@ -1150,7 +1112,7 @@ mod tests {
     /// picks the family out by.
     #[test]
     fn the_published_keys_are_the_keys_written_and_carry_the_prefix() {
-        let entries = written(&unusual());
+        let entries = written(&off_the_defaults());
         let mut published: Vec<&str> = READ_PREPARATION_PROVENANCE_KEYS.to_vec();
         published.sort_unstable();
         assert_eq!(
@@ -1171,20 +1133,12 @@ mod tests {
         let in_force = ReadPreparation::in_force(&generator);
 
         assert_eq!(
-            in_force.shift_check_reach_bp,
-            crate::read::shift_check::max_shift()
-        );
-        assert_eq!(
-            in_force.shift_check_min_moved_bp,
-            crate::read::shift_check::min_shifted_span()
-        );
-        assert_eq!(
             in_force.indel_read_end.rereads_ends_in_the_stream(),
             crate::read::indel_read_end::in_force_from_environment()
         );
         assert_eq!(
-            in_force.clipped_snp_evidence.is_some(),
-            generator.clipped_snp_rule.is_some()
+            in_force.clipped_snp_evidence,
+            generator.clipped_snp_evidence
         );
         assert_eq!(
             in_force.partial_read_rescore_min_indel_bp,

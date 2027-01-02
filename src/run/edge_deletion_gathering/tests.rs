@@ -205,6 +205,34 @@ fn a_merged_generic_records_read_alleles_are_lost_and_counted() {
     assert_eq!(gathering.counts().read_alleles_lost_to_a_merge, 3);
 }
 
+/// **An insertion of more than 65,535 bases beside a tract leaves the two records as they came,
+/// counted, and the run goes on.** The merged record counts each allele's flank bases in 16 bits,
+/// and this stopped the run. One base fewer than the limit is merged.
+#[test]
+fn an_insertion_too_long_to_count_beside_a_tract_leaves_the_records_unmerged() {
+    // The insertion's allele is one base of flank and what it inserts.
+    for (flank_bases, merged) in [(65_535, true), (65_536, false)] {
+        let inserted = vec![b'A'; flank_bases];
+        let mut gathering = EdgeDeletionGathering::default();
+        let out = written(
+            &mut gathering,
+            vec![
+                a_tract_widened_right(&[(&[0, 2], 30.0)]),
+                record(
+                    region(110, 110),
+                    &[b"A", &inserted],
+                    &[(&[0, 1], 40.0)],
+                    None,
+                ),
+            ],
+        );
+        let counts = gathering.counts();
+        assert_eq!(out.len(), if merged { 1 } else { 2 }, "{flank_bases}");
+        assert_eq!(counts.generic_records_merged, u64::from(merged));
+        assert_eq!(counts.generic_records_left_unmerged, u64::from(!merged));
+    }
+}
+
 /// **Another sample's own SNP becomes an allele of the STR record, and the STR record wins
 /// where the generic call disagrees.** Sample 0 carries the deletion and its generic call is
 /// `0/1`: the deletion takes the `G`, the expansion pairs with the reference. Sample 1 carries
@@ -704,4 +732,84 @@ fn an_str_copy_spelling_two_generic_copies_takes_its_own_haplotype() {
         .collect();
     carried.sort_by_key(|bases| bases.len());
     assert_eq!(carried, vec![&b"AAAAAAAA"[..], b"AAAAAAAAAAAAAA"]);
+}
+
+/// **The pairings are the different ones among every order of the copies, in the order they first
+/// come up there**: held against all the orders, for every genotype of up to five copies over three
+/// haplotypes and three alleles.
+#[test]
+fn the_pairings_are_the_different_ones_among_every_order() {
+    fn orders(n: usize) -> Vec<Vec<usize>> {
+        if n == 0 {
+            return vec![Vec::new()];
+        }
+        let mut all: Vec<Vec<usize>> = (0..n.pow(n as u32))
+            .map(|code| (0..n).rev().map(|at| code / n.pow(at as u32) % n).collect())
+            .collect();
+        all.retain(|order: &Vec<usize>| (0..n).all(|at| order.contains(&at)));
+        all
+    }
+    for n in 1..=5usize {
+        let orders = orders(n);
+        for code in 0..3usize.pow(n as u32) {
+            let digits: Vec<u16> = (0..n)
+                .map(|at| (code / 3usize.pow(at as u32) % 3) as u16)
+                .collect();
+            let haplotypes: Vec<Haplotype> = digits
+                .iter()
+                .map(|&str_allele| Haplotype {
+                    str_allele,
+                    generic: Vec::new(),
+                })
+                .collect();
+            let haplotypes: Vec<&Haplotype> = haplotypes.iter().collect();
+            for alleles in 0..3usize.pow(n as u32) {
+                let alleles: Vec<u16> = (0..n)
+                    .map(|at| (alleles / 3usize.pow(at as u32) % 3) as u16)
+                    .collect();
+                if !alleles.is_sorted() {
+                    continue;
+                }
+                let mut seen = Vec::new();
+                let mut expected = Vec::new();
+                for order in &orders {
+                    let assigned: Vec<u16> = order.iter().map(|&at| alleles[at]).collect();
+                    let mut pairs: Vec<(&Haplotype, u16)> = haplotypes
+                        .iter()
+                        .copied()
+                        .zip(assigned.iter().copied())
+                        .collect();
+                    pairs.sort();
+                    if !seen.contains(&pairs) {
+                        seen.push(pairs);
+                        expected.push(assigned);
+                    }
+                }
+                let mut found = Vec::new();
+                for_each_pairing(&haplotypes, &alleles, &mut |assigned| {
+                    found.push(assigned.to_vec());
+                });
+                assert_eq!(
+                    found, expected,
+                    "haplotypes {digits:?}, alleles {alleles:?}"
+                );
+            }
+        }
+    }
+}
+
+/// **At the highest ploidy the caller takes, 16, a sample heterozygous at both records has 9
+/// pairings to look at, not every order of its 16 copies.** Listing the orders filled the memory:
+/// 24 GB and rising on 12 tomatoes over 300 kb (2027-01-02).
+#[test]
+fn sixteen_copies_are_paired_without_listing_their_orders() {
+    let [one, other] = [1, 2].map(|str_allele| Haplotype {
+        str_allele,
+        generic: Vec::new(),
+    });
+    let haplotypes: Vec<&Haplotype> = [[&one; 8], [&other; 8]].concat();
+    let alleles = [[0u16; 8], [1; 8]].concat();
+    let mut pairings = 0;
+    for_each_pairing(&haplotypes, &alleles, &mut |_| pairings += 1);
+    assert_eq!(pairings, 9);
 }

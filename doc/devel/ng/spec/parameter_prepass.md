@@ -1,7 +1,8 @@
 # ng — the parameter pre-pass: what it produces, and the machinery both paths share
 
-*Design spec, 2026-08-03. **No code yet — this settles the design.** Companion arch and plan docs
-do not exist yet. This is ng step 4 of [`ng_proposal.md`](ng_proposal.md), and it **reverses that
+*Design spec, 2026-08-03. **Built: `src/parameter_estimation/`, by the joint fit's route only; the
+per-sample histogram route was removed on 2026-09-11.** This is ng step 4 of
+[`ng_proposal.md`](ng_proposal.md), and it **reverses that
 step's central mechanism**: no rough caller, no confident-genotype gate, so `SampleSummarizer` is
 fed sufficient statistics rather than calls. `CohortEstimator` survives unchanged. §2.3 says what
 that means for the two documents that assume otherwise.*
@@ -28,9 +29,9 @@ share**, and is the one to read first.*
 traversal, not four passes. The rest run later, read what the walk produced, and never open an
 alignment file (§1.3).*
 
-*The last three are a **rival to the first three, not an addition to them**. Both routes are built and
-both run, on the same data, and §4.1 is the comparison. Nothing in the first five is deleted before it
-is made.*
+*The last three are a **rival to the first three, not an addition to them**. They describe the only
+route left: the other was removed on 2026-09-11
+([`../impl_plan/remove_histogram_route.md`](../impl_plan/remove_histogram_route.md)).*
 
 *Grounded in the research note*
 [`rough_caller_alternatives_2026-07-23.md`](../../reports/research/rough_caller_alternatives_2026-07-23.md)

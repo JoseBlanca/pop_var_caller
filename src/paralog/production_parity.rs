@@ -55,7 +55,7 @@
 //! # The generator
 //!
 //! A fixed-seed splitmix64, not a crate: the codebase's idiom for a reproducible test
-//! stream (`parameter_estimation/subsample.rs` uses splitmix64 for the same reason;
+//! stream (`segment_detection/tests.rs` uses splitmix64 for the same reason;
 //! `calling/parameters_file/to_toml.rs` uses a fixed-seed xorshift), and a failure has to be
 //! reproducible from the seed alone with nothing installed. The draws deliberately include
 //! the shapes that decide which branch of the scorer runs:

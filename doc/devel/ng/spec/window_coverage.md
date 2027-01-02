@@ -1,7 +1,7 @@
 # ng — window coverage: each sample's depth and GC around a locus, and the histogram that turns them into a copy number
 
 *Status: draft, 2026-09-06 — the design settled with the owner in the conversation preparing the
-hidden-duplication filter's port. No code yet. This is the first of two documents: it produces the
+hidden-duplication filter's port. Built: `src/window_coverage/`. This is the first of two documents: it produces the
 numbers, and [`hidden_paralog_filter.md`](hidden_paralog_filter.md) consumes them. Implementation
 plan: [`../impl_plan/window_coverage.md`](../impl_plan/window_coverage.md). No architecture
 document: the type blocks in §3 are the code shape the plan cites.*

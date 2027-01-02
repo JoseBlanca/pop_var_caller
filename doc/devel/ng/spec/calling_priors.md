@@ -4,8 +4,7 @@
 pre-pass's fitted spectrum rather than fixed at the neutral shape). First of three
 documents on variant calling, written in pieces at the owner's direction; the siblings are the
 **read likelihood models** (one for the SNP/indel path, one with stutter for the STR path) and
-the **EM loop** that ties them together. Neither exists yet, and this document is written so it
-can be read before them.*
+the **EM loop** that ties them together. This document is written so it can be read before them.*
 
 > **⛔ §5 is superseded, and the code no longer matches it.**
 > [`population_diversity.md`](population_diversity.md) §4 replaces the repeat tract's prior seed:
@@ -759,9 +758,9 @@ reads it and nothing writes it.
 Four things about the number that a reader will otherwise get wrong:
 
 - **It is genome-wide.** One value per sample, applied at every locus. A locus in a region of
-  unusual ancestry gets the sample's average. Accepted, not modelled. *(2026-12-06: a per-site
-  coefficient from a two-state model of autozygosity along each chromosome is built but not
-  adopted, behind `PVC_AUTOZYGOSITY`; [`local_autozygosity.md`](local_autozygosity.md).)*
+  unusual ancestry gets the sample's average, unless the parameters file carries the sample's
+  inbreeding segments: then each locus takes its segment's coefficient
+  ([`local_autozygosity.md`](local_autozygosity.md)).
 - **What the prior needs is the homozygote excess measured against the frequencies it actually
   uses, and those are pooled over the whole panel.** §6 builds every concentration from the cohort's
   expected allele copies, with no notion of subpopulation. A panel drawn from several subpopulations

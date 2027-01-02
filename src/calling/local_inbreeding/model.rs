@@ -127,16 +127,6 @@ pub enum GenotypeFrequencySource {
     OwnGenotypeFrequencies,
 }
 
-/// **Whether the model holds the heterozygous-cluster state** (spec §3.3). Shipped with it;
-/// `Absent` leaves it out, for measuring what it does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Clusters {
-    /// Short heterozygous clusters inside autozygous genome, called as autozygous.
-    Modelled,
-    /// No cluster state: the chain moves only between autozygous and non-autozygous genome.
-    Absent,
-}
-
 /// **One sample's fitted model** (spec §3.4).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AutozygosityFit {
@@ -169,6 +159,7 @@ pub struct AutozygosityFit {
 impl AutozygosityFit {
     /// **The chain's long-run autozygous share**, clusters included: the fraction of an endless
     /// genome from this chain that would lie in autozygous segments.
+    #[cfg(test)]
     #[must_use]
     pub fn long_run_autozygous_share(&self) -> f64 {
         self.autozygous_segment_bp / (self.autozygous_segment_bp + self.non_autozygous_segment_bp)
@@ -201,7 +192,7 @@ pub struct SampleAutozygosity {
     /// The share of the sample's sites in a heterozygous cluster, weighted the same way.
     pub realised_cluster_share: f64,
     /// **The fitted model's log-likelihood over every site** (not only the sites a thinned fit
-    /// read), natural log: what the comparison with the single-value model reads.
+    /// read), natural log.
     pub log_likelihood_over_all_sites: f64,
     /// **Reliability: the share of sites whose state is decided** — leave-one-out probability of
     /// autozygous genome at most 0.1 or at least 0.9.
@@ -663,7 +654,6 @@ fn every_kth_site(chromosome: &ChromosomeSites, stride: usize) -> ChromosomeSite
 pub fn fit_sample(
     chromosomes: &[ChromosomeSites],
     source: GenotypeFrequencySource,
-    clusters: Clusters,
 ) -> SampleAutozygosity {
     let terms_of = |chromosomes: &[ChromosomeSites]| -> Vec<Vec<SiteTerms>> {
         chromosomes
@@ -715,10 +705,7 @@ pub fn fit_sample(
                 segment_bp: [share * cycle, (1.0 - share) * cycle]
                     .map(|length| length.clamp(SHORTEST_SEGMENT_BP, LONGEST_SEGMENT_BP)),
                 cluster_bp: STARTING_CLUSTER_BP,
-                cluster_gap_bp: match clusters {
-                    Clusters::Modelled => STARTING_CLUSTER_GAP_BP,
-                    Clusters::Absent => f64::INFINITY,
-                },
+                cluster_gap_bp: STARTING_CLUSTER_GAP_BP,
                 false_heterozygote_rate: STARTING_FALSE_HETEROZYGOTE_RATE,
                 own_genotype_frequencies: own_start,
                 source,
@@ -995,19 +982,16 @@ fn fit_from(
             SHORTEST_SEGMENT_BP,
             LONGEST_SEGMENT_BP,
         );
-        // An infinite gap is the cluster state left out (`Clusters::Absent`): no cluster ever starts.
-        if parameters.cluster_gap_bp.is_finite() {
-            parameters.cluster_gap_bp = best_length(
-                &counts.cluster_starts,
-                SHORTEST_CLUSTER_GAP_BP,
-                LONGEST_SEGMENT_BP,
-            );
-            parameters.cluster_bp = best_length(
-                &counts.cluster_ends,
-                SHORTEST_CLUSTER_BP,
-                LONGEST_CLUSTER_BP,
-            );
-        }
+        parameters.cluster_gap_bp = best_length(
+            &counts.cluster_starts,
+            SHORTEST_CLUSTER_GAP_BP,
+            LONGEST_SEGMENT_BP,
+        );
+        parameters.cluster_bp = best_length(
+            &counts.cluster_ends,
+            SHORTEST_CLUSTER_BP,
+            LONGEST_CLUSTER_BP,
+        );
         parameters.false_heterozygote_rate = best_heterozygote_rate(
             &counts.false_heterozygote_sites,
             (0.0, LARGEST_FALSE_HETEROZYGOTE_RATE),
@@ -1027,128 +1011,9 @@ fn fit_from(
     best
 }
 
-/// **The same emissions with the transitions removed** (spec §3.6): every site autozygous with
-/// probability `π` and non-autozygous otherwise, independently. Fitted only to measure how much the
-/// segments explain beyond one value for the whole sample — one of the reliability measures.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SingleValueFit {
-    /// `π`, the share of the sample's sites that are autozygous.
-    pub autozygous_share: f64,
-    /// The false-heterozygote rate.
-    pub false_heterozygote_rate: f64,
-    /// The log-likelihood over every site, natural log.
-    pub log_likelihood: f64,
-}
-
-impl SingleValueFit {
-    /// The coefficient this fit offers calling at every site.
-    #[must_use]
-    pub fn coefficient(&self) -> f64 {
-        self.autozygous_share * AUTOZYGOUS_COEFFICIENT
-    }
-}
-
-/// The single-value fit stops when an iteration gains less than [`CONVERGED_GAIN`], or after this
+/// The not-inbred fit stops when an iteration gains less than [`CONVERGED_GAIN`], or after this
 /// many iterations.
-const MOST_SINGLE_VALUE_ITERATIONS: usize = 200;
-
-/// **Fit the single-value model** by expectation-maximisation from three starting shares.
-#[must_use]
-pub fn fit_single_value(
-    chromosomes: &[ChromosomeSites],
-    source: GenotypeFrequencySource,
-) -> SingleValueFit {
-    let mut sites: Vec<(SiteTerms, [f64; 3])> = Vec::new();
-    for chromosome in chromosomes {
-        for (&frequency, &likelihoods) in chromosome.frequencies.iter().zip(&chromosome.likelihoods)
-        {
-            let terms = match source {
-                GenotypeFrequencySource::CohortFrequency => {
-                    cohort_site_terms(frequency, likelihoods)
-                }
-                GenotypeFrequencySource::OwnGenotypeFrequencies => SiteTerms {
-                    base: 0.0,
-                    slope: 0.0,
-                },
-            };
-            sites.push((terms, likelihoods));
-        }
-    }
-    let own_start = starting_own_genotype_frequencies(chromosomes);
-    let mut best: Option<(f64, ModelParameters, f64)> = None;
-    for start_share in [0.05, 0.5, 0.95] {
-        let mut parameters = ModelParameters {
-            segment_bp: [1.0, 1.0],
-            cluster_bp: 1.0,
-            cluster_gap_bp: 1.0,
-            false_heterozygote_rate: STARTING_FALSE_HETEROZYGOTE_RATE,
-            own_genotype_frequencies: own_start,
-            source,
-        };
-        let mut share: f64 = start_share;
-        let mut previous = f64::NEG_INFINITY;
-        let mut kept = (f64::NEG_INFINITY, parameters, share);
-        for _ in 0..MOST_SINGLE_VALUE_ITERATIONS {
-            let mut log_likelihood = 0.0;
-            let mut share_sum = 0.0;
-            let mut rate_sites = Vec::with_capacity(2 * sites.len());
-            let mut genotypes = [0.0; 3];
-            for (terms, likelihoods) in &sites {
-                let before = genotype_prior_emissions(&parameters, terms, *likelihoods);
-                let e = emissions_at(&parameters, terms, *likelihoods);
-                let joint_az = share * e[AUTOZYGOUS];
-                let joint_naz = (1.0 - share) * e[NON_AUTOZYGOUS];
-                let total = (joint_az + joint_naz).max(f64::MIN_POSITIVE);
-                log_likelihood += crate::float::ln(total);
-                let w = joint_az / total;
-                share_sum += w;
-                rate_sites.push((before[AUTOZYGOUS], likelihoods[1], w));
-                rate_sites.push((before[NON_AUTOZYGOUS], likelihoods[1], 1.0 - w));
-                if source == GenotypeFrequencySource::OwnGenotypeFrequencies {
-                    let pi = parameters.own_genotype_frequencies;
-                    let joint = [
-                        likelihoods[0] * pi[0],
-                        likelihoods[1] * pi[1],
-                        likelihoods[2] * pi[2],
-                    ];
-                    let sum: f64 = joint.iter().sum();
-                    if sum > 0.0 {
-                        for (count, part) in genotypes.iter_mut().zip(joint) {
-                            *count += (1.0 - w) * part / sum;
-                        }
-                    }
-                }
-            }
-            if log_likelihood > kept.0 {
-                kept = (log_likelihood, parameters, share);
-            }
-            if log_likelihood - previous < CONVERGED_GAIN {
-                break;
-            }
-            previous = log_likelihood;
-            share = (share_sum / sites.len().max(1) as f64).clamp(1e-6, 1.0 - 1e-6);
-            parameters.false_heterozygote_rate =
-                best_heterozygote_rate(&rate_sites, (0.0, LARGEST_FALSE_HETEROZYGOTE_RATE));
-            if source == GenotypeFrequencySource::OwnGenotypeFrequencies {
-                let total: f64 = genotypes.iter().sum();
-                if total > 0.0 {
-                    let pi = genotypes.map(|c| (c / total).max(SMALLEST_OWN_GENOTYPE_FREQUENCY));
-                    let sum: f64 = pi.iter().sum();
-                    parameters.own_genotype_frequencies = pi.map(|p| p / sum);
-                }
-            }
-        }
-        if best.as_ref().is_none_or(|b| kept.0 > b.0) {
-            best = Some(kept);
-        }
-    }
-    let (log_likelihood, parameters, share) = best.expect("three starts ran");
-    SingleValueFit {
-        autozygous_share: share,
-        false_heterozygote_rate: parameters.false_heterozygote_rate,
-        log_likelihood,
-    }
-}
+const MOST_NOT_INBRED_ITERATIONS: usize = 200;
 
 /// **The model in which no region of the sample is inbred**: every site non-autozygous, the
 /// false-heterozygote rate (and, under the sample's own genotype frequencies, those frequencies)
@@ -1203,7 +1068,7 @@ pub fn fit_not_inbred(
     let mut previous = f64::NEG_INFINITY;
     let mut kept = (f64::NEG_INFINITY, parameters);
     let mut rate_sites = Vec::with_capacity(site_count);
-    for _ in 0..MOST_SINGLE_VALUE_ITERATIONS {
+    for _ in 0..MOST_NOT_INBRED_ITERATIONS {
         let mut log_likelihood = 0.0;
         rate_sites.clear();
         let mut genotypes = [0.0; 3];
@@ -1250,14 +1115,11 @@ pub fn fit_not_inbred(
 }
 
 /// **How many free parameters the segment model fits**: the two segment lengths, the cluster's
-/// length and spacing where it is modelled, the false-heterozygote rate, and two genotype
+/// length and spacing, the false-heterozygote rate, and two genotype
 /// frequencies under [`GenotypeFrequencySource::OwnGenotypeFrequencies`].
 #[must_use]
-pub fn segment_model_parameters(clusters: Clusters, source: GenotypeFrequencySource) -> usize {
-    let lengths = match clusters {
-        Clusters::Modelled => 4,
-        Clusters::Absent => 2,
-    };
+pub fn segment_model_parameters(source: GenotypeFrequencySource) -> usize {
+    let lengths = 4;
     let frequencies = match source {
         GenotypeFrequencySource::CohortFrequency => 0,
         GenotypeFrequencySource::OwnGenotypeFrequencies => 2,
@@ -1368,7 +1230,6 @@ mod tests {
             let result = fit_sample(
                 std::slice::from_ref(&chromosome),
                 GenotypeFrequencySource::CohortFrequency,
-                Clusters::Modelled,
             );
             let agree = agreement(&result.leave_one_out_autozygous_probability[0], &truth);
             assert!(agree > 0.97, "depth {depth}: {agree}");
@@ -1391,7 +1252,6 @@ mod tests {
         let result = fit_sample(
             std::slice::from_ref(&chromosome),
             GenotypeFrequencySource::CohortFrequency,
-            Clusters::Modelled,
         );
         let above_half = result.leave_one_out_autozygous_probability[0]
             .iter()
@@ -1409,7 +1269,6 @@ mod tests {
         let result = fit_sample(
             std::slice::from_ref(&chromosome),
             GenotypeFrequencySource::OwnGenotypeFrequencies,
-            Clusters::Modelled,
         );
         let agree = agreement(&result.leave_one_out_autozygous_probability[0], &truth);
         assert!(agree > 0.95, "{agree}");
@@ -1427,7 +1286,6 @@ mod tests {
         let result = fit_sample(
             std::slice::from_ref(&chromosome),
             GenotypeFrequencySource::CohortFrequency,
-            Clusters::Modelled,
         );
         assert!(result.leave_one_out_autozygous_probability[0][middle] > 0.9);
     }
@@ -1448,7 +1306,6 @@ mod tests {
         let result = fit_sample(
             std::slice::from_ref(&chromosome),
             GenotypeFrequencySource::CohortFrequency,
-            Clusters::Modelled,
         );
         let lowest = result.leave_one_out_autozygous_probability[0]
             .iter()
@@ -1472,7 +1329,6 @@ mod tests {
         let result = fit_sample(
             std::slice::from_ref(&chromosome),
             GenotypeFrequencySource::CohortFrequency,
-            Clusters::Modelled,
         );
         let share = result.fit.long_run_autozygous_share();
         let probabilities = &result.leave_one_out_autozygous_probability[0];
@@ -1578,10 +1434,10 @@ mod tests {
             let (chromosome, _) = simulated(4_000, 1_000, block, 10, 11);
             let chromosomes = std::slice::from_ref(&chromosome);
             let source = GenotypeFrequencySource::CohortFrequency;
-            let result = fit_sample(chromosomes, source, Clusters::Modelled);
+            let result = fit_sample(chromosomes, source);
             let evidence = evidence_of_inbreeding(
                 result.log_likelihood_over_all_sites,
-                segment_model_parameters(Clusters::Modelled, source),
+                segment_model_parameters(source),
                 &fit_not_inbred(chromosomes, source),
                 chromosome.len(),
             );
@@ -1630,24 +1486,9 @@ mod tests {
         let result = fit_sample(
             std::slice::from_ref(&chromosome),
             GenotypeFrequencySource::CohortFrequency,
-            Clusters::Modelled,
         );
         assert_eq!(result.fit.coefficient_at(0.0), 0.0);
         assert_eq!(result.fit.coefficient_at(1.0), AUTOZYGOUS_COEFFICIENT);
-    }
-
-    /// **Left out, the cluster state holds no site**, and the block is still found.
-    #[test]
-    fn without_the_cluster_state_no_site_is_in_a_cluster() {
-        let (chromosome, truth) = simulated(4_000, 1_000, (1_500_000, 2_000_000), 10, 7);
-        let result = fit_sample(
-            std::slice::from_ref(&chromosome),
-            GenotypeFrequencySource::CohortFrequency,
-            Clusters::Absent,
-        );
-        assert_eq!(result.realised_cluster_share, 0.0);
-        let agree = agreement(&result.leave_one_out_autozygous_probability[0], &truth);
-        assert!(agree > 0.97, "{agree}");
     }
 
     /// **Switches a megabase are counted over the stretch they were counted on.** One inbred line,
@@ -1663,7 +1504,6 @@ mod tests {
         let result = fit_sample(
             std::slice::from_ref(&chromosome),
             GenotypeFrequencySource::CohortFrequency,
-            Clusters::Modelled,
         );
         // Generous: up to three expected switches over the 50 Mb.
         assert!(
@@ -2058,7 +1898,7 @@ mod tests {
         fn what_the_fit_reports_agrees_with_every_path_listed() {
             let sites = seven_sites();
             let source = GenotypeFrequencySource::CohortFrequency;
-            let result = fit_sample(std::slice::from_ref(&sites), source, Clusters::Modelled);
+            let result = fit_sample(std::slice::from_ref(&sites), source);
             let p = ModelParameters {
                 segment_bp: [
                     result.fit.autozygous_segment_bp,
@@ -2147,7 +1987,6 @@ mod tests {
             let result = fit_sample(
                 std::slice::from_ref(&chromosome),
                 GenotypeFrequencySource::CohortFrequency,
-                Clusters::Modelled,
             );
             let probabilities = &result.leave_one_out_autozygous_probability[0];
             let high = probabilities.iter().filter(|&&p| p >= 0.9).count();
@@ -2211,7 +2050,7 @@ mod tests {
 
         /// The reads' log-probability under one inbred share for the whole genome, written from
         /// the model: each site is inbred with probability `share`.
-        fn single_value_log_likelihood(chromosome: &ChromosomeSites, share: f64, rate: f64) -> f64 {
+        fn one_share_log_likelihood(chromosome: &ChromosomeSites, share: f64, rate: f64) -> f64 {
             chromosome
                 .frequencies
                 .iter()
@@ -2226,49 +2065,6 @@ mod tests {
                 .sum()
         }
 
-        /// **The single inbred share fitted to a sample is the one that explains its reads
-        /// best.** A simulated sample inbred over 7 parts in 10 of its sites: the fit's
-        /// log-likelihood is the model's own at the share and rate it reports, and no share
-        /// 0.02 away, nor a rate at either bound, explains the reads better.
-        #[test]
-        fn the_single_value_fit_is_at_the_likelihoods_maximum() {
-            let (chromosome, truth) = simulated(2_000, 2_000, (1_000_000, 2_200_000), 10, 7);
-            let fit = fit_single_value(
-                std::slice::from_ref(&chromosome),
-                GenotypeFrequencySource::CohortFrequency,
-            );
-            let at = |share: f64, rate: f64| single_value_log_likelihood(&chromosome, share, rate);
-            let here = at(fit.autozygous_share, fit.false_heterozygote_rate);
-            assert!(
-                (fit.log_likelihood - here).abs() < 1e-6,
-                "{} against {here}",
-                fit.log_likelihood
-            );
-            for share in [fit.autozygous_share - 0.02, fit.autozygous_share + 0.02] {
-                assert!(
-                    at(share, fit.false_heterozygote_rate) < here,
-                    "share {share} is better"
-                );
-            }
-            for rate in [0.0, 0.01] {
-                assert!(
-                    at(fit.autozygous_share, rate) <= here + 0.02,
-                    "rate {rate} is better"
-                );
-            }
-            let inbred = truth.iter().filter(|t| **t).count() as f64 / truth.len() as f64;
-            assert!(
-                (fit.autozygous_share - inbred).abs() < 0.05,
-                "{} against {inbred}",
-                fit.autozygous_share
-            );
-            close(
-                fit.coefficient(),
-                fit.autozygous_share * C,
-                "the coefficient",
-            );
-        }
-
         /// **The not-inbred fit is at its likelihood's maximum too**, with the cohort's
         /// frequencies (one number fitted, the false-heterozygote rate) and with the sample's
         /// own genotype frequencies (three). For the second the best frequencies are searched
@@ -2281,7 +2077,7 @@ mod tests {
                 std::slice::from_ref(&chromosome),
                 GenotypeFrequencySource::CohortFrequency,
             );
-            let with_cohort = |rate: f64| single_value_log_likelihood(&chromosome, 0.0, rate);
+            let with_cohort = |rate: f64| one_share_log_likelihood(&chromosome, 0.0, rate);
             close(
                 cohort.log_likelihood,
                 with_cohort(cohort.false_heterozygote_rate),
@@ -2337,29 +2133,16 @@ mod tests {
 
         /// **The evidence of inbreeding by hand**: twice the gain in log-likelihood, less
         /// `ln(sites)` for each parameter the segment model has more. 2·(−100 + 130) − 4·ln 1000
-        /// = 60 − 27.631 = 32.369, the segment model with clusters having 5 parameters (four
+        /// = 60 − 27.631 = 32.369, the segment model having 5 parameters (four
         /// lengths and the rate) against the not-inbred fit's 1.
         #[test]
         fn the_evidence_of_inbreeding_is_the_one_worked_by_hand() {
             assert_eq!(
-                segment_model_parameters(
-                    Clusters::Modelled,
-                    GenotypeFrequencySource::CohortFrequency
-                ),
+                segment_model_parameters(GenotypeFrequencySource::CohortFrequency),
                 5
             );
             assert_eq!(
-                segment_model_parameters(
-                    Clusters::Absent,
-                    GenotypeFrequencySource::CohortFrequency
-                ),
-                3
-            );
-            assert_eq!(
-                segment_model_parameters(
-                    Clusters::Modelled,
-                    GenotypeFrequencySource::OwnGenotypeFrequencies
-                ),
+                segment_model_parameters(GenotypeFrequencySource::OwnGenotypeFrequencies),
                 7
             );
             let not_inbred = NotInbredFit {

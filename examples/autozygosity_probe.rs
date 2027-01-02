@@ -4,7 +4,7 @@
 
 use pop_var_caller::calling::local_inbreeding::emission_file::{likelihoods_of, read_samples};
 use pop_var_caller::calling::local_inbreeding::model::{
-    ChromosomeSites, Clusters, GenotypeFrequencySource, fit_sample, frequency_without_sample,
+    ChromosomeSites, GenotypeFrequencySource, fit_sample, frequency_without_sample,
 };
 
 fn main() {
@@ -49,7 +49,7 @@ fn main() {
     } else {
         GenotypeFrequencySource::OwnGenotypeFrequencies
     };
-    let result = fit_sample(&chromosomes, source, Clusters::Modelled);
+    let result = fit_sample(&chromosomes, source);
     for (start, trace) in result.start_traces.iter().enumerate() {
         for (iteration, t) in trace.iter().enumerate() {
             println!(

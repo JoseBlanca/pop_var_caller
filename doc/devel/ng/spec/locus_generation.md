@@ -190,7 +190,7 @@ pub struct SequenceObservation {
     pub num_obs: u32,
     /// Reads on the forward strand — strand bias.
     pub num_fwd: u32,
-    /// Σ per-read log-error (production's `q_sum`, [pileup_record.rs:47](src/pileup_record.rs#L47)) —
+    /// Σ per-read log-error (production's `q_sum`, `d9e7b076:src/pileup_record.rs`) —
     /// the freebayes per-read error term.
     pub q_sum: f64,
     /// Σ MAPQ and Σ MAPQ²: the MAPQ Welch's-t multi-mapper filter recovers the mean and

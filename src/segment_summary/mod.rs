@@ -112,6 +112,7 @@ impl AlleleReads {
     }
 
     /// The reads at the position, whatever they show.
+    #[cfg(test)]
     #[must_use]
     pub fn total(&self) -> u32 {
         self.reads.iter().fold(0, |sum, n| sum.saturating_add(*n))

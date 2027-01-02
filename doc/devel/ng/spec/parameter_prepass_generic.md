@@ -1,6 +1,6 @@
 # ng — the parameter pre-pass: the SNP/indel path
 
-*Design spec, 2026-08-03. **No code yet — this settles the design.** One of five documents covering
+*Design spec, 2026-08-03. **Built, then removed: see the note below.** One of five documents covering
 ng step 4; the shared framing, the estimator and the map of accumulators are in
 [`parameter_prepass.md`](parameter_prepass.md), which this assumes. **Scope: the generic path end to
 end** — its two histograms, the per-base error rate, the sample's own rates, and the inbreeding
@@ -1198,7 +1198,7 @@ histogram-versus-census comparison, the read-group grain, scan spacing, memory, 
    its heterozygotes suppressed. A simulator that only suppressed heterozygosity would let a
    two-class emission pass, which is the model §6.1 replaced.
 8. **The multi-library cell key is unbiased, and the check is arithmetic rather than a simulation**
-   ([`examples/ng_multilib_key_harness.rs`](../../../../examples/ng_multilib_key_harness.rs)).
+   (`50d5d9f3:examples/ng_multilib_key_harness.rs`, deleted 2027-01-02).
    Weight each cell by its exact probability under a known truth and maximise; what comes out is
    what an infinite genome would return, so any departure from truth is bias with no sampling noise
    to argue about. **Assert zero** on every one of the harness's worlds. Three algebraic checks run

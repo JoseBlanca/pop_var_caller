@@ -217,7 +217,7 @@ Whole genomes; more than 63 real or 40 made-up samples; humans; corrections in c
 
 ## Commands to re-verify
 
-The switches and the probes are kept outside git, in `tmp/rev/keep/` of the worktree `pop_var_caller-review-seg-detect`: `experiments.patch` (apply on 56fc292c, and copy `review_probe.rs` to `src/segment_detection/tests/`).
+The switches and the probes are beside this report: [`experiments.patch`](segments_detection_2026-12-31/experiments.patch) adds the switches, read from the environment variable `REV`, and [`review_probe.rs`](segments_detection_2026-12-31/review_probe.rs) holds the probes, tests that print what they measure. Apply the patch on 56fc292c and copy `review_probe.rs` to `src/segment_detection/tests/`; neither is meant for a later commit.
 
 ```
 REV=B <example segment_detection> --reference ref.fa --output out --threads 3 <psps>   # A..F; several letters combine

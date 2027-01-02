@@ -16,7 +16,7 @@ use crate::locus_generation::LocusKind;
 /// [`summarise_alleles`], which asks each sample separately whether its own reads lent each
 /// sequence enough — `max(2 reads, ceil(share × that sample's compared reads))` — and one
 /// sample reaching it admits the sequence for the whole cohort (spec §3.2). Then the survivors
-/// are admitted, in the merge table's own order, and where each of the merge's alleles ended
+/// are admitted, in the order of their bases, and where each of the merge's alleles ended
 /// up is recorded as they go.
 ///
 /// **The order the steps have to run in is fixed, and arch §3.1's sentence about it cannot be

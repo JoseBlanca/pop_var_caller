@@ -1452,8 +1452,8 @@ mod tests {
         let (_, bundle) = the_only_block(&path_b);
         // A body ends with its kind tag, its flank deletions, its bundle payload, its held
         // flanks, its low-quality counts, its shared differences, its misplacement sums, its read
-        // classes and its shared-difference masks: all zero for the generic record, and for the
-        // bundle `2, 0`, a three-byte payload of two empty flanks and no run, and six empty lists.
+        // classes and its singled-out reads: all zero for the generic record, and for the bundle
+        // `2, 0`, a three-byte payload of two empty flanks and no run, and six empty lists.
         assert_eq!(
             generic[generic.len() - 9..],
             [0, 0, 0, 0, 0, 0, 0, 0, 0],

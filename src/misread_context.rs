@@ -92,12 +92,6 @@ impl RunEntry {
         usize::from(self.0)
     }
 
-    /// The entry at a place in the table; `None` past its end.
-    #[must_use]
-    pub fn at(index: usize) -> Option<Self> {
-        (index < ENTRY_COUNT).then_some(Self(index as u8))
-    }
-
     /// Whether the entry is the next base after the run or one further on.
     #[must_use]
     pub fn distance(self) -> DistanceAfterRun {
@@ -139,6 +133,7 @@ pub struct MisreadTable {
 
 impl MisreadTable {
     /// A table charging nothing anywhere: every base scores at the fitted rate alone.
+    #[cfg(test)]
     #[must_use]
     pub fn zero() -> Self {
         Self {
@@ -195,12 +190,6 @@ impl MisreadTable {
     #[must_use]
     pub fn at(&self, entry: RunEntry) -> MisreadExcess {
         self.entries[entry.index()]
-    }
-
-    /// Every entry's excess, in table order.
-    #[must_use]
-    pub fn entries(&self) -> &[MisreadExcess; ENTRY_COUNT] {
-        &self.entries
     }
 
     /// Whether every entry is zero, so scoring under it is the flat comparison.

@@ -288,6 +288,25 @@ mod tests {
         );
     }
 
+    /// **What one sample's reads say about a group's frequency, by hand**, at 0.3 in every group.
+    /// Reads that leave the reference homozygote and the heterozygote equally likely give them
+    /// weights 0.7² and 2·0.3·0.7, so 0.42/0.91 expected copies; the information is
+    /// `(2 − variance / 0.21) / 0.21`. Split 0.5, 0.3 and 0.2 among three groups, the sample
+    /// carries the square of each share to that group, and the square of the two shares together
+    /// to each pair merged.
+    #[test]
+    fn an_uncertain_sample_among_three_groups_carries_squared_shares() {
+        let mut table = MarkerLikelihoods::new(1);
+        table.push(0.3, &[[1.0, 1.0, 0.0]]);
+        let info = information(&table, &[0.5, 0.3, 0.2], &[0.3; 3], 3);
+        let heterozygote: f64 = 0.42 / 0.91;
+        let carried = (2.0 - heterozygote * (1.0 - heterozygote) / 0.21) / 0.21;
+        for (got, share) in info.iter().zip([0.5, 0.3, 0.2, 0.8, 0.7, 0.5_f64]) {
+            let want = share * share * carried;
+            assert!((got - want).abs() < 1e-9, "{info:?}: {got} against {want}");
+        }
+    }
+
     /// Tests added by the review of 2026-12-25
     /// (`doc/devel/reports/reviews/tests_of_the_older_new_code_2026-12-25.md`): the pair's F_ST
     /// and break-even against the same quantities worked from their definitions.
@@ -386,7 +405,10 @@ mod tests {
             let cost = 12.0 / information_g + 32.0 / information_h - 44.0 / merged;
             let break_even = cost / (12.0 * 32.0 / 44.0) / hudson;
             assert!((pair.fst - fst).abs() < 1e-9, "{pair:?} against {fst}");
-            assert!((pair.break_even - break_even).abs() < 1e-12, "{pair:?} against {break_even}");
+            assert!(
+                (pair.break_even - break_even).abs() < 1e-12,
+                "{pair:?} against {break_even}"
+            );
 
             // Group 0 unread: its ten samples' likelihoods are flat.
             let mut table = MarkerLikelihoods::new(40);
@@ -400,14 +422,21 @@ mod tests {
             let cost = 10.0 * 0.25 + 30.0 * 0.25 / 60.0 - 40.0 * 0.25 / 60.0;
             let break_even = cost / (10.0 * 30.0 / 40.0) / hudson;
             assert!((pair.fst - fst).abs() < 1e-9, "{pair:?} against {fst}");
-            assert!((pair.break_even - break_even).abs() < 1e-9, "{pair:?} against {break_even}");
+            assert!(
+                (pair.break_even - break_even).abs() < 1e-9,
+                "{pair:?} against {break_even}"
+            );
         }
 
         /// **How far over its break-even a pair is, at a break-even of zero**: infinitely far
         /// where its F_ST is positive, not at all where it is zero or below.
         #[test]
         fn a_break_even_of_zero_never_divides() {
-            let pair = |fst: f64, break_even: f64| GroupPair { groups: [0, 1], fst, break_even };
+            let pair = |fst: f64, break_even: f64| GroupPair {
+                groups: [0, 1],
+                fst,
+                break_even,
+            };
             assert_eq!(pair(0.1, 0.0).over_break_even(), f64::INFINITY);
             assert_eq!(pair(0.0, 0.0).over_break_even(), 0.0);
             assert_eq!(pair(-0.1, 0.0).over_break_even(), 0.0);

@@ -29,7 +29,8 @@
 //!   such reads falls back on the window record's own counts: the reads of every window allele
 //!   with that flank.) The pooled mapping quality of a flank allele is its window alleles' mean,
 //!   over its new read count;
-//! - **genotype**: each window allele the sample carries, replaced by its flank;
+//! - **genotype**: each window allele the sample carries, replaced by its flank — `./.` where the
+//!   sample's `PL` over the flank alleles is 0 for every genotype (`vcf_output.md` §7.1);
 //! - **genotype likelihoods and posteriors** (`PL`, `GP`): each flank genotype takes the best
 //!   likelihood and the summed posterior of the window genotypes that become it; the genotype
 //!   quality is the called flank genotype's posterior on the Phred scale, capped at 99. A window
@@ -61,6 +62,7 @@ use crate::calling::allele_candidates::FlankReads;
 use crate::calling::genotype_table::GenotypeTable;
 use crate::calling::quality::{MAX_GENOTYPE_QUALITY, MAX_SITE_QUALITY};
 use crate::types::{AlleleId, GenomeRegion, Genotype, GenotypeRows, Phred, Position};
+use crate::vcf::encode::pl_is_zero_throughout;
 use crate::vcf::{MapqPool, SampleCall, SampleColumn, SampleReadCounts, VcfRecord, WindowFlanks};
 
 /// Which flank of the window.
@@ -331,7 +333,17 @@ fn flank_column(
         crate::float::ln(fold.no_carrier.max(f64::MIN_POSITIVE))
     });
 
+    // A sample whose `PL` over the flank alleles is written 0 for every genotype is not called
+    // (`vcf_output.md` §7.1), whatever it is over the window's.
+    let genotype_rows_are_written =
+        |fold: &FlankFold| fold.unclean_posterior <= UNCLEAN_POSTERIOR_GP_HIDES;
+    let pl_is_zero = fold
+        .as_ref()
+        .filter(|fold| genotype_rows_are_written(fold))
+        .is_some_and(|fold| pl_is_zero_throughout(fold.rows.log_likelihoods.iter().copied()));
+
     let call = match &column.call {
+        SampleCall::Called { .. } if pl_is_zero => SampleCall::NoCall,
         SampleCall::Called {
             genotype,
             genotype_quality,
@@ -367,9 +379,7 @@ fn flank_column(
         SampleColumn {
             call,
             read_counts: SampleReadCounts::new(allele_reads, unexplained),
-            genotype_rows: fold
-                .filter(|fold| fold.unclean_posterior <= UNCLEAN_POSTERIOR_GP_HIDES)
-                .map(|fold| fold.rows),
+            genotype_rows: fold.filter(genotype_rows_are_written).map(|fold| fold.rows),
         },
         log_probability_reference,
     )

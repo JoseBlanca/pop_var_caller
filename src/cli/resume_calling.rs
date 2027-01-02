@@ -4,8 +4,8 @@
 //! A run with the filter on parks every called record on a spill in its scratch directory and,
 //! once calling has ended, keeps beside it what the filter's passes need
 //! ([`crate::run::paralog_filter::resume`]). When such a run stops later on — refinement over its
-//! memory budget, a full disk, a power cut — and kept the directory (`--keep-tmp-on-error`, or a
-//! killed process), this command picks it up there: it scores the spill and writes the VCF as the
+//! memory budget, a full disk, a killed process, a power cut — the directory stays, and this
+//! command picks it up there: it scores the spill and writes the VCF as the
 //! run would have, through the same function. **On a cohort of thousands that is days of calling
 //! not done twice.**
 //!
@@ -16,6 +16,9 @@
 //!
 //! **What a resumed run cannot report** is calling's own report, which the stopped run logged; it
 //! logs the filter's, refinement's and phase's.
+//!
+//! **A resumed run that fails leaves the directory as it found it**, so it can be resumed again:
+//! nothing but a finished VCF replaces the calling stored there.
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -23,6 +26,7 @@ use clap::Args;
 use thiserror::Error;
 
 use crate::cli::calling_run::{self, CallingRunError};
+use crate::cli::calls_kept::CallsAfterAFailure;
 use crate::cli::run_output::{self, LogFileError};
 use crate::neighbour_evidence::phase::PathAgreement;
 use crate::neighbour_evidence::stage::NeighbourEvidenceDecision;
@@ -34,9 +38,9 @@ use crate::vcf::writer::is_standard_output;
 /// scoring and writing, refinement among them, without calling again.
 ///
 /// The directory is the `pvc_tmp_*` a run with the hidden-dup filter on made beside its VCF, or in
-/// --tmp-dir, and kept when it stopped after calling had ended (--keep-tmp-on-error, or a killed
-/// run). It is removed when this run finishes, and kept again if it fails with
-/// --keep-tmp-on-error.
+/// --tmp-dir, and kept when it stopped after calling had ended; the stopped run's error, or its
+/// log if it was killed, gives this command. The directory is removed when this run finishes, and
+/// kept if it fails.
 #[derive(Debug, Args)]
 pub struct ResumeCallingArgs {
     /// The scratch directory the stopped run kept, holding its spill and `resume.json`.
@@ -60,8 +64,8 @@ pub struct ResumeCallingArgs {
     #[arg(long)]
     pub log: Option<PathBuf>,
 
-    /// Keep the scratch directory again if this run stops on an error. A run that finishes
-    /// removes it.
+    /// Accepted, and changes nothing: a resumed run that fails always keeps the scratch
+    /// directory. One that finishes removes it.
     #[arg(long)]
     pub keep_tmp_on_error: bool,
 
@@ -131,9 +135,11 @@ pub enum ResumeCallingCliError {
         #[source]
         source: ResumeError,
     },
-    /// The filter's passes failed.
-    #[error("the hidden-duplication filter could not finish this run")]
+    /// The filter's passes failed. Its text says how to try again from the same directory.
+    #[error("{calls}")]
     ParalogFilter {
+        /// What is left of the calling.
+        calls: CallsAfterAFailure,
         /// What failed.
         #[source]
         source: ParalogFilterError,
@@ -176,10 +182,7 @@ pub fn run_resume_calling(args: &ResumeCallingArgs) -> Result<(), ResumeCallingC
         source,
     };
     let point = resume::load(&args.scratch_dir).map_err(not_resumable)?;
-    let mut scratch = calling_run::kept_scratch_directory(
-        &args.scratch_dir,
-        calling_run::ScratchOnFailure::from_keep_flag(args.keep_tmp_on_error),
-    )?;
+    let mut scratch = calling_run::kept_scratch_directory(&args.scratch_dir)?;
     let mut metadata = point.metadata;
     if let Some(decision) = metadata.neighbour_evidence().cloned() {
         metadata = metadata.the_neighbour_evidence_decision(the_decision_resumed(decision, args));
@@ -193,6 +196,23 @@ pub fn run_resume_calling(args: &ResumeCallingArgs) -> Result<(), ResumeCallingC
         scratch.path().display()
     );
 
+    // **The settings of this run replace the stopped run's in the directory**, so that resuming it
+    // once more starts from them. Where they cannot be written the stopped run's stay, complete.
+    if let Err(why) = resume::save(
+        &point.spill,
+        &point.histograms,
+        &point.inbreeding,
+        point.asked_for,
+        &metadata,
+        point.ploidy,
+        point.walked.as_ref(),
+    ) {
+        tracing::warn!(
+            "the scratch directory keeps the stopped run's settings, because this run's could \
+             not be written there: {}",
+            crate::error_render::format_error_chain(&why)
+        );
+    }
     let filtered = paralog_filter::fit_score_and_write_the_calls_explaining(
         &point.spill,
         point.histograms,
@@ -204,18 +224,12 @@ pub fn run_resume_calling(args: &ResumeCallingArgs) -> Result<(), ResumeCallingC
         point.walked.as_ref(),
         None,
     )
-    .map_err(|source| {
-        // Stopped on memory again: keep the directory for another try with other settings.
-        scratch.keep_if_refinement_stopped(&source);
-        ResumeCallingCliError::ParalogFilter { source }
+    .map_err(|source| ResumeCallingCliError::ParalogFilter {
+        calls: CallsAfterAFailure::of(&source, scratch.to_resume_from(), &args.output, &log),
+        source,
     })?;
 
-    for line in paralog_filter::what_to_tell_the_operator(&filtered) {
-        match line.trim_start().strip_prefix("warning: ") {
-            Some(warning) => tracing::warn!("{warning}"),
-            None => tracing::debug!("report: {line}"),
-        }
-    }
+    calling_run::log_report_lines(&paralog_filter::what_to_tell_the_operator(&filtered));
     calling_run::report_neighbour_evidence(&filtered.finished, &args.output);
     calling_run::report_read_phase(&filtered.finished);
     tracing::info!(

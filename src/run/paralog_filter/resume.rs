@@ -18,19 +18,24 @@
 //!
 //! **What it is checked against.** The spill has no version of its own — it is written and read
 //! inside one run ([`super::spill`]) — so the manifest records [`SPILL_FORMAT`] and a build whose
-//! spill differs refuses to read it rather than misread it. The entry count is checked by the
-//! readers as they go, as in a run that never stopped.
+//! spill differs refuses to read it rather than misread it. It also records both files' sizes, so
+//! that a file cut short, by a power cut or by a copy that did not finish, is refused before
+//! anything is scored. **The manifest and the histograms carry a checksum each**: one digit
+//! changed in an inbreeding coefficient or in a histogram's cell is still a valid number, and the
+//! resumed run would write other calls without a word. Inside the spill, each frame's checksum and
+//! the entry count are checked by the readers as they go, as in a run that never stopped.
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use xxhash_rust::xxh3::Xxh3;
 
 use super::finish::WhatTheOperatorAskedFor;
 use super::pass_two::TargetFdr;
 use super::spill::SPILL_FORMAT;
-use super::spill_file::{SpillFile, SpillFileError};
+use super::spill_file::{SPILL_FILE_NAME, SpillFile, SpillFileError};
 use crate::neighbour_evidence::phase::PathAgreement;
 use crate::neighbour_evidence::stage::NeighbourEvidenceDecision;
 use crate::neighbour_evidence::windows::{MarginThinning, WindowSizes};
@@ -52,7 +57,12 @@ pub const HISTOGRAMS_FILE_NAME: &str = "coverage-histograms.tsv";
 ///
 /// 2: the samples' duplicated segments and the filter's model for them are always written, so that a
 /// manifest without them is refused and not read as a run without segments.
-const RESUME_FORMAT: u32 = 2;
+///
+/// 3: the checksums of the manifest and of the histograms' file are always written.
+const RESUME_FORMAT: u32 = 3;
+
+/// The oldest layout still read: 2, which differs from 3 only in having no checksums.
+const OLDEST_RESUME_FORMAT: u32 = 2;
 
 /// **Everything a resumed run needs besides the spill**, read back from a scratch directory.
 pub struct ResumePoint {
@@ -83,9 +93,13 @@ pub fn is_resumable(directory: &Path) -> bool {
 /// the manifest. A spill with no directory of its own — one named beside an output, in tests —
 /// keeps none.
 ///
+/// **The spill is forced to the disk first**, so that after a power cut a directory holding the
+/// manifest also holds the calls.
+///
 /// # Errors
 ///
-/// If either file cannot be written.
+/// If the spill cannot be forced to the disk, or either file cannot be written. No manifest is
+/// left then, except one an earlier `save` completed, which still describes the same spill.
 pub fn save(
     spill: &SpillFile,
     histograms: &[SampleHistogram],
@@ -98,19 +112,27 @@ pub fn save(
     let Some(directory) = spill.directory() else {
         return Ok(());
     };
-    write_then_rename(&directory.join(HISTOGRAMS_FILE_NAME), |out| {
+    let spill_bytes = force_to_the_disk(&directory.join(SPILL_FILE_NAME))?;
+    let histograms_path = directory.join(HISTOGRAMS_FILE_NAME);
+    let mut histograms_checksum = Xxh3::new();
+    write_then_rename(&histograms_path, |out| {
         let mut line = String::new();
         for (sample, histogram) in histograms.iter().enumerate() {
             line.clear();
             write_the_histogram(sample, histogram, &mut line);
+            histograms_checksum.update(line.as_bytes());
             out.write_all(line.as_bytes())?;
         }
         Ok(())
     })?;
-    let manifest = Manifest {
+    let mut manifest = Manifest {
         resume_format: RESUME_FORMAT,
         spill_format: SPILL_FORMAT,
         spill_entries: spill.entries_written(),
+        spill_bytes: Some(spill_bytes),
+        histograms_bytes: Some(size_of(&histograms_path)?),
+        histograms_checksum: Some(in_hexadecimal(&histograms_checksum)),
+        manifest_checksum: None,
         ploidy: ploidy.get(),
         inbreeding_bits: inbreeding.iter().map(|f| f.get().to_bits()).collect(),
         hidden_dup: HiddenDupAsked {
@@ -129,9 +151,98 @@ pub fn save(
                 .collect()
         }),
     };
+    manifest.manifest_checksum = Some(manifest.checksum());
     write_then_rename(&directory.join(RESUME_FILE_NAME), |out| {
         serde_json::to_writer_pretty(&mut *out, &manifest).map_err(std::io::Error::other)?;
         out.write_all(b"\n")
+    })?;
+    // The renames themselves, which some file systems keep in memory for a while. A directory
+    // that cannot be synced does not make the files in it any less complete.
+    let _ = File::open(directory).and_then(|directory| directory.sync_all());
+    Ok(())
+}
+
+/// Forces a written file's bytes to the disk, and says how many they are.
+fn force_to_the_disk(path: &Path) -> Result<u64, ResumeError> {
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .and_then(|file| {
+            file.sync_all()?;
+            Ok(file.metadata()?.len())
+        })
+        .map_err(|source| ResumeError::Write {
+            path: path.to_path_buf(),
+            source,
+        })
+}
+
+fn size_of(path: &Path) -> Result<u64, ResumeError> {
+    std::fs::metadata(path)
+        .map(|file| file.len())
+        .map_err(|source| ResumeError::Read {
+            path: path.to_path_buf(),
+            source,
+        })
+}
+
+/// Refuses a file of another size than the stopped run wrote; `None` for a manifest that did not
+/// record it.
+fn check_the_size(path: &Path, written: Option<u64>) -> Result<(), ResumeError> {
+    let Some(written) = written else {
+        return Ok(());
+    };
+    let found = size_of(path)?;
+    if found == written {
+        return Ok(());
+    }
+    Err(ResumeError::OtherSize {
+        path: path.to_path_buf(),
+        found,
+        written,
+    })
+}
+
+fn in_hexadecimal(checksum: &Xxh3) -> String {
+    format!("{:016x}", checksum.digest())
+}
+
+/// The checksum of a file's bytes.
+fn checksum_of(path: &Path) -> Result<String, ResumeError> {
+    let unreadable = |source| ResumeError::Read {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut file = BufReader::with_capacity(1 << 20, File::open(path).map_err(unreadable)?);
+    let mut checksum = Xxh3::new();
+    loop {
+        let bytes = file.fill_buf().map_err(unreadable)?;
+        if bytes.is_empty() {
+            return Ok(in_hexadecimal(&checksum));
+        }
+        checksum.update(bytes);
+        let read = bytes.len();
+        file.consume(read);
+    }
+}
+
+/// Refuses contents other than the stopped run wrote. `written` is `None` for a manifest of layout
+/// 2, which had no checksums.
+fn check_the_contents(
+    path: &Path,
+    resume_format: u32,
+    written: Option<&str>,
+    found: impl FnOnce() -> Result<String, ResumeError>,
+) -> Result<(), ResumeError> {
+    let as_written = match written {
+        Some(written) => found()? == written,
+        None => resume_format == OLDEST_RESUME_FORMAT,
+    };
+    if as_written {
+        return Ok(());
+    }
+    Err(ResumeError::Altered {
+        path: path.to_path_buf(),
     })
 }
 
@@ -141,7 +252,8 @@ pub fn save(
 ///
 /// If the manifest or the histograms are missing, unreadable or malformed, if either was written
 /// by a build with another layout of the manifest or of the spill, if a value fails its type's
-/// check, or if there is no spill.
+/// check, if there is no spill, if the spill or the histograms are not the size the stopped run
+/// wrote, or if the manifest or the histograms do not hold what it wrote.
 pub fn load(directory: &Path) -> Result<ResumePoint, ResumeError> {
     let manifest_path = directory.join(RESUME_FILE_NAME);
     let malformed = |source| ResumeError::Manifest {
@@ -156,7 +268,7 @@ pub fn load(directory: &Path) -> Result<ResumePoint, ResumeError> {
     let fields: serde_json::Value =
         serde_json::from_reader(BufReader::new(file)).map_err(malformed)?;
     if let Some(found) = fields["resume_format"].as_u64()
-        && found != u64::from(RESUME_FORMAT)
+        && !(u64::from(OLDEST_RESUME_FORMAT)..=u64::from(RESUME_FORMAT)).contains(&found)
     {
         return Err(ResumeError::OtherFormat {
             what: "resume manifest",
@@ -172,6 +284,12 @@ pub fn load(directory: &Path) -> Result<ResumePoint, ResumeError> {
             expected: SPILL_FORMAT,
         });
     }
+    check_the_contents(
+        &manifest_path,
+        manifest.resume_format,
+        manifest.manifest_checksum.as_deref(),
+        || Ok(manifest.checksum()),
+    )?;
     let invalid = |what: &str, why: String| ResumeError::Invalid {
         what: what.to_string(),
         why,
@@ -234,9 +352,18 @@ pub fn load(directory: &Path) -> Result<ResumePoint, ResumeError> {
     let metadata = manifest
         .header
         .into_metadata(manifest.refinement, &inbreeding)?;
-    let histograms = read_histograms(&directory.join(HISTOGRAMS_FILE_NAME), samples)?;
     let spill = SpillFile::finished_in(directory, manifest.spill_entries)
         .map_err(|source| ResumeError::Spill { source })?;
+    check_the_size(&directory.join(SPILL_FILE_NAME), manifest.spill_bytes)?;
+    let histograms_path = directory.join(HISTOGRAMS_FILE_NAME);
+    check_the_size(&histograms_path, manifest.histograms_bytes)?;
+    check_the_contents(
+        &histograms_path,
+        manifest.resume_format,
+        manifest.histograms_checksum.as_deref(),
+        || checksum_of(&histograms_path),
+    )?;
+    let histograms = read_histograms(&histograms_path, samples)?;
     Ok(ResumePoint {
         spill,
         histograms,
@@ -299,9 +426,13 @@ fn write_then_rename(
             .sync_all()?;
         std::fs::rename(&temporary, path)
     })();
-    written.map_err(|source| ResumeError::Write {
-        path: path.to_path_buf(),
-        source,
+    written.map_err(|source| {
+        // On a full disk, its bytes are ones the VCF may need.
+        let _ = std::fs::remove_file(&temporary);
+        ResumeError::Write {
+            path: path.to_path_buf(),
+            source,
+        }
     })
 }
 
@@ -312,6 +443,18 @@ struct Manifest {
     resume_format: u32,
     spill_format: u32,
     spill_entries: u64,
+    /// The spill's size; absent in a manifest written before it was kept, as is the next one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spill_bytes: Option<u64>,
+    /// The histograms' file's size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    histograms_bytes: Option<u64>,
+    /// The checksum of the histograms' file; absent in layout 2, as is the next one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    histograms_checksum: Option<String>,
+    /// The checksum of everything else in this manifest ([`Manifest::checksum`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manifest_checksum: Option<String>,
     ploidy: u8,
     inbreeding_bits: Vec<u64>,
     hidden_dup: HiddenDupAsked,
@@ -321,6 +464,20 @@ struct Manifest {
     /// manifest written before they were kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     walked: Option<Vec<[u32; 3]>>,
+}
+
+impl Manifest {
+    /// **The checksum of every value but itself**, taken over the manifest written compactly
+    /// without it. Spaces and line breaks do not count, and a value of any kind does.
+    fn checksum(&self) -> String {
+        let mut checksum = Xxh3::new();
+        let mut value = serde_json::to_value(self).expect("plain data is always JSON");
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("manifest_checksum");
+        }
+        checksum.update(value.to_string().as_bytes());
+        in_hexadecimal(&checksum)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -619,6 +776,31 @@ pub enum ResumeError {
         what: String,
         /// Why.
         why: String,
+    },
+    /// A file is not the size the stopped run wrote.
+    #[error(
+        "`{}` is {found} bytes and the stopped run wrote {written}: it is damaged, or was copied \
+         only in part",
+        path.display()
+    )]
+    OtherSize {
+        /// The file.
+        path: PathBuf,
+        /// Its size now.
+        found: u64,
+        /// The size written.
+        written: u64,
+    },
+    /// A file does not hold what the stopped run wrote in it.
+    #[error(
+        "`{}` does not hold what the stopped run wrote in it: it was damaged, or edited. \
+         Put back the original, or call the samples again. To finish the run with other refinement \
+         settings, give them to `pvc resume-calling` as options",
+        path.display()
+    )]
+    Altered {
+        /// The file.
+        path: PathBuf,
     },
     /// The spill is not in the directory.
     #[error("the run's spill is not in the scratch directory")]

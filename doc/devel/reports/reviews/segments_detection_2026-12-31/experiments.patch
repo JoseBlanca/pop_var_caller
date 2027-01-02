@@ -1,0 +1,412 @@
+diff --git a/src/paralog/coverage_model.rs b/src/paralog/coverage_model.rs
+index d7bb6a1a..eda8766d 100644
+--- a/src/paralog/coverage_model.rs
++++ b/src/paralog/coverage_model.rs
+@@ -477,7 +477,7 @@ fn without_windows_of_single_reads(depth_marginal: &[u64], depth_bin_width: f64)
+     let mut marginal = depth_marginal.to_vec();
+     let (low, high) = depth_grid_bin_around(1.0);
+     let first = (low / depth_bin_width) as usize;
+-    let last = (high / depth_bin_width) as usize;
++    let last = if crate::segment_detection::rev('u') { first } else { (high / depth_bin_width) as usize };
+     if first >= 1 && last + 1 < marginal.len() {
+         let beside = (marginal[first - 1] + marginal[last + 1]) / 2;
+         for bin in &mut marginal[first..=last] {
+diff --git a/src/segment_detection/chain.rs b/src/segment_detection/chain.rs
+index 64e1b224..e3a706a1 100644
+--- a/src/segment_detection/chain.rs
++++ b/src/segment_detection/chain.rs
+@@ -537,7 +537,7 @@ pub(super) fn forward_backward(
+                 * arriving[to]
+                 / total
+         };
+-        if !scratch.has_reads[window] || !scratch.core.contains(&window) {
++        if !super::rev('x') && (!scratch.has_reads[window] || !scratch.core.contains(&window)) {
+             after = step_back(&arriving, &one_copy, place, depth);
+             continue;
+         }
+diff --git a/src/segment_detection/cohort.rs b/src/segment_detection/cohort.rs
+index 593edabb..11ab8f18 100644
+--- a/src/segment_detection/cohort.rs
++++ b/src/segment_detection/cohort.rs
+@@ -207,6 +207,7 @@ impl WindowSums {
+     /// to tell, and near 1 where nobody has reads.
+     pub(super) fn chance_empty(&self) -> f64 {
+         let empty = real(self.empty).max(0.0);
++        if super::rev('h') { return 0.5; }
+         (empty + 1.0) / (empty + real(self.depth_samples).max(0.0) + 2.0)
+     }
+ 
+@@ -222,7 +223,10 @@ impl WindowSums {
+     pub(super) fn shared_depth(&self, own_over_shared: f64) -> f64 {
+         let samples = real(self.depth_samples).max(0.0);
+         let excess = real(self.depth_excess);
++        if super::rev('s') { return 1.0; }
+         if excess >= 0.0 {
++            if super::rev('N') { return 1.0 + excess / (samples + own_over_shared.max(1.0)); }
++            if super::rev('M') && samples + own_over_shared <= 0.0 { eprintln!("ZERO OVER ZERO"); }
+             return 1.0 + excess / (samples + own_over_shared);
+         }
+         // With one more sample that has the usual depth, so that one alone, or two, show little.
+@@ -308,6 +312,12 @@ impl WindowSums {
+     }
+ }
+ 
++impl WindowSums {
++    pub(super) fn seen_as(mut self, states: &RoundedStates, reads: f64) -> Self {
++        self.unseen = unseen(states, reads);
++        self
++    }
++}
+ /// [`WindowSums::unseen`] of one sample.
+ fn unseen(states: &RoundedStates, mean_reads: f64) -> i64 {
+     whole(f64::from(teaching(states)) / 255.0 * mean_reads * std::f64::consts::LN_2)
+@@ -674,6 +684,10 @@ impl SiteExpectation {
+             let mut values = diverged_likelihoods(&likelihood.one_copy, self.frequency);
+             values[REFERENCE_EXTRA_ALTERNATIVE] *= q;
+             values[ALTERNATIVE_EXTRA_REFERENCE] *= p;
++            if super::rev('C') {
++                values[REFERENCE_EXTRA_ALTERNATIVE] += p * f64::from(likelihood.one_copy[2]);
++                values[ALTERNATIVE_EXTRA_REFERENCE] += q * f64::from(likelihood.one_copy[0]);
++            }
+             self.where_copies_differ(&values)
+         };
+         let chromosomes_alike = share_alike * sum_over(&[q, 0.0, p], &likelihood.one_copy);
+@@ -702,7 +716,7 @@ impl SiteExpectation {
+             let genotypes = &self.genotypes[around];
+             let own = sum_over(genotypes, &[reference, either, alternative]);
+             let any = q * sum_over(genotypes, &by_extra[0]) + p * sum_over(genotypes, &by_extra[1]);
+-            share_alike * 0.5 * (own + any)
++            if super::rev('d') { share_alike * own } else { share_alike * 0.5 * (own + any) }
+         };
+         let alike_in_patch = |by_extra: &[[f32; 3]; 2], around: usize| {
+             let either = 0.5 * (by_extra[0][1] + by_extra[1][1]);
+@@ -718,6 +732,10 @@ impl SiteExpectation {
+             let mut values = arrangement_likelihoods(by_extra, genotypes);
+             values[REFERENCE_EXTRA_ALTERNATIVE] *= genotypes[0];
+             values[ALTERNATIVE_EXTRA_REFERENCE] *= genotypes[2];
++            if super::rev('C') {
++                values[REFERENCE_EXTRA_ALTERNATIVE] += genotypes[1] * f64::from(by_extra[1][1]) + genotypes[2] * f64::from(by_extra[1][2]);
++                values[ALTERNATIVE_EXTRA_REFERENCE] += genotypes[1] * f64::from(by_extra[0][1]) + genotypes[0] * f64::from(by_extra[0][0]);
++            }
+             self.where_copies_differ(&values)
+         };
+         let (mut differ, mut all) = (0.0, 0.0);
+diff --git a/src/segment_detection/depth.rs b/src/segment_detection/depth.rs
+index beb215b5..38830f28 100644
+--- a/src/segment_detection/depth.rs
++++ b/src/segment_detection/depth.rs
+@@ -266,7 +266,7 @@ impl OneCopyDepth {
+         let model = SingleCopyCoverageModel::fit(
+             histogram,
+             &CoverageFitConfig {
+-                scale_not_below_median: true,
++                scale_not_below_median: !super::rev('v'),
+                 ..CoverageFitConfig::default()
+             },
+         )?;
+@@ -276,10 +276,10 @@ impl OneCopyDepth {
+         let level = model.single_copy_scale();
+         let sampling_variance = read_sampling_variance(read_span, f64::from(WINDOW_BP), level);
+         let spread = model.single_copy_depth_sd();
+-        let bias_variance = (spread * spread - sampling_variance).max(1e-4);
++        let bias_variance = (spread * spread - if super::rev('E') { 2.0 } else { 1.0 } * sampling_variance).max(1e-4);
+         let (from, to) = one_copy_band(level);
+         let reads_that_give =
+-            |median: f64| reads_with_median(median, from..to, read_span, bias_variance);
++            |median: f64| if super::rev('e') { median } else { reads_with_median(median, from..to, read_span, bias_variance) };
+         let one_copy_reads = reads_that_give(median_between(histogram, from..to).unwrap_or(level));
+         let at = at_levels(one_copy_reads, read_span, bias_variance);
+         // The variance of the reads a base that one window gives, over their square, and of a median's.
+@@ -312,7 +312,7 @@ impl OneCopyDepth {
+         let beyond = at - step as f64;
+         let one_copy =
+             (1.0 - beyond) * self.reads_by_gc[step] + beyond * self.reads_by_gc[step + 1];
+-        true_reads_a_base(depth) / one_copy
++        if super::rev('f') { depth / one_copy } else { true_reads_a_base(depth) / one_copy }
+     }
+ 
+     /// The variance of the depth a window shows at one of [`LEVELS`], over its mean squared.
+@@ -440,7 +440,7 @@ impl OneCopyDepth {
+         // Slow drift makes a stretch agree with itself further than neighbours tell. What is left of it
+         // weighs on the windows of a stretch, and not on a jump.
+         let neighbours_count_as = (1.0 + alike) / (1.0 - alike);
+-        let along = (neighbours_count_as / scatter.windows_per_depth).min(1.0);
++        let along = if super::rev('g') { 1.0 } else { (neighbours_count_as / scatter.windows_per_depth).min(1.0) };
+         let likelihoods: DepthByMove = std::array::from_fn(|from| {
+             let expected = before
+                 .filter(|_| from != NONE_HERE_DEPTH)
+diff --git a/src/segment_detection/evidence.rs b/src/segment_detection/evidence.rs
+index f1229bb2..21e37eea 100644
+--- a/src/segment_detection/evidence.rs
++++ b/src/segment_detection/evidence.rs
+@@ -58,6 +58,8 @@ pub(super) struct SampleEvidence {
+     /// The logarithm of how much likelier the reads at the positions that are not sites become
+     /// when one base in 100 is a heterozygote ([`STARTING_COPY_DIVERGENCE`]).
+     pub unlisted_for_diverged: Vec<f32>,
++    /// TEMPORARY: each unlisted position's window and its odds.
++    pub unlisted: Vec<(u32, f32)>,
+     /// The same at the rate of new variants in this cohort's size.
+     pub unlisted_for_varying: Vec<f32>,
+ }
+@@ -250,7 +252,7 @@ fn add_block(
+     }
+     let base_window = windows.start;
+     for window in windows.clone() {
+-        let inside = (window - base_window) * DEPTH_WINDOWS;
++        let inside = (window - base_window + usize::from(super::rev('p'))) * DEPTH_WINDOWS;
+         let (mut covered, mut summed, mut revealing) = (0u32, 0u64, 0.0f64);
+         for short in inside..inside + DEPTH_WINDOWS {
+             let here = block.covered_positions(short);
+@@ -269,7 +271,7 @@ fn add_block(
+         };
+         let relative = match depth {
+             Some(depth) if covered >= MIN_WINDOW_POSITIONS => {
+-                depth.relative(f64::from(gc[window]), mean) as f32
++                depth.relative(if super::rev('o') { 0.9 } else { f64::from(gc[window]) }, mean) as f32
+             }
+             _ => f32::NAN,
+         };
+@@ -293,7 +295,9 @@ fn add_block(
+             continue;
+         }
+         let [het, _] = odds_against_reference(likelihoods.of(shown.reads));
++        if super::rev('n') { continue; }
+         let window = ((site.position - 1) / WINDOW_BP) as usize - starts_at;
++        sample.unlisted.push((window as u32, het as f32));
+         sample.unlisted_for_diverged[window] += ln_1p(STARTING_COPY_DIVERGENCE * het) as f32;
+         sample.unlisted_for_varying[window] += ln_1p(chance_of_new_variant * het) as f32;
+     }
+diff --git a/src/segment_detection/fit.rs b/src/segment_detection/fit.rs
+index 59cdeb0d..f8bc2e16 100644
+--- a/src/segment_detection/fit.rs
++++ b/src/segment_detection/fit.rs
+@@ -132,6 +132,9 @@ fn window_part_of(
+     leans: Leans,
+ ) -> WindowSums {
+     let mean_reads = f64::from(sample.mean_reads[window]);
++    let seen_reads = if super::rev('D') {
++        -ln((1.0 - f64::from(sample.revealing_bases[window]) / 500.0).max(1e-12)) / std::f64::consts::LN_2
++    } else { mean_reads };
+     let part = window_part(
+         states,
+         before,
+@@ -142,7 +145,9 @@ fn window_part_of(
+         leans,
+     );
+     if taught {
+-        part.taught_by_all(states, mean_reads)
++        part.taught_by_all(states, seen_reads)
++    } else if super::rev('D') {
++        part.seen_as(states, seen_reads)
+     } else {
+         part
+     }
+@@ -485,7 +490,13 @@ impl PieceState {
+                 let own_copy = settings.own_copy_share;
+                 cohort.copy_divergence * (own_copy + (1.0 - own_copy) * exp(-real(unseen).max(0.0)))
+             };
+-            let dense = |rate: f64| -rate * bases + unlisted * rate / STARTING_COPY_DIVERGENCE;
++            let odds = { let from = reads.unlisted.partition_point(|it| (it.0 as usize) < window); &reads.unlisted[from..reads.unlisted.partition_point(|it| (it.0 as usize) <= window)] };
++            let dense = |rate: f64| -rate * bases + if super::rev('F') { odds.iter().map(|it| crate::float::ln_1p(rate * f64::from(it.1))).sum::<f64>() } else { unlisted * rate / STARTING_COPY_DIVERGENCE };
++            if super::rev('Z') && self.taught && false { let _ = 0; }
++            if super::rev('Y') && kind == Round::HalfSteps && dense(private(rest.unseen)) > 10.0 {
++                let r = private(rest.unseen);
++                eprintln!("UNL {sample} {} {window} {:.4} {:.1} {:.1} {:?}", evidence.starts_at, r, unlisted * r / STARTING_COPY_DIVERGENCE, odds.iter().map(|it| crate::float::ln_1p(r * f64::from(it.1))).sum::<f64>(), odds);
++            }
+             log[INBRED] -= own.false_heterozygote * bases;
+             log[RANDOM] += -(varying + own.false_heterozygote) * bases
+                 + f64::from(reads.unlisted_for_varying[window]);
+@@ -496,7 +507,7 @@ impl PieceState {
+             log[DIVERGED] += few_differ;
+             let mut distant_in_random = few_differ;
+             log[FIXED] += few_differ;
+-            let few_differ = dense(private(rest.unseen));
++            let few_differ = dense(private(if super::rev('q') { 0 } else { rest.unseen }));
+             for value in &mut log[PATCHES.start..] {
+                 *value += few_differ;
+             }
+@@ -530,7 +541,7 @@ impl PieceState {
+                 } else {
+                     judged
+                 };
+-                let weight = f64::from(scratch.overlap[site]);
++                let weight = f64::from(scratch.overlap[site]) * if super::rev('t') { 1.0 + 0.0 * others } else { 1.0 };
+                 let one_copy = judged.one_copy.map(|value| weight * ln(value));
+                 log[INBRED] += one_copy[0];
+                 log[RANDOM] += one_copy[1];
+@@ -561,8 +572,8 @@ impl PieceState {
+             let by_distant = exposed(unseen_by_distant);
+             // **How often copies differ here**, as the other carriers show it, as far as their reads reach.
+             let seen = 1.0 - exp(-real(rest.unseen).max(0.0));
+-            let differ_here = (1.0 + seen * others_differ)
+-                / (1.0 / cohort.copy_divergence + seen * f64::from(reads.covered[window]));
++            let differ_here = if super::rev('w') { 0.5 } else { 1.0 } * (1.0 + seen * others_differ)
++                / (1.0 / cohort.copy_divergence + seen * if super::rev('B') { evidence.samples.iter().map(|s| f64::from(s.covered[window])).fold(0.0, f64::max) } else { f64::from(reads.covered[window]) });
+             let mean = cohort.copy_divergence;
+             let any_dense = any_density(new[0], by_distant, mean, mean);
+             log[DIVERGED] += any_dense;
+@@ -577,7 +588,7 @@ impl PieceState {
+             // first, one part in as many as they are. If each took the others' as already paid, two samples
+             // could hold each other up in a duplication that neither has, and a sample alone could be held up
+             // by the small doubts about many.
+-            let first = 1.0 / (1.0 + real(rest.carriers).max(0.0));
++            let first = if super::rev('a') { 1.0 } else if super::rev('b') { 0.0 } else { 1.0 / (1.0 + real(rest.carriers).max(0.0)) };
+             let in_duplicated = first * in_patches
+                 + (1.0 - first) * any_density(new[1], by_copies, mean, differ_here);
+             for value in &mut log[PATCHES] {
+@@ -657,13 +668,13 @@ impl PieceState {
+             // **The larger of two chances, not their sum**: the samples called and the evidence of them all
+             // come from the same reads. Added, where each sample's reads say little the share called
+             // doubled in every round, until all were.
+-            let either = |one: f64, other: f64| one.max(other).min(0.5);
++            let either = |one: f64, other: f64| if super::rev('c') { (one + other).min(0.5) } else { one.max(other).min(0.5) };
+             let cluster_starts = chance(
+                 cluster_starts,
+                 others - carriers - clustered_before,
+                 own.cluster_starts,
+             );
+-            let known_patches = (count(rest.patches) + 0.5 * weight) / (clustered + weight);
++            let known_patches = if super::rev('r') { 0.5 } else { 1.0 } * (count(rest.patches) + 0.5 * weight) / (clustered + weight);
+             let patches_together = cluster_enters * patch / (dense + patch).max(f64::MIN_POSITIVE);
+             scratch.chain.places.push(PlaceMoves {
+                 starts: either(
+@@ -678,7 +689,7 @@ impl PieceState {
+             });
+         }
+         let (_, moves) = forward_backward(&mut scratch.chain, &own.moves);
+-        if kind == Round::HalfSteps {
++        if kind == Round::HalfSteps && !super::rev('m') {
+             self.tracks[sample].halve_the_way(&mut scratch.chain.posterior);
+         }
+         let track = StateTrack::of(&scratch.chain.posterior);
+@@ -808,7 +819,7 @@ fn share_of_own_reads(
+             if distance >= read_span {
+                 break;
+             }
+-            if shows(site) == shows(next) {
++            if shows(site) == shows(next) && !super::rev('i') {
+                 let shared = (1.0 - distance / read_span) as f32;
+                 weights[site] += shared;
+                 weights[next] += shared;
+diff --git a/src/segment_detection/mod.rs b/src/segment_detection/mod.rs
+index 5e7df236..24bb87bf 100644
+--- a/src/segment_detection/mod.rs
++++ b/src/segment_detection/mod.rs
+@@ -31,6 +31,11 @@
+ //! **What it depends on**: `segment_summary` for the data, `paralog` for one copy's depth,
+ //! `float` and `genetics` for the arithmetic. Nothing depends on it.
+ 
++/// TEMPORARY: experiment switches.
++pub(crate) fn rev(c: char) -> bool {
++    static F: std::sync::OnceLock<String> = std::sync::OnceLock::new();
++    F.get_or_init(|| std::env::var("REV").unwrap_or_default()).contains(c)
++}
+ mod chain;
+ mod cohort;
+ mod covered_depth;
+@@ -510,7 +515,7 @@ impl Fit<'_> {
+                 let before = &self.pieces[at - 1];
+                 before.contig == piece.contig && before.core.end == piece.core.start
+             };
+-            if !goes_on {
++            if !goes_on && !rev('l') {
+                 close_all(&mut open, &mut found.samples);
+             }
+             let evidence = read(piece)?;
+@@ -540,6 +545,24 @@ impl Fit<'_> {
+                     rounds > last && fit::has_settled(fit::most_changed(&counts, evidence.windows));
+             }
+             found.most_piece_rounds = found.most_piece_rounds.max(rounds);
++            if rev('X') {
++                let mut small = vec![0.0f64; evidence.windows];
++                let mut ones = vec![0.0f64; evidence.windows];
++                let mut called = vec![0u32; evidence.windows];
++                for track in &state.tracks {
++                    for (w, st) in track.range(evidence.core.start, evidence.core.end) {
++                        let d = f64::from(cohort::duplicated(st)) / 255.0;
++                        if d < 0.5 { small[w] += d; ones[w] += st[DUPLICATED_IN_INBRED..].iter().filter(|&&p| p == 1).count() as f64 / 255.0; } else { called[w] += 1; }
++                    }
++                }
++                let core = evidence.core.clone();
++                let n = core.len() as f64;
++                let none: Vec<usize> = core.clone().filter(|&w| called[w] == 0).collect();
++                let mut v: Vec<f64> = none.iter().map(|&w| small[w]).collect();
++                v.sort_by(f64::total_cmp);
++                eprintln!("SMALL windows {n} without a carrier {}: carriers added up from small doubts, mean {:.3}, median {:.3}, 90% {:.3}, most {:.3}; of the mean {:.3} is entries of 1 in 255", none.len(),
++                    v.iter().sum::<f64>() / v.len() as f64, v[v.len() / 2], v[v.len() * 9 / 10], v[v.len() - 1], none.iter().map(|&w| ones[w]).sum::<f64>() / v.len() as f64);
++            }
+             found.pieces_not_settled += usize::from(!settled);
+             found.bytes_held = found.bytes_held.max(evidence.bytes() + state.bytes());
+             found.sites +=
+@@ -643,13 +666,13 @@ fn add_coefficients(
+     evidence: &PieceEvidence,
+ ) {
+     for window in evidence.core.clone() {
+-        let coefficient = AUTOZYGOUS_COEFFICIENT * f64::from(inbred[window]).min(1.0);
++        let coefficient = AUTOZYGOUS_COEFFICIENT * if rev('k') { 1.0 - f64::from(inbred[window]) } else { f64::from(inbred[window]).min(1.0) };
+         let first = match found.last() {
+             Some(last) if last.contig == contig => {
+                 if !changes_the_prior(last.coefficient, coefficient) {
+                     continue;
+                 }
+-                (evidence.starts_at + window) as u64 * u64::from(WINDOW_BP) + 1
++                (if rev('j') { 0 } else { evidence.starts_at } + window) as u64 * u64::from(WINDOW_BP) + 1
+             }
+             // A contig's first holds from its start, whatever the first piece with reads.
+             _ => 1,
+diff --git a/src/segment_detection/tests.rs b/src/segment_detection/tests.rs
+index be0521ba..2fee3a69 100644
+--- a/src/segment_detection/tests.rs
++++ b/src/segment_detection/tests.rs
+@@ -102,6 +102,9 @@ impl MadeUpCohort {
+     }
+ 
+     fn evidence(&self) -> PieceEvidence {
++        self.evidence_with(&OneCopyDepth::for_tests(self.depth, self.bias))
++    }
++    fn evidence_with(&self, depth_model: &OneCopyDepth) -> PieceEvidence {
+         let mut draws = Draws(self.seed << 32);
+         // One variant a kilobase, and in the planted segment one base in 100 that differs between
+         // the copies, or from the distant chromosome.
+@@ -121,7 +124,6 @@ impl MadeUpCohort {
+             sites.push((position, Some(0.05 + 0.9 * draws.uniform())));
+         }
+         sites.sort_by_key(|&(position, _)| position);
+-        let depth_model = OneCopyDepth::for_tests(self.depth, self.bias);
+         let mut evidence = PieceEvidence {
+             windows: WINDOWS,
+             core: 0..WINDOWS,
+@@ -635,6 +637,7 @@ fn part_of(whole: &PieceEvidence, from: usize, to: usize, core: Range<usize>) ->
+     for sample in &whole.samples {
+         part.samples.push(SampleEvidence {
+             reads: sample.reads[sites.clone()].to_vec(),
++            unlisted: Vec::new(),
+             relative_depth: sample.relative_depth[from..to].to_vec(),
+             covered: sample.covered[from..to].to_vec(),
+             mean_reads: sample.mean_reads[from..to].to_vec(),
+@@ -872,3 +875,5 @@ fn a_long_duplication_that_varies_is_found_at_three_reads() {
+         assert!(found > 0.85, "{found} in cohort {seed}");
+     }
+ }
++
++mod review_probe;
+diff --git a/src/segment_detection/track.rs b/src/segment_detection/track.rs
+index cc06d866..876f977e 100644
+--- a/src/segment_detection/track.rs
++++ b/src/segment_detection/track.rs
+@@ -43,7 +43,14 @@ impl StateTrack {
+     pub(super) fn halve_the_way(&self, posterior: &mut [[f64; STATES]]) {
+         for ((_, before), now) in self.range(0, self.windows).zip(posterior) {
+             for (value, &was) in now.iter_mut().zip(before) {
+-                *value = 0.5 * (*value + f64::from(was) / 255.0);
++                if super::rev('A') {
++                    let to = (*value * 255.0).round();
++                    let was = f64::from(was);
++                    let half = 0.5 * (to + was);
++                    *value = if to < was { half.floor() } else { half.ceil() } / 255.0;
++                } else {
++                    *value = 0.5 * (*value + f64::from(was) / 255.0);
++                }
+             }
+         }
+     }

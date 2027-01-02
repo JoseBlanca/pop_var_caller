@@ -18,8 +18,8 @@ below. **Extends [`candidate_alleles.md`](candidate_alleles.md)** — the config
 leftover, the remapping, the output bundle and the ranking are that document's and are used here,
 not redefined. Read it first.*
 
-*Blocked on one field the merge does not carry (§1). The types below are settled; the entry point
-has no producer for one of its arguments until that lands.*
+*Built in `src/calling/allele_candidates/ssr.rs`. §1 describes a field the merge did not carry when
+this was written; `CohortObservation::kind` carries it now.*
 
 ---
 

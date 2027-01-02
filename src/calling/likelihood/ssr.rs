@@ -201,7 +201,7 @@ pub const DEFAULT_OUTLIER_WEIGHT: f64 = 0.07;
 /// `defaulted`, which is the file, the report and the score disagreeing while looking wired up.
 ///
 /// **It is reported once for the run and never folded into a repeat tract's per-cell warrant**
-/// (`RunParameterReport::repeat_tract_outlier_weight`):
+/// ([`RunParameters::repeat_tract_outlier_weight`](crate::calling::run_parameters::RunParameters::repeat_tract_outlier_weight)):
 /// it is one run-wide number, so folding it in would mark *every* tract of every run as
 /// resting on a defaulted parameter — or, under a supplied weight, on a supplied one, which the
 /// ladder ranks only a rung above — and erase the fitted-against-borrowed distinction the
@@ -1041,7 +1041,7 @@ mod tests {
         StutterSubstitutionEmission, StutterSubstitutionScratch,
     };
     use crate::calling::likelihood::stutter_rates::stutter_model_for;
-    use crate::locus_generation::{LocusLen, ReadWitness, SequenceObservation, SsrDetail};
+    use crate::locus_generation::{LocusLen, ReadWitness, SequenceObservation};
     use crate::parameter_estimation::Provenance;
     use crate::parameter_estimation::joint::contamination::ContaminationSource;
     use crate::parameter_estimation::joint::ssr_fit::Slippage;
@@ -1078,7 +1078,7 @@ mod tests {
             misplacement: crate::types::MisplacementSums::NONE,
             classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
-            shared_difference_masks: Box::default(),
+            singled_out: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: bases.to_vec().into_boxed_slice(),
@@ -1092,15 +1092,6 @@ mod tests {
             placed_left: 0,
             num_low_quality: 0,
             chain_ids: Vec::new(),
-        }
-    }
-
-    /// The detail an STR locus carries — the motif, and flanks nothing here reads.
-    fn a_detail(motif: &[u8]) -> SsrDetail {
-        SsrDetail {
-            motif: a_motif(motif),
-            left_flank: Box::from(&b"GGGGG"[..]),
-            right_flank: Box::from(&b"TTTTT"[..]),
         }
     }
 
@@ -1210,14 +1201,13 @@ mod tests {
         fn contexts<'a>(&'a self, candidates: &[SsrCandidate<'_>]) -> Vec<SsrScoringContext<'a>> {
             let mut contexts = Vec::new();
             for group in 0..self.read_groups {
-                for (candidate, allele) in candidates.iter().enumerate() {
+                for candidate in 0..candidates.len() {
                     let at = group * candidates.len() + candidate;
                     contexts.push(SsrScoringContext {
                         misread_after_runs: &self.misread_table,
                         ..SsrScoringContext::new(
                             &self.motif,
                             &self.models[at],
-                            allele,
                             ErrorRate::try_new(self.substitution_rates[at]).expect("a valid rate"),
                             [Provenance::FittedHere],
                         )
@@ -1248,8 +1238,7 @@ mod tests {
         seed: Option<&[f64]>,
         fractions: &[f64],
     ) -> Vec<LogProb> {
-        let detail = a_detail(fixture.motif.as_bytes());
-        let evidence = SsrSampleEvidence::new(observations, &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(observations, TEST_TRACT_LEN);
         let candidates = fixture.candidates();
         let contexts = fixture.contexts(&candidates);
         let mut lengths = Vec::new();
@@ -1638,8 +1627,7 @@ mod tests {
             spanning(&a_tract(b"CA", 5), 3),
             spanning(&a_tract(b"CA", 6), 2),
         ];
-        let detail = a_detail(b"CA");
-        let evidence = SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(&observations, TEST_TRACT_LEN);
         let candidates = fixture.candidates();
         let contexts = fixture.contexts(&candidates);
         let mut lengths = Vec::new();
@@ -1739,8 +1727,7 @@ mod tests {
             recorded(HeldFlank::Right),
             recorded(HeldFlank::Left),
         ];
-        let detail = a_detail(b"CA");
-        let evidence = SsrSampleEvidence::new(&observations, &detail, tract_len);
+        let evidence = SsrSampleEvidence::new(&observations, tract_len);
         let candidates = fixture.candidates();
         let contexts = fixture.contexts(&candidates);
         let mut lengths = Vec::new();
@@ -1788,8 +1775,7 @@ mod tests {
         right_held.read_witness =
             ReadWitness::from_right(5, LocusLen::from_positions(8)).expect("a partial witness");
         let observations = [right_held];
-        let detail = a_detail(b"CA");
-        let evidence = SsrSampleEvidence::new(&observations, &detail, LocusLen::from_positions(10));
+        let evidence = SsrSampleEvidence::new(&observations, LocusLen::from_positions(10));
         let candidates = fixture.candidates();
         let contexts = fixture.contexts(&candidates);
         let mut lengths = Vec::new();
@@ -1881,8 +1867,7 @@ mod tests {
             ReadWitness::from_left(16, tract_len).expect("a whole-tract partial witness");
         whole_tract.held_flank = None;
         let observations = [whole_tract];
-        let detail = a_detail(b"GA");
-        let evidence = SsrSampleEvidence::new(&observations, &detail, tract_len);
+        let evidence = SsrSampleEvidence::new(&observations, tract_len);
         let mut lengths = Vec::new();
         fill_reachable_lengths(&candidates, &fixture.motif, &mut lengths);
         let table = GenotypeTable::build(Ploidy::try_new(2).expect("a valid ploidy"), 2);
@@ -2065,7 +2050,6 @@ mod tests {
         let table = SsrScoringContextTable::new(&contexts, candidates.len());
         let mut lengths = Vec::new();
         fill_reachable_lengths(&candidates, &fixture.motif, &mut lengths);
-        let detail = a_detail(b"CA");
 
         // The table's four entries are four different parameter sets, which is what makes the
         // rows below able to disagree at all.
@@ -2100,7 +2084,7 @@ mod tests {
 
         let score_with = |observation: &SequenceObservation| {
             let held = [observation.clone()];
-            let evidence = SsrSampleEvidence::new(&held, &detail, TEST_TRACT_LEN);
+            let evidence = SsrSampleEvidence::new(&held, TEST_TRACT_LEN);
             let genotypes = GenotypeTable::build(
                 Ploidy::try_new(2).expect("a valid ploidy"),
                 candidates.len(),
@@ -2148,7 +2132,6 @@ mod tests {
     #[test]
     fn a_read_that_ran_out_is_scored_as_a_lower_bound_and_not_as_a_short_allele() {
         let fixture = Fixture::of(b"CA", &[4, 8]);
-        let detail = a_detail(b"CA");
         let witnessed = a_tract(b"CA", 4);
 
         let mut partial = spanning(&witnessed, 9);
@@ -2164,7 +2147,7 @@ mod tests {
         // put first and a complete observation above it: a dense counter inside the filtered
         // loop addresses the wrong row for that one, and nothing else here would notice.
         let observations = [partial, spanning(&a_tract(b"CA", 8), 4)];
-        let evidence = SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(&observations, TEST_TRACT_LEN);
         assert_eq!(evidence.partial_observations().count(), 1);
         assert_eq!(evidence.complete_observations().count(), 1);
 
@@ -2230,8 +2213,7 @@ mod tests {
     fn a_locus_reaching_no_lengths_is_refused() {
         let fixture = Fixture::of(b"CA", &[4, 5]);
         let observations = [spanning(&a_tract(b"CA", 4), 5)];
-        let detail = a_detail(b"CA");
-        let evidence = SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(&observations, TEST_TRACT_LEN);
         let candidates = fixture.candidates();
         let contexts = fixture.contexts(&candidates);
         let table = GenotypeTable::build(Ploidy::try_new(2).expect("a valid ploidy"), 2);
@@ -2260,9 +2242,8 @@ mod tests {
     #[should_panic(expected = "belongs to a different locus")]
     fn a_candidate_set_the_genotype_table_does_not_cover_is_refused() {
         let fixture = Fixture::of(b"CA", &[4, 5, 6]);
-        let detail = a_detail(b"CA");
         let observations = [spanning(&a_tract(b"CA", 4), 5)];
-        let evidence = SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(&observations, TEST_TRACT_LEN);
         let candidates = fixture.candidates();
         let contexts = fixture.contexts(&candidates);
         let mut lengths = Vec::new();

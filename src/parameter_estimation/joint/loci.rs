@@ -1378,4 +1378,25 @@ mod tests {
         digester.observe(0, locus(0, 10));
         digester.observe(2, locus(0, 20));
     }
+
+    /// **Each contig's positions are drawn apart**: two contigs of one length do not keep the same ones, and
+    /// what a contig keeps does not depend on the others.
+    #[test]
+    fn each_contig_draws_its_own_positions() {
+        let threshold = threshold_for(1_000, Bp(200_000));
+        let positions = |spans: Vec<GenomeRegion>, contig: u32| -> Vec<u64> {
+            let regions = SelectableRegions::new(spans).unwrap();
+            select_generic_positions(&regions, &names(), 7, threshold)
+                .unwrap()
+                .iter()
+                .filter(|kept| kept.contig.get() == contig)
+                .map(|kept| kept.position.get())
+                .collect()
+        };
+        let both = || vec![region(0, 1, 100_000), region(1, 1, 100_000)];
+        let second = positions(both(), 1);
+        assert!(second.len() > 300, "{}", second.len());
+        assert_ne!(positions(both(), 0), second);
+        assert_eq!(positions(vec![region(1, 1, 100_000)], 1), second);
+    }
 }

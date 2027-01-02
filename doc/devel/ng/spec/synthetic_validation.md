@@ -1,9 +1,9 @@
 # ng — synthetic validation (the independent tester)
 
-*Status: design spec (2026-07-29). **No code yet — this settles the design**, and it is
-written to be argued with. Companion arch and plan docs do not exist yet. Grounded in a
+*Status: design spec (2026-07-29), not built as written. `examples/ng_tract_simulator.rs` simulates
+repeat tracts only, for the question of [`calling_loop_ssr.md`](calling_loop_ssr.md) §3.3. Grounded in a
 source read of `src/ssr/cohort/sim.rs`, `src/locus_generation/mod.rs`,
-`examples/ssr_delimiter_comparison.rs`, `examples/ng_synthesize_stress_reads.rs`, and the
+`examples/ssr_delimiter_comparison.rs`, `50d5d9f3:examples/ng_synthesize_stress_reads.rs`, and the
 ng blocks of `PROJECT_STATUS.md`.*
 
 *Naming: **STR** in prose, `ssr` in code.*
@@ -275,9 +275,9 @@ and confirmed to turn the harness red. Recorded as a table in the harness's own 
 | tract purity | route an interruption as in-frame stutter | interrupted cells only |
 | translation (§3.2) | drop the offset from a coordinate | all cells |
 
-The precedent is already in the tree: `ng_synthesize_stress_reads.rs` exists specifically "to
+There is a precedent: `ng_synthesize_stress_reads.rs`, now deleted, existed specifically "to
 show `ng_normalizer_screen` is genuinely discriminating"
-([ng_synthesize_stress_reads.rs:1-3](../../../../examples/ng_synthesize_stress_reads.rs)), and
+(`50d5d9f3:examples/ng_synthesize_stress_reads.rs`, lines 1 to 3), and
 it produced 28/64 disagreements against a real-data screen's 0. Generalize that from one screen
 to every axis.
 
@@ -314,7 +314,7 @@ CRAM slice-MD5 13.0%, block decode 5.9%, region typing 5.2%; the cohort stutter 
 constructs reads in memory and calls the delimiter directly (no BAM, no CRAM, no region typing
 — that is the shape `ssr_delimiter_comparison.rs` already uses), and a slow tier that writes a
 real reference and a real indexed BAM and runs the whole spine (the shape
-`ng_synthesize_stress_reads.rs` uses). The fast tier is the inner loop; the slow tier runs on
+`50d5d9f3:examples/ng_synthesize_stress_reads.rs` uses). The fast tier is the inner loop; the slow tier runs on
 demand and covers exactly the code the fast tier bypasses — I/O, region typing, coordinate
 plumbing, which is where several §3.2 relations live.
 
@@ -367,7 +367,7 @@ what it is for cannot be built yet.**
 | what | existing code | how it is reused |
 |---|---|---|
 | deterministic PRNG | `SplitMix64` in `d9e7b076:src/ssr/cohort/sim.rs` and `d9e7b076:examples/ssr_delimiter_comparison.rs` | copy the shape (dependency-free determinism), not the file |
-| synthetic reference + indexed BAM writing | [ng_synthesize_stress_reads.rs](../../../../examples/ng_synthesize_stress_reads.rs) | the slow tier's IO scaffolding, lifted out of the example |
+| synthetic reference + indexed BAM writing | `50d5d9f3:examples/ng_synthesize_stress_reads.rs` | the slow tier's IO scaffolding, lifted out of the example |
 | fast-tier read construction + truth scoring | `d9e7b076:examples/ssr_delimiter_comparison.rs` | the accuracy/bias/spread vocabulary and the loop shape |
 | in-memory reference | `InMemoryRefSeq` ([src/ref_seq.rs](../../../../src/ref_seq.rs)) | the fast tier's reference, no FASTA on disk |
 | shrinking + case generation | `proptest` ([Cargo.toml:126](../../../../Cargo.toml)) | the `Strategy` for a cell of the axis matrix |

@@ -206,6 +206,16 @@ same day), so a census of version 5 or older is refused by the second row above,
 format*, and every psp has to be written again with `generate-psps`. The history of the version
 word is in `VERSION`'s documentation (`census_file.rs`).
 
+*Amended 2027-01-02:* **the census is at version 7**. It takes two things away: each read
+group's total of its reads' stated errors, and the byte that said whether the census named its psp,
+zero since the census moved into the psp. The totals were the denominator of a base-error multiplier
+fitted for each read group. Since base-quality recalibration every read group's multiplier is 1
+([`base_quality_recalibration.md`](base_quality_recalibration.md) §3.4), and the only use left of
+the totals was a check that they named the same read groups as the fitted error rates.
+The same version changes the third kind of section: the sites of the misplacement fit are the
+sample's, and each read group holds its reads at them under the sites' shared numbers
+([`read_stray.md`](read_stray.md) §3.3, amendment of 2027-01-02).
+
 The first two are judged before the reference is read, so a refusal for a missing census is
 immediate. The third needs the reference read and the selection rebuilt, so it is taken after
 those and before anything is fitted: one verdict a sample, naming the setting that differs and the
@@ -364,10 +374,10 @@ today's `generate-census`.
   move changed nothing.
 - **Everything that spells the old shape.** `cli.rs:88-107` (file since removed)
   and its subcommand docs; `SUBCOMMAND` in both command modules;
-  [`scripts/ng_fit_stage_end_to_end.sh:5-9`](../../../../scripts/ng_fit_stage_end_to_end.sh), which
+  `50d5d9f3:scripts/ng_fit_stage_end_to_end.sh` (lines 5 to 9), which
   calls `generate-census`, passes `--census`, and diffs census files; check
-  `scripts/ng_census_route_cost.sh` and `scripts/ng_census_agreement_mutations.sh`;
-  `PROJECT_STATUS.md`'s pipeline line; and `examples/ng_census_route_cost.rs`, which writes census
+  `50d5d9f3:scripts/ng_census_route_cost.sh` and `50d5d9f3:scripts/ng_census_agreement_mutations.sh`;
+  `PROJECT_STATUS.md`'s pipeline line; and `d4bb3dff:examples/ng_census_route_cost.rs`, which writes census
   files through `write_psp(path, Some(census))`.
 
 ---

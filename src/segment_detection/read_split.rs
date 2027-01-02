@@ -175,3 +175,16 @@ pub(super) fn odds_against_reference(row: &ReadLikelihood) -> [f64; 2] {
 pub(super) fn chance_unseen(reads: f64) -> f64 {
     exp(reads * ln(0.5 / (1.0 - MISREAD_SHARE)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **Deep counts are scaled down keeping their share**, whichever allele has more.
+    #[test]
+    fn deep_counts_keep_their_share() {
+        assert_eq!(capped_reads(30.0, 20.0), [30, 20]);
+        assert_eq!(capped_reads(1_270.0, 635.0), [127, 64]);
+        assert_eq!(capped_reads(0.0, 5_000.0), [0, 127]);
+    }
+}

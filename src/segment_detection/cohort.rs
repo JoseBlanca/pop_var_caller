@@ -793,3 +793,220 @@ impl SiteExpectation {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::read_split::{ReadLikelihoodTable, capped_reads};
+    use super::*;
+
+    const RATES: SiteRates = SiteRates {
+        diversity: 1e-3,
+        copy_divergence: 0.01,
+        false_heterozygote: 0.0,
+        own_copy_share: 0.1,
+    };
+    const EVERYTHING_SEEN: SeenShare = SeenShare {
+        covered: 1.0,
+        revealed: 1.0,
+    };
+
+    fn in_state(state: usize) -> RoundedStates {
+        let mut states: RoundedStates = [0; super::super::chain::STATES];
+        states[state] = 255;
+        states
+    }
+
+    /// What samples without the site's alternative allele, and some with it, teach of its frequency.
+    fn chromosomes(alternative: f64, all: f64) -> SiteSums {
+        SiteSums {
+            alternative: whole(alternative),
+            chromosomes: whole(all),
+            ..SiteSums::default()
+        }
+    }
+
+    /// A site's expectation from `others`, and the judgement of these reads.
+    fn judge(others: &SiteSums, reference: f64, alternative: f64) -> SiteJudgement {
+        let table = ReadLikelihoodTable::new();
+        SiteExpectation::from_the_others(others, &SiteSums::default(), &RATES)
+            .judge(table.of(capped_reads(reference, alternative)), &RATES)
+    }
+
+    fn window_of(states: &RoundedStates, before: &RoundedStates, depth: f64) -> WindowSums {
+        window_part(
+            states,
+            Some(before),
+            EVERYTHING_SEEN,
+            depth,
+            0.0,
+            None,
+            [1.0; 3],
+        )
+    }
+
+    #[test]
+    fn an_alleles_frequency_is_its_share_of_the_chromosomes() {
+        let frequency = chromosomes(10.0, 20.0).frequency(1e-3);
+        assert!((frequency - 0.5).abs() < 0.03, "{frequency}");
+    }
+
+    /// **The three things a window can hold and its holding none add up to 1**: with samples that say
+    /// nothing, the next one carries each as often as it was known to beforehand.
+    #[test]
+    fn samples_that_say_nothing_leave_what_was_known_beforehand() {
+        let mut all = WindowSums::default();
+        for _ in 0..5 {
+            all.add(&window_of(&in_state(INBRED), &in_state(INBRED), 1.0));
+        }
+        let mean_share = CARRIER_SHARES.iter().sum::<f64>() / CARRIER_SHARES.len() as f64;
+        for carried in all.carried_by_the_next(0.2) {
+            assert!((carried - 0.2 * mean_share).abs() < 1e-6, "{carried}");
+        }
+    }
+
+    /// **A few samples say as much of the depth a place gives everybody as their own scatter allows**:
+    /// one that is twice as deep, where a sample's own scatter is 9 times the shared, a tenth more. And
+    /// however little the others have there, a place is taken to give two fifths of the usual depth.
+    #[test]
+    fn a_places_depth_is_drawn_to_the_usual_one() {
+        let one = window_of(&in_state(INBRED), &in_state(INBRED), 2.0);
+        assert!((one.shared_depth(9.0) - 1.1).abs() < 1e-5);
+        let mut all = WindowSums::default();
+        for _ in 0..50 {
+            all.add(&window_of(&in_state(INBRED), &in_state(INBRED), 0.02));
+        }
+        assert_eq!(all.shared_depth(1.0), LEAST_SHARED_DEPTH);
+    }
+
+    /// **A collapsed repeat of one sample says no more of the place than twice the depth would**, and a
+    /// sample that has the place duplicated says nothing.
+    #[test]
+    fn what_one_sample_says_of_a_places_depth_has_a_limit() {
+        let shared = |state: usize, depth: f64| {
+            window_of(&in_state(state), &in_state(state), depth).shared_depth(1.0)
+        };
+        assert_eq!(shared(INBRED, 40.0), shared(INBRED, 2.0));
+        assert_eq!(shared(DUPLICATED_IN_INBRED, 2.0), 1.0);
+    }
+
+    #[test]
+    fn a_duplication_starts_in_its_first_window_and_ends_after_its_last() {
+        let (one_copy, duplicated) = (in_state(INBRED), in_state(DUPLICATED_IN_INBRED));
+        let ends_of = |now, before| {
+            let part = window_of(now, before, 1.0);
+            [real(part.starts), real(part.ends)]
+        };
+        assert_eq!(ends_of(&duplicated, &one_copy), [1.0, 0.0]);
+        assert_eq!(ends_of(&duplicated, &duplicated), [0.0, 0.0]);
+        assert_eq!(ends_of(&one_copy, &duplicated), [0.0, 1.0]);
+    }
+
+    /// **Inbreeding leaves a few heterozygotes**: in inbred genome, as many as the share of its genotypes
+    /// that are two draws.
+    #[test]
+    fn a_heterozygote_is_rare_in_inbred_genome_and_not_impossible() {
+        let judged = judge(&chromosomes(20.0, 40.0), 10.0, 10.0);
+        let over_outbred = judged.one_copy[0] / judged.one_copy[1];
+        let expected = 1.0 - AUTOZYGOUS_COEFFICIENT;
+        assert!(
+            (over_outbred / expected - 1.0).abs() < 0.05,
+            "{over_outbred} {expected}"
+        );
+    }
+
+    /// **One read of the alternative allele, where half of the chromosomes have it, is an alternative
+    /// homozygote in inbred genome, and a heterozygote or one elsewhere**: one chromosome of one, or one
+    /// and a half of two.
+    #[test]
+    fn alleles_are_counted_by_what_the_genome_around_lets_them_be() {
+        let table = ReadLikelihoodTable::new();
+        let counted = |state: usize| {
+            let part = site_part(&in_state(state), [0, 1], table.of([0, 1]), 0.5);
+            [real(part.alternative), real(part.chromosomes)]
+        };
+        let [alternative, chromosomes] = counted(INBRED);
+        assert!(alternative > 0.97 && chromosomes == 1.0, "{alternative}");
+        let [alternative, chromosomes] = counted(RANDOM);
+        assert!((alternative - 1.5).abs() < 0.02 && chromosomes == 2.0);
+    }
+
+    /// **A sample is judged by the others' alleles and not by its own**: a heterozygote that nobody else
+    /// has is as surprising whatever the sample put in the sums.
+    #[test]
+    fn a_samples_own_alleles_do_not_enter_what_is_expected_of_it() {
+        let others = chromosomes(0.0, 20.0);
+        let own = chromosomes(1.0, 2.0);
+        let mut all = others;
+        all.add(&own);
+        let table = ReadLikelihoodTable::new();
+        let reads = table.of([10, 10]);
+        let [with_its_own, without] =
+            [(all, own), (others, SiteSums::default())].map(|(all, own)| {
+                SiteExpectation::from_the_others(&all, &own, &RATES)
+                    .judge(reads, &RATES)
+                    .one_copy
+            });
+        assert_eq!(with_its_own, without);
+    }
+
+    /// **Copies differ as often as the cohort's copies do**, 1 base in 100, where nothing else is known.
+    #[test]
+    fn copies_seldom_differ_where_nobody_shows_it() {
+        let judged = judge(&chromosomes(0.0, 40.0), 0.0, 0.0);
+        assert!(judged.copies_differ < 0.02, "{}", judged.copies_differ);
+    }
+
+    /// **A carrier's copies may differ where the other carriers' do not**, 1 in 10 being its own, so that
+    /// one site does not take it from them: as often as copies differ, halved and times that share.
+    #[test]
+    fn a_carrier_can_have_a_copy_that_the_others_do_not() {
+        let mut others = chromosomes(0.0, 40.0);
+        others.arrangements = [whole(-40.0); ARRANGEMENTS - 1];
+        let judged = judge(&others, 20.0, 20.0);
+        // Four copies, the extra ones alternative.
+        let duplicated = judged.duplicated[0][1];
+        let expected = 0.1 * 0.01;
+        assert!(
+            duplicated > 0.5 * expected && duplicated < 2.0 * expected,
+            "{duplicated}"
+        );
+    }
+
+    /// **A sample homozygous for the alternative where the others' distant chromosome has it, has that
+    /// chromosome on both sides**: as good an explanation as there is.
+    #[test]
+    fn a_distant_block_on_both_sides_is_homozygous_for_its_alleles() {
+        let mut others = chromosomes(0.0, 40.0);
+        others.arrangements[REFERENCE_EXTRA_ALTERNATIVE] = whole(60.0);
+        let judged = judge(&others, 0.0, 20.0);
+        assert!(judged.fixed > 0.5, "{}", judged.fixed);
+        assert!(judged.fixed > 100.0 * judged.one_copy[0]);
+    }
+
+    /// **Half of the reads speak against three copies at a variant of the population**: two copies with
+    /// one allele and one with the other show it in a third of the reads, or in two.
+    #[test]
+    fn even_reads_speak_against_three_copies() {
+        let judged = judge(&chromosomes(20.0, 40.0), 60.0, 60.0);
+        let three = COPIES_BY_KIND.iter().position(|&copies| copies == 3);
+        let three = judged.duplicated[1][three.expect("three copies are a kind")];
+        let over_two = three / judged.one_copy[1];
+        assert!(over_two < 0.2, "{over_two}");
+    }
+
+    /// **With reads that say nothing, a duplication is less likely at a common variant**, and the less so
+    /// where carriers are known to differ: the chance that both copies have the same allele is left out.
+    #[test]
+    fn the_chance_that_both_copies_have_one_allele_is_left_out() {
+        let over_one_copy = |carriers: f64| {
+            let mut others = chromosomes(20.0, 40.0);
+            others.arrangements[REFERENCE_EXTRA_ALTERNATIVE] = whole(3.0 * carriers);
+            let judged = judge(&others, 0.0, 0.0);
+            judged.duplicated[1][0] / judged.one_copy[1]
+        };
+        let (unknown, known) = (over_one_copy(0.0), over_one_copy(5.0));
+        assert!(unknown < 1.0, "{unknown}");
+        // A non-inbred sample is a reference homozygote one time in four.
+        assert!((known - 0.25).abs() < 0.1, "{known}");
+    }
+}

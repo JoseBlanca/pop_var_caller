@@ -246,7 +246,7 @@ fn locus_called_over(
     let table = table_of(alleles);
     let per_sample = per_sample
         .into_iter()
-        .map(|call| call.with_flat_rows(table.len()))
+        .map(|call| call.with_rows_over(table.len()))
         .collect();
     let copies = ExpectedAlleleCopies::new(vec![1.0; table.len()], &table);
     LocusInference::new(
@@ -349,6 +349,19 @@ fn a_locus_one_sample_carries_an_alternative_at_is_written() {
 #[test]
 fn a_heterozygote_no_sample_showed_reads_for_does_not_keep_a_locus_in_the_file() {
     let locus = locus_called(vec![called(&[0, 0], false), called(&[0, 1], true)]);
+
+    assert!(!a_written_genotype_carries_an_alternative(&locus));
+}
+
+/// The same where the sample's likelihoods are not equal to the last bit but its `PL` is written 0
+/// for every genotype: the file says `./.` there (owner, 2027-01-02).
+#[test]
+fn a_heterozygote_whose_pl_is_zero_throughout_does_not_keep_a_locus_in_the_file() {
+    let mut locus = locus_called(vec![called(&[0, 0], false), called(&[0, 1], false)]);
+    let SampleGenotypeCall::Called { genotype_rows, .. } = &mut locus.per_sample[1] else {
+        panic!("the fixture calls both samples");
+    };
+    genotype_rows.log_likelihoods = Box::new([-1e-13, 0.0, -2e-13]);
 
     assert!(!a_written_genotype_carries_an_alternative(&locus));
 }
@@ -2075,32 +2088,19 @@ fn a_one_base_spelling_whose_reads_end_just_past_the_locus_is_reread() {
 }
 
 /// **A locus with any indel allele is spared the low-base-quality penalty**, and a locus of
-/// substitutions alone keeps it; under `PVC_LBQ_SNPS_ONLY=off` nothing is spared.
+/// substitutions alone keeps it.
 #[test]
-fn the_low_base_quality_penalty_for_snps_only_spares_loci_with_an_indel_allele() {
-    let alleles = |list: &'static [&'static [u8]]| list.iter().copied();
-    assert!(!low_base_quality_spares_this_locus(
-        true,
-        alleles(&[b"A", b"G"])
-    ));
-    assert!(!low_base_quality_spares_this_locus(
-        true,
-        alleles(&[b"AC", b"GC", b"GT"])
-    ));
-    assert!(low_base_quality_spares_this_locus(
-        true,
-        alleles(&[b"AC", b"A"])
-    ));
-    assert!(low_base_quality_spares_this_locus(
-        true,
-        alleles(&[b"A", b"G", b"AT"])
-    ));
-    assert!(!low_base_quality_spares_this_locus(
-        false,
-        alleles(&[b"AC", b"A"])
-    ));
-    assert!(!low_base_quality_spares_this_locus(true, alleles(&[])));
+fn the_low_base_quality_penalty_spares_loci_with_an_indel_allele() {
+    let spared = |alleles: &'static [&'static [u8]]| {
+        low_base_quality_spares_this_locus(alleles.iter().copied())
+    };
+    assert!(!spared(&[b"A", b"G"]));
+    assert!(!spared(&[b"AC", b"GC", b"GT"]));
+    assert!(spared(&[b"AC", b"A"]));
+    assert!(spared(&[b"A", b"G", b"AT"]));
+    assert!(!spared(&[]));
 }
+
 /// **Review, 2026-12-20.** A sample's one read of a real `G>T` is not the deletion cut short just
 /// because another sample carries the deletion: this sample has no read of the deletion at all.
 #[test]
@@ -2236,10 +2236,10 @@ fn the_alleles_a_record_writes_are_the_reference_and_those_a_genotype_names() {
     );
 }
 
-/// **The two switches' values**: the default, each restoring value, and a mistyped one refused
-/// rather than run as the default (review 2026-12-20, finding 11).
+/// **What each value of `PVC_INDEL_READ_END` turns on**: the default, each restoring value, and a
+/// mistyped one refused rather than run as the default (review 2026-12-20, finding 11).
 #[test]
-fn the_calling_rules_switches_refuse_a_value_they_do_not_name() {
+fn the_read_end_switch_refuses_a_value_it_does_not_name() {
     use crate::read::indel_read_end::IndelReadEndSetting;
     let one_base = |value| IndelReadEndSetting::parse(value).map(one_base_reread_under);
     assert_eq!(
@@ -2273,15 +2273,6 @@ fn the_calling_rules_switches_refuse_a_value_they_do_not_name() {
     assert_eq!(in_the_stream(Some("reads-only")), Ok(true));
     for typo in ["Off", "of", "0", "false", "read", "reads_only", "both"] {
         assert!(one_base(Some(typo)).is_err(), "PVC_INDEL_READ_END={typo}");
-    }
-    assert_eq!(low_base_quality_for_snps_only_under(None), Ok(true));
-    assert_eq!(low_base_quality_for_snps_only_under(Some("on")), Ok(true));
-    assert_eq!(low_base_quality_for_snps_only_under(Some("off")), Ok(false));
-    for typo in ["Off", "0", "false", "no"] {
-        assert!(
-            low_base_quality_for_snps_only_under(Some(typo)).is_err(),
-            "PVC_LBQ_SNPS_ONLY={typo}"
-        );
     }
 }
 

@@ -92,7 +92,7 @@ pub struct SampleWalkInputs<'a> {
 ///
 /// An [`Iterator`] over the sample's [`SampleLocusObservations`], plus the [`Header`] the
 /// file they belong in will carry — built at [`open`](Self::open), before any record exists.
-/// [`write_psp`](Self::write_psp) is the ordinary way to consume one: it drains the iterator
+/// [`write_psp_and_report`](Self::write_psp_and_report) is the ordinary way to consume one: it drains the iterator
 /// into a [`PspWriter`] record by record.
 ///
 /// **Not `Clone`**, for the walker's reason: it owns one sample's open files and its
@@ -139,6 +139,9 @@ pub struct WrittenPsp {
     /// **Why this sample's reads were dropped, per read group, over the whole walk.**
     /// `generate-psps` warns from it when the filters dropped every read of a sample.
     pub read_filters: Vec<(Option<ReadGroupId>, ReadFilterCounts)>,
+    /// Times a read was left out because an indel of its own would have made a record too wide
+    /// to walk ([`GeneratorSet::reads_left_out_as_too_wide`](crate::locus_generation::GeneratorSet::reads_left_out_as_too_wide)).
+    pub reads_left_out_as_too_wide: u64,
 }
 
 /// **What a run needs to build the census inside each sample's psp**, shared by every sample of
@@ -615,19 +618,27 @@ impl SampleObservationGatherer {
 
     #[cfg(test)]
     /// The walk's running tally — current at any point, final once the walk is spent.
-    /// [`write_psp`](Self::write_psp) hands the final tally back, since it consumes the
+    /// [`write_psp_and_report`](Self::write_psp_and_report) hands the final tally back, since it consumes the
     /// gatherer.
     #[must_use]
     pub fn counts(&self) -> &LocusCounts {
         self.loci.counts()
     }
 
+    /// [`write_psp_and_report`](Self::write_psp_and_report), giving only the write totals and the
+    /// walk's final tally.
+    #[cfg(test)]
+    pub fn write_psp(self, path: &Path) -> Result<(WriteStats, LocusCounts), RunError> {
+        self.write_psp_and_report(path)
+            .map(|written| (written.stats, written.counts))
+    }
+
     /// Drain this walk into a psp at `path`: header, every observation as one record, then the
     /// seal — and **the seal carries this sample's census and segment summary as the file's trailer**
     /// (`psp_census_pair.md` §3.1), so one walk makes one file and there is no second path to
     /// name. A walk opened without a census plan seals an empty trailer, which is what every
-    /// psp in this tree carried before. Returns the store's write totals and the walk's final
-    /// tally, side by side — the two halves of a per-sample report.
+    /// psp in this tree carried before. Returns everything a report of the walk needs
+    /// ([`WrittenPsp`]): the walk is consumed here, and nothing can read it afterwards.
     ///
     /// This is spec §5.2's "psp writer consumes the gatherer", whole. The walk is serial and
     /// the records leave in genome order, so the file is the walk — which is what lets
@@ -650,17 +661,6 @@ impl SampleObservationGatherer {
     ///
     /// A census that will not encode ([`RunError::CensusNotEncoded`]) fails before the seal, so
     /// it too leaves no readable psp.
-    pub fn write_psp(self, path: &Path) -> Result<(WriteStats, LocusCounts), RunError> {
-        self.write_psp_and_report(path)
-            .map(|written| (written.stats, written.counts))
-    }
-
-    /// [`write_psp`](Self::write_psp), with everything else a report of the walk needs
-    /// ([`WrittenPsp`]): the walk is consumed here, and nothing can read it afterwards.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`write_psp`](Self::write_psp).
     pub fn write_psp_and_report(mut self, path: &Path) -> Result<WrittenPsp, RunError> {
         let writer = PspWriter::create(path, self.header.clone()).map_err(|source| {
             RunError::PspNotWritten {
@@ -719,6 +719,7 @@ impl SampleObservationGatherer {
             segment_summary_bytes,
             counts,
             read_filters: self.loci.generators().read_filter_counts(),
+            reads_left_out_as_too_wide: self.loci.generators().reads_left_out_as_too_wide(),
         })
     }
 
@@ -1061,6 +1062,16 @@ mod tests {
             subtract_spans(&list(&before[..2]), &list(&after)),
             list(&[span(0, 121, 126), span(0, 151, 159)])
         );
+        // What is left of the ground is one base at its end, or all but that base.
+        for (after, flank) in [
+            (span(0, 1, 99), span(0, 100, 100)),
+            (span(0, 100, 100), span(0, 1, 99)),
+        ] {
+            assert_eq!(
+                subtract_spans(&list(&before[..1]), &list(&[after])),
+                list(&[flank])
+            );
+        }
         assert!(subtract_spans(&list(&before), &list(&before)).is_empty());
     }
 
@@ -1813,8 +1824,7 @@ mod tests {
     /// a store defect that is left/right-symmetric — a flank swap, a byte reversal — because
     /// the tract's two flanks are identical bytes here (measured: a mutant swapping them on
     /// write passed this test). That class is pinned where the sequence differs:
-    /// `psp::record`'s `every_locus_kind_round_trips` uses asymmetric flanks, and
-    /// `examples/ng_psp_gather_oracle.rs` runs on real sequence.
+    /// `psp::record`'s `every_locus_kind_round_trips` uses asymmetric flanks.
     #[test]
     fn tract_bearing_ground_round_trips_the_walk() {
         use crate::locus_generation::LocusKind;
@@ -2281,11 +2291,13 @@ mod census_tests {
     fn every_site_the_first_pass_offers_is_in_the_census() {
         use crate::calling::allele_candidates::CandidateSelectionConfig;
         use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
-        use crate::calling::inference::RunnableCallingLoopConfig;
+        use crate::calling::inference::CallingLoopConfig;
         use crate::calling::parameters_file::DeclaredInbreeding;
         use crate::calling::read_stray::ReadStrayParameters;
         use crate::cli::test_fixtures::a_varying_cohort_with_sequencing_errors_on_disk;
-        use crate::parameter_estimation::misplacement_table::ClassReads;
+        use crate::parameter_estimation::misplacement_table::{
+            ClassReads, SampledSites, sites_of_a_sample,
+        };
         use crate::reference_info::{
             ReferenceCheck, ReferenceInfoCache, read_reference_verifying_or_creating_fai,
         };
@@ -2305,7 +2317,7 @@ mod census_tests {
         .write_psp(&psp)
         .expect("the walk writes its psp");
         drop(segmentation);
-        let mut held = misplacement_sites_in(&psp);
+        let held = misplacement_sites_in(&psp);
 
         let psps = OpenPspCohort::open(&[psp]).expect("the psp opens as a cohort");
         let remap = psps.read_group_remap(0).expect("one sample").to_vec();
@@ -2341,7 +2353,7 @@ mod census_tests {
             },
             segmentation,
             parameters,
-            RunnableCallingLoopConfig::default(),
+            CallingLoopConfig::default(),
             CandidateSelectionConfig::default(),
             MergeParameters::DEFAULT,
         )
@@ -2356,43 +2368,45 @@ mod census_tests {
             "the fixture's variant reaches the first pass"
         );
 
-        let mut matched = 0;
+        /// A site as compared: each entry's read group, class, reads and error bits.
+        type Site = Vec<(usize, usize, u32, u32, u64)>;
+        let of_each: Vec<&SampledSites> = held.values().collect();
+        let mut kept: Vec<Site> = sites_of_a_sample(&of_each)
+            .expect("one walk wrote every read group")
+            .iter()
+            .map(|site| {
+                site.reads
+                    .iter()
+                    .map(|(at, r)| {
+                        let error = r.error.to_bits();
+                        (*at, r.class, r.reference, r.alternative, error)
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut over_both = 0;
         for reads in offered {
-            let mut start = 0;
-            while start < reads.len() {
-                let group = reads[start].0;
-                let end = start
-                    + reads[start..]
+            let mut site: Site = reads
+                .iter()
+                .map(|(group, r)| {
+                    let own = remap
                         .iter()
-                        .take_while(|(of, _)| *of == group)
-                        .count();
-                let site: Vec<ClassReads> = reads[start..end].iter().map(|(_, r)| *r).collect();
-                let own = ReadGroupId(
-                    remap
-                        .iter()
-                        .position(|run_wide| *run_wide == group)
-                        .expect("the sample's own group") as u32,
-                );
-                let kept = held.get_mut(&own).expect("a section a read group");
-                let tier = kept.tiers.iter_mut().find_map(|tier| {
-                    let at = tier.sites.iter().position(|held| {
-                        held.len() == site.len()
-                            && held.iter().zip(&site).all(|(h, s)| {
-                                (h.class, h.reference, h.alternative, h.error.to_bits())
-                                    == (s.class, s.reference, s.alternative, s.error.to_bits())
-                            })
-                    })?;
-                    Some(tier.sites.remove(at))
-                });
-                assert!(
-                    tier.is_some(),
-                    "read group {own:?}'s site {site:?} is not in the census"
-                );
-                matched += 1;
-                start = end;
-            }
+                        .position(|run_wide| run_wide == group)
+                        .expect("the sample's own group");
+                    let error = r.error.to_bits();
+                    (own, r.class, r.reference, r.alternative, error)
+                })
+                .collect();
+            site.sort_unstable();
+            let at = kept
+                .iter()
+                .position(|held| *held == site)
+                .unwrap_or_else(|| panic!("the site {site:?} is not in the census"));
+            over_both +=
+                usize::from(site.iter().any(|e| e.0 == 0) && site.iter().any(|e| e.0 == 1));
+            kept.remove(at);
         }
-        assert!(matched > 0);
+        assert!(over_both > 0, "a site holds reads of both read groups");
     }
 
     /// **After `estimate-parameters`' site test, the census's sites are the sites the first pass
@@ -2418,15 +2432,18 @@ mod census_tests {
     fn the_census_sites_the_site_test_keeps_are_the_first_pass_s() {
         use crate::calling::allele_candidates::CandidateSelectionConfig;
         use crate::calling::census_site_copies::{
-            CensusSite, CensusSiteScorer, typical_read_error,
+            CensusSiteScorer, ReadGroupAtSites, typical_read_errors,
         };
         use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
-        use crate::calling::inference::RunnableCallingLoopConfig;
+        use crate::calling::inference::CallingLoopConfig;
         use crate::calling::parameters_file::DeclaredInbreeding;
         use crate::calling::read_stray::ReadStrayParameters;
         use crate::calling::run_parameters::RunParameters;
         use crate::cli::test_fixtures::{
             LowQualityError, a_varying_cohort_with_low_quality_errors_on_disk,
+        };
+        use crate::parameter_estimation::misplacement_table::{
+            FitSite, MapqSpan, sites_of_a_sample,
         };
         use crate::reference_info::{
             ReferenceCheck, ReferenceInfoCache, read_reference_verifying_or_creating_fai,
@@ -2513,7 +2530,7 @@ mod census_tests {
             },
             segmentation,
             parameters,
-            RunnableCallingLoopConfig::default(),
+            CallingLoopConfig::default(),
             CandidateSelectionConfig::default(),
             MergeParameters::DEFAULT,
         )
@@ -2531,27 +2548,21 @@ mod census_tests {
 
         let run_wide = remap[0];
         let own = ReadGroupId(0);
-        let census: Vec<Site> = held[&own]
-            .fit_sites()
+        let sites = sites_of_a_sample(&[&held[&own]]).expect("one read group");
+        let class_reads = |site: &FitSite| site.reads.iter().map(|(_, r)| *r).collect::<Vec<_>>();
+        let census: Vec<Site> = sites
             .iter()
-            .map(|site| site_of(&site.reads))
+            .map(|site| site_of(&class_reads(site)))
             .collect();
         let mut scorer = CensusSiteScorer::new(&scoring.view(), &[run_wide]);
-        let sites = held[&own].fit_sites();
-        let typical_error = typical_read_error(sites.iter().map(|site| site.reads.as_slice()));
+        let at_sites = [ReadGroupAtSites {
+            mapqs: MapqSpan::up_to(60),
+            typical_error: typical_read_errors(&sites, 1)[0],
+        }];
         let mut kept: Vec<Site> = sites
             .iter()
-            .filter(|site| {
-                scorer.carries_the_alternative(
-                    run_wide,
-                    CensusSite {
-                        reads: &site.reads,
-                        mapqs: crate::parameter_estimation::misplacement_table::MapqSpan::up_to(60),
-                        typical_error,
-                    },
-                )
-            })
-            .map(|site| site_of(&site.reads))
+            .filter(|site| scorer.carries_the_alternative(site, &at_sites))
+            .map(|site| site_of(&class_reads(site)))
             .collect();
         assert!(
             census.len() > offered.len(),

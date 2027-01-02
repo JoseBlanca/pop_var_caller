@@ -104,7 +104,7 @@ fn the_shipped_settings_call_a_two_allele_site_by_the_exact_posterior() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -201,7 +201,7 @@ fn call_locus_scores_each_row_against_the_sample_that_claimed_it_when_the_gap_co
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -249,7 +249,7 @@ fn call_locus_reports_the_weakest_warrant_of_the_parameters_that_reached_the_loc
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -283,7 +283,7 @@ fn a_locus_no_read_reached_has_no_weaker_warrant_to_report() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -360,7 +360,7 @@ fn call_locus_claims_each_row_with_its_own_samples_inbreeding_coefficient() {
         &evidence,
         &parameters,
         alleles.clone(),
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
     let (outbred_exact, inbred_exact) = (called(&exact, 0).1.get(), called(&exact, 1).1.get());
@@ -421,7 +421,7 @@ fn emission_evaluations_sum_each_samples_own_observation_count() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -477,7 +477,7 @@ fn emission_evaluations_charge_the_partial_observations_too() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
 
@@ -592,7 +592,7 @@ fn call_locus_calls_a_cohort_of_one() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &CallingLoopConfig::default(),
         &mut scratch,
     );
     assert_eq!(called(&exact, 0).0, called(&inference, 0).0);
@@ -632,7 +632,7 @@ fn call_locus_calls_a_cohort_of_one() {
 #[should_panic(expected = "reached the SNP/indel path's evidence")]
 fn a_tract_handed_to_the_snp_paths_evidence_accessor_is_refused() {
     let detail = tract_detail();
-    let per_sample = [SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN)];
+    let per_sample = [SsrSampleEvidence::new(&[], TEST_TRACT_LEN)];
     let repeat_counts = tract_repeat_counts();
     let evidence = LocusEvidence::ssr(locus_region(), &per_sample, &detail, &repeat_counts);
     let _ = generic_evidence_of(&evidence);
@@ -662,12 +662,80 @@ fn is_callable_rules_no_sample_out_on_a_repeat_tract() {
         right_flank: Box::from(b"TTTAAA".as_slice()),
     };
     let per_sample = [
-        SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN),
-        SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN),
+        SsrSampleEvidence::new(&[], TEST_TRACT_LEN),
+        SsrSampleEvidence::new(&[], TEST_TRACT_LEN),
     ];
     let repeat_counts = tract_repeat_counts();
     let evidence = LocusEvidence::ssr(locus_region(), &per_sample, &detail, &repeat_counts);
 
     assert!(is_callable(&evidence, 0));
     assert!(is_callable(&evidence, 1));
+}
+
+/// **In a cohort of genetic groups the reference is still the likelier allele**: one reference
+/// read a sample, with one chance in three of being wrong, is called homozygous reference.
+#[test]
+fn a_split_cohort_shallowly_read_is_called_reference() {
+    use crate::genetic_groups::GroupMembership;
+    let (alleles, _) = generic_locus(1);
+    let read = [GenericObservation {
+        q_sum: -1.1,
+        ..observation(0, 0, 1, 1, 0)
+    }];
+    let per_sample = [called_sample(&read), called_sample(&read)];
+    let evidence = LocusEvidence::generic(locus_region(), &per_sample);
+    let calibration = [ReadGroupCalibration::unscaled()];
+    let inbreeding = [outbred(); 2];
+    let strata = StratumFits::over(&[], std::collections::BTreeMap::new());
+    let groups = GroupMembership::try_new(2, &[vec![1.0, 0.0], vec![0.0, 1.0]])
+        .expect("two groups")
+        .with_fst_between_groups(&[0.2])
+        .expect("one pair");
+    let parameters = uncontaminated_run(
+        &calibration,
+        &inbreeding,
+        &strata,
+        &NO_SUBSTITUTION_RATES,
+        diploid(),
+    )
+    .with_group_membership(&groups);
+    let inference = shipped_arm().call_locus(
+        &evidence,
+        &parameters,
+        alleles,
+        &CallingLoopConfig::default(),
+        &mut worker_scratch(),
+    );
+    for sample in 0..2 {
+        assert_eq!(called_alleles(&inference, sample), [0, 0]);
+    }
+}
+
+/// **Four alleles in tetraploids are called, by the frequency loop**: the exact posterior is not
+/// written for them and would stop the run.
+#[test]
+fn four_alleles_at_ploidy_four_are_called_by_the_loop() {
+    let (alleles, _) = generic_locus(3);
+    let every_allele = [0, 1, 2, 3].map(|allele| observation(allele, 0, 10, 5, 5));
+    let reference = [observation(0, 0, 40, 20, 20)];
+    let per_sample = [called_sample(&every_allele), called_sample(&reference)];
+    let evidence = LocusEvidence::generic(locus_region(), &per_sample);
+    let calibration = [ReadGroupCalibration::unscaled()];
+    let inbreeding = [outbred(); 2];
+    let strata = StratumFits::over(&[], std::collections::BTreeMap::new());
+    let inference = shipped_arm().call_locus(
+        &evidence,
+        &uncontaminated_run(
+            &calibration,
+            &inbreeding,
+            &strata,
+            &NO_SUBSTITUTION_RATES,
+            Ploidy::try_new(4).expect("tetraploid"),
+        ),
+        alleles,
+        &CallingLoopConfig::default(),
+        &mut worker_scratch(),
+    );
+    assert_eq!(called_alleles(&inference, 0), [0, 1, 2, 3]);
+    assert_eq!(called_alleles(&inference, 1), [0, 0, 0, 0]);
 }

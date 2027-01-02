@@ -247,8 +247,8 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 zstd = "0.13"
 
 [features]
-# Enable in `cargo run --example dhat_ng_psp --no-default-features --features dhat-heap` to swap
-# the global allocator for `dhat::Alloc` and produce `dhat-heap.json`.
+# Enable in `cargo run --example dhat_ng_joint_fit --no-default-features
+# --features dhat-heap,bench-fixtures` to swap the global allocator for `dhat::Alloc` and produce `dhat-heap.json`.
 # Off by default so production builds carry no dhat code.
 dhat-heap = ["dep:dhat"]
 # **On by default since 2026-08-19**, so every binary and every
@@ -275,7 +275,7 @@ dhat-heap = ["dep:dhat"]
 # version of this comment claimed enabling both was a compile error; no target
 # has ever done that, and one that tried would turn CI red. Where the collision
 # matters — a measurement naming one allocator while running another — the
-# target refuses at startup instead (`ng_generic_walk_probe`).
+# target has to refuse at startup instead.
 alloc-mimalloc = ["dep:mimalloc", "dep:mimalloc_settings"]
 # `alloc-mimalloc` is the default; `dhat-heap` is not, and a heap profile
 # needs `--no-default-features --features dhat-heap` so that mimalloc is
@@ -286,8 +286,8 @@ alloc-mimalloc = ["dep:mimalloc", "dep:mimalloc_settings"]
 default = ["alloc-mimalloc"]
 # Compile the joint fit's drawn-evidence generator — `fit::bench_fixtures` (a cohort
 # drawn at a known error rate, heterozygosity and inbreeding) — outside `cfg(test)`, so
-# `benches/ng_joint_fit_perf.rs` can time the real `fit_jointly`, and the examples below
-# that require this feature can draw their cohorts, on evidence that needs no CRAM and
+# `benches/ng_joint_fit_perf.rs` can time the real `fit_jointly`, and the example below
+# that requires this feature can draw its cohorts, on evidence that needs no CRAM and
 # no reference genome.
 # (The repeat-tract fit's generator, `ssr_fit::bench_fixtures`, is compiled for tests
 # only.)
@@ -301,8 +301,6 @@ bench-fixtures = []
 
 [dev-dependencies]
 bstr = "1"
-# rustix's `time`: the process CPU clock `str_fit_cost_probe` reads, without `unsafe`.
-rustix = { version = "1", features = ["process", "time"] }
 criterion = "0.8.2"
 proptest = "1"
 # The memory probes' allocator wrapper (`refine_replay`, `refine_mem_probe`): the bytes asked for,
@@ -354,31 +352,13 @@ test = true
 name = "ng_str_stutter_benchmark"
 test = true
 
-# The joint fit's drawn-cohort harnesses name their read groups with
-# `NamedReadGroup::drawn_for`, which is compiled only for tests and this feature because `pvc`
-# never reaches it. Declaring the feature lets a plain `cargo test` skip them rather than fail
-# to compile; `cargo test --features bench-fixtures` still builds them.
-[[example]]
-name = "ng_joint_sample_count_sweep"
-required-features = ["bench-fixtures"]
-
 # Built only with the dhat allocator: without it the example has nothing to measure, and a build
-# without it compiled its imports and drawing helpers with no caller, as nine warnings.
+# without it compiled its imports and drawing helpers with no caller, as nine warnings. It needs
+# `bench-fixtures` for `NamedReadGroup::drawn_for`, which names its drawn read groups and is
+# compiled only for tests and that feature, because `pvc` never reaches it.
 [[example]]
 name = "dhat_ng_joint_fit"
 required-features = ["bench-fixtures", "dhat-heap"]
-
-[[example]]
-name = "ng_joint_duplicated_in_fit"
-required-features = ["bench-fixtures"]
-
-[[example]]
-name = "ng_joint_duplicated_drifting"
-required-features = ["bench-fixtures"]
-
-[[example]]
-name = "ng_prior_moment_one_sample_inbreeding"
-required-features = ["bench-fixtures"]
 
 # The site quality's cost across the cohort sizes the caller commits to —
 # `doc/devel/ng/spec/calling_quality.md` §13's Q3, which names this benchmark as the way to

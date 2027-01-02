@@ -1,6 +1,7 @@
 # The repeat-tract fit's allele window must reach past the recorded reads
 
-**Status:** draft, 2026-10-12, for the owner's review. Nothing here is built. It amends
+**Status:** built, 2026-10-12 (commit 38b1fe568, `ALLELE_SPAN` in
+`src/parameter_estimation/joint/ssr_fit.rs`). It amends
 [`parameter_prepass_ssr.md`](parameter_prepass_ssr.md) §4.1 and §8.1 (the ±6 decision) and
 [`parameter_prepass_joint_records.md`](parameter_prepass_joint_records.md) §3.2 (the two widths), and
 it touches calling's length prior ([`population_diversity.md`](population_diversity.md) §4.2,
@@ -154,6 +155,6 @@ supports.
 3. **tomato2 and kimura:** the long classes' slip rates at ±9 against ±6, reported as in §1.1; the
    short classes within their errors.
 4. **The oracle cohort:** its checksums move. The move is measured with
-   `scripts/promote_ng_oracle.sh` and explained before re-recording. The four accessions' classes are
+   `50d5d9f3:scripts/promote_ng_oracle.sh` and explained before re-recording. The four accessions' classes are
    short, so the move is expected to be small.
 5. **Calling:** a tract with a candidate 10 repeats short gets the edge's weight, not the floor (§5.2).

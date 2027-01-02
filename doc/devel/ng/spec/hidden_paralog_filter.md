@@ -1,7 +1,7 @@
 # ng — the hidden-duplication filter: dropping calls that a collapsed paralog explains better than a variant
 
 *Status: draft, 2026-09-06 — the design settled with the owner in the conversation preparing this
-port. No code yet. Consumes [`window_coverage.md`](window_coverage.md), which produces the numbers
+port. Built: `src/paralog/` and `src/run/paralog_filter/`. Consumes [`window_coverage.md`](window_coverage.md), which produces the numbers
 this scores. The statistics are production's, ported unchanged: the model is
 [`doc/devel/specs/hidden_paralog_filter.md`](../../specs/hidden_paralog_filter.md), reformulated
 for one sample up by
@@ -519,10 +519,10 @@ Per entry, in spill order, with its ratio from pass two:
 - **flagged** ⇔ the ratio is finite and its posterior is at or above the windowed cut (§3.3), or,
   at a window of 0, its tail FDR is at or below the target
   (`flags`, `calibrate.rs` (`d9e7b076:src/var_calling/paralog_filter/calibrate.rs`));
-- **dropped** if flagged and `--paralog-filter-tag` is not given: the line is not written and
+- **dropped** if flagged and `--hidden-dup-tag` is not given: the line is not written and
   the drop is counted;
-- **tagged** if flagged and the flag is given: the `FILTER` column becomes `hiddenParalog`, or
-  `<existing>;hiddenParalog` where the record already carried a filter, and the line is written;
+- **tagged** if flagged and the flag is given: the `FILTER` column becomes `hiddenDup`, or
+  `<existing>;hiddenDup` where the record already carried a filter, and the line is written;
 - **written unchanged** otherwise — except that every scored record, flagged or not, gains two
   INFO fields.
 
@@ -531,13 +531,23 @@ Per entry, in spill order, with its ratio from pass two:
 ```text
 ##INFO=<ID=PARALOG_LR,Number=1,Type=Float,Description="Log likelihood ratio of a hidden paralog over a real variant, from coverage and allele balance across samples">
 ##INFO=<ID=PARALOG_POST,Number=1,Type=Float,Description="Posterior probability that this locus is a hidden paralog, under the paralog rate fitted around it (over the whole run where --hidden-dup-window is 0)">
-##FILTER=<ID=hiddenParalog,Description="Better explained by a reference-collapsed duplication than by a variant; tail FDR at or below the run's target">
+##FILTER=<ID=hiddenDup,Description="Better explained by a reference-collapsed duplication than by a variant; tail FDR at or below the run's target">
 ```
 
 `PARALOG_POST` is the id [`vcf_output.md`](vcf_output.md) §6 reserved for this document. In a
 windowed run (the default, §3.3) it is the posterior under the rate of the record's own window.
 The
 ratio is written so that a run that drops can be audited against one that tags.
+
+**A `PARALOG_LR` below about −35 is rounding, not evidence.** The score of a duplication that only
+some samples carry needs the probability that at least one sample carries it, and the code takes one
+minus the probability that none does. When that second number is 1 to all the digits the computer
+keeps, what is left is rounding, about 10⁻¹⁶, whose logarithm is about −37. Six GIAB samples all
+`1/1` gave −37.3 where an exact sum gives −111, and the value changes with the order of the samples.
+So values in this range say only that a duplication explains the site far worse than a variant does;
+they do not rank sites. No call or filter changes, because the probability of a duplication is
+written as 0 either way
+([finding 6](../../reports/reviews/bug_hunt_by_running_2027-01.md)).
 
 **The header carries the run's calibration**, production's line with one addition:
 
@@ -567,8 +577,8 @@ model was rejected, each with its reason; π, the cut, and whether the EM conver
 
 | flag | default | meaning |
 |---|---|---|
-| `--paralog-fdr <f>` | `0.01` | the target false-discovery rate among the records removed; `0` turns the filter off |
-| `--paralog-filter-tag` | off | keep flagged records, on the `hiddenParalog` filter, instead of dropping them |
+| `--hidden-dup-fdr <f>` | `0.01` | the target false-discovery rate among the records removed; `0` turns the filter off |
+| `--hidden-dup-tag` | off | keep flagged records, on the `hiddenDup` filter, instead of dropping them |
 | `--hidden-dup-window <BASES>` | `50000` | added 2026-10-22, default raised from `0` (owner, 2026-10-23): estimate π per window of this width rather than once for the genome; `0` is the one genome-wide π. See `src/paralog/windowed_prior.rs` |
 
 Both on `call-from-psps` and `call-from-alignments`
@@ -578,7 +588,7 @@ under an `Advanced` heading beside the merge's knobs. The window and histogram p
 compiled defaults until a measurement says one needs to move.
 
 **Off means the spill is never created and the sink is the VCF writer**, so a run with
-`--paralog-fdr 0` is the run before this work, byte for byte.
+`--hidden-dup-fdr 0` is the run before this work, byte for byte.
 
 ### 3.7 The types
 
@@ -873,7 +883,7 @@ should mostly agree — and reports the difference rather than chasing it.
 
 - **Bit-identical ratios**: ng's copied scorer against production's on identical synthetic
   inputs, over the copied tests and a randomised differential.
-- **Off is byte-identical**: `--paralog-fdr 0` reproduces the pre-filter VCF on the run fixtures
+- **Off is byte-identical**: `--hidden-dup-fdr 0` reproduces the pre-filter VCF on the run fixtures
   and the tomato slice.
 - **Unflagged is byte-identical**: filter on at an unreachable target, the two INFO keys **and
   the filter's four header lines** stripped, equals the filter-off file. The four are the
@@ -887,13 +897,13 @@ should mostly agree — and reports the difference rather than chasing it.
   way, because what it is really asserting is that **the filter changes no record it does not
   flag**, and the header is not a record.
 - **Tag equals drop plus the tagged**: the drop-mode file is the tag-mode file with every
-  `hiddenParalog` line removed.
+  `hiddenDup` line removed.
 - **Mode equivalence with the filter on**: direct mode and psp mode produce the same file
   ([`scripts/ng_mode_equivalence_oracle.sh`](../../../../scripts/ng_mode_equivalence_oracle.sh)).
 - **The spill round-trips**: encode → decode equality on entries with absent pairs, `NaN`
   preserved by bits.
 - **The ends of the range run**: one tomato accession; six over the two 100 kb intervals
-  ([`scripts/ng_fit_stage_end_to_end.sh`](../../../../scripts/ng_fit_stage_end_to_end.sh)'s
+  (`50d5d9f3:scripts/ng_fit_stage_end_to_end.sh`'s
   ground); HG002. Each reports records dropped, samples rejected, and π.
 
 ## 11. The allele term's dispersion — adopted 2026-10-21
@@ -913,10 +923,10 @@ strict binomial the highest score a split alone could reach at one copy's depth 
 likelihood, the configurations, the prior, or the cut. A larger dispersion that would make depth the
 gate again was measured and declined (report §5.2).
 
-## 12. The shared-difference rule — built 2026-12-06, not adopted
+## 12. The shared-difference rule — built 2026-12-06, on in every run
 
 *Built on branch `foreign-diff`; version 2 of "called" (below) is the built-in behaviour, the
-owner's choice on 2026-12-06. Adoption is the owner's decision. Evidence:
+owner's choice on 2026-12-06. Evidence:
 [`low_share_hets_linkage_2026-12-06.md`](../../reports/low_share_hets_linkage_2026-12-06.md) §1, §9
 (the analysis) and [`foreign_diff_2026-12-06.md`](../../reports/foreign_diff_2026-12-06.md) (the
 build and its measurements).*
@@ -947,7 +957,8 @@ duplicated, and the gate is what makes the rule pay.
    record showed whole (an allele composed read by read across several records carries none); on
    the record, as `VcfRecord::het_shared_differences` — for each sample whose genotype holds the
    reference and one alternative shown by two or more reads, that alternative's list; on the spill,
-   beside the samples (spill format 3).
+   beside the samples (since spill format 3). Only the positions travel. Formats 1.7 and 1.8
+   of the psp also held which read pair shows which of them, for a rule since removed; 1.9 does not.
 3. **Pass three decides** (`src/run/paralog_filter/shared_differences.rs`). A listed position
    is **called** when a record the run parked covers it, `POS` to the end of `REF` — **whether or
    not this filter flags that record** (a window record's flank changes count where they are
@@ -1015,7 +1026,7 @@ rule removed, before and after, labelled by the GIAB truth (inside its confident
 |---|---|---|
 | 5x (30x thinned) | 19 / 400 | 1 / 1 |
 | 10x | 4 / 100 | 0 / 0 |
-| 5x, gate open (`PVC_FOREIGN_GATE=0`) | 28 / 585 | 1 / 1 |
+| 5x, gate open (a gate of 0) | 28 / 585 | 1 / 1 |
 
 The windows are a deliberately hard case — every one holds a true heterozygote, with others within
 reach of its reads — so the counts show the defect's size there, not a rate to expect elsewhere.
@@ -1043,6 +1054,9 @@ there is one; pass two adds 4 bytes a record.
 `--hidden-dup-tag`. A record this filter flags is never also judged by the rule. The run report
 counts what the rule did on its own line.
 
-**Experiment switch, not an interface.** `PVC_FOREIGN_GATE` sets the gate, or `off` turns the
-rule off. The switch between the two definitions of "called" (`PVC_FOREIGN_FLAGGED_CALLED`) was
-removed when the owner chose version 2.
+**No switch of its own.** The gate is fixed at 0.001. The experiment switch that set it or turned the
+rule off (`PVC_FOREIGN_GATE`) was removed on 2027-01-02, and with it a second rule, on the share of a
+sample's variant read pairs that carry an uncalled difference (`PVC_FOREIGN_SHARE`; measured and
+rejected, [`read_stray_fingerprint.md`](../impl_plan/read_stray_fingerprint.md), "The share rule"); the
+code of both is at 50d5d9f3. The switch between the two definitions of "called"
+(`PVC_FOREIGN_FLAGGED_CALLED`) was removed when the owner chose version 2.

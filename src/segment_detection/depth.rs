@@ -683,4 +683,165 @@ mod tests {
         let deep = depth.fit_of(1.4, f64::from(WINDOW_BP), &SCATTER, None);
         assert!(deep.by_move[ONE_COPY_DEPTH][PATCH_DEPTH] > 1.0);
     }
+
+    /// A sample of 20 reads a base where the genome is 30 to 50% G and C and of 28 where it is 50 to
+    /// 70%; that has one window of 14 reads at 90%, and one at each of 10 to 14%.
+    fn a_sample_whose_depth_follows_gc() -> OneCopyDepth {
+        let (gc_bins, depth_bins) = (100, 400);
+        let mut counts = vec![0; gc_bins * (depth_bins + 1)];
+        let mut add = |gc: usize, depth: usize, windows: u32| {
+            for (beside, share) in [(0, 3), (1, 4), (2, 3)] {
+                let bin = gc * (depth_bins + 1) + 2 * depth - 1 + beside;
+                counts[bin] += windows * WINDOW_BP * share / 10;
+            }
+        };
+        for gc in 30..70 {
+            add(gc, if gc < 50 { 20 } else { 28 }, 200);
+        }
+        add(90, 14, 1);
+        for gc in 10..15 {
+            add(gc, 14, 1);
+        }
+        let windows: u32 = counts.iter().sum();
+        let histogram = CoverageByGcHistogram {
+            window_bp: WINDOW_BP,
+            gc_bins: gc_bins as u32,
+            depth_bin_width: 0.5,
+            depth_bins: depth_bins as u32,
+            windows_folded: u64::from(windows),
+            windows_under_the_floor: 0,
+            depth_summed: 150_000,
+            depth_rises: 1_000,
+            counts,
+        };
+        OneCopyDepth::fit(&SampleHistogram::Fitted(histogram)).expect("one peak")
+    }
+
+    /// **One copy's depth is the one the windows of the same GC content have**, and a GC content that
+    /// only one window has does not set its own: 14 reads there are fewer than one copy's.
+    #[test]
+    fn one_copys_depth_follows_gc_where_enough_windows_tell() {
+        let depth = a_sample_whose_depth_follows_gc();
+        for (gc, reads) in [(0.4, 20.0), (0.6, 28.0)] {
+            let copies = depth.relative(gc, reads);
+            assert!((copies - 1.0).abs() < 0.03, "{copies} at {gc}");
+        }
+        let rare = depth.relative(0.905, 14.0);
+        assert!(rare < 0.9, "{rare}");
+        // A GC content is as well known as the windows beside it make it.
+        let beside_others = depth.relative(0.125, 14.0);
+        assert!(beside_others > 0.9, "{beside_others}");
+    }
+
+    /// **How far one-copy windows are from one copy is measured in their own standard deviations**, so
+    /// its square is near 1 on average, though with few reads no window shows less than one.
+    #[test]
+    fn deviations_of_one_copy_windows_are_standard() {
+        for reads in [0.3, 1.0] {
+            let (windows, histogram) = windows_of_random_reads(reads);
+            let fitted = OneCopyDepth::fit(&histogram).expect("one peak");
+            let covered = fitted.covered_by_chance;
+            let square = windows
+                .iter()
+                .map(|&depth| {
+                    let off = fitted.deviation(fitted.relative(0.4, depth), covered);
+                    off * off
+                })
+                .sum::<f64>()
+                / windows.len() as f64;
+            assert!((0.7..1.4).contains(&square), "{square} at {reads}");
+        }
+    }
+
+    /// **A window half of whose bases cannot have reads says less of the number of copies** than a whole
+    /// one at the same depth.
+    #[test]
+    fn a_window_partly_without_reads_says_less() {
+        let depth = OneCopyDepth::for_tests(5.0, 0.05);
+        let for_three = |covered: f64| {
+            let fit = depth.fit_of(1.5, covered, &SCATTER, None);
+            fit.alone[THREE] / fit.alone[ONE_COPY_DEPTH]
+        };
+        let (half, whole) = (
+            for_three(0.5 * f64::from(WINDOW_BP)),
+            for_three(f64::from(WINDOW_BP)),
+        );
+        assert!(half > 1.0 && half < 0.5 * whole, "{half} {whole}");
+    }
+
+    /// **A window without depth says that the sample has no copy there only if others have depth there.**
+    #[test]
+    fn an_empty_window_speaks_for_a_missing_copy_only_where_others_have_depth() {
+        let depth = OneCopyDepth::for_tests(20.0, 0.15);
+        let missing =
+            |place_is_empty: f64| depth.of_an_empty_window(place_is_empty).1[NONE_HERE_DEPTH];
+        assert!(missing(0.0) > 100.0, "{}", missing(0.0));
+        assert_eq!(missing(1.0), 1.0);
+    }
+
+    /// **Low depth is no sign that the sample has no copy here**: a copy too different for most of its
+    /// reads to be placed looks the same.
+    #[test]
+    fn a_window_of_low_depth_is_not_likelier_a_missing_copy() {
+        let depth = OneCopyDepth::for_tests(20.0, 0.15);
+        for relative in [0.1, 0.3, 0.5, 0.8] {
+            let fit = depth.fit_of(relative, f64::from(WINDOW_BP), &SCATTER, None);
+            let missing = fit.alone[NONE_HERE_DEPTH] / fit.alone[ONE_COPY_DEPTH];
+            assert!(missing <= 1.0, "{missing} at {relative}");
+        }
+    }
+
+    /// **A collapsed repeat of hundreds of copies is judged as the deepest window the model has**, so
+    /// that it speaks for no number of copies against another by more than that one does.
+    #[test]
+    fn a_collapsed_repeat_is_judged_as_the_deepest_window() {
+        let depth = OneCopyDepth::for_tests(20.0, 0.15);
+        let at = |relative: f64| depth.fit_of(relative, f64::from(WINDOW_BP), &SCATTER, None);
+        assert_eq!(at(500.0), at(DEFAULT_MAX_RELATIVE_COPY_NUMBER));
+    }
+
+    /// **A window is expected off by a part of what the one before is**, a third here: after one that is
+    /// 2 deviations deeper than one copy, one 0.7 deeper is what one copy gives, more than after a window
+    /// at exactly one copy's depth.
+    #[test]
+    fn a_window_follows_a_part_of_the_one_before() {
+        let depth = OneCopyDepth::for_tests(20.0, 0.15);
+        let window = f64::from(WINDOW_BP);
+        let relative = (100..150)
+            .map(|hundredths| f64::from(hundredths) / 100.0)
+            .find(|&relative| depth.deviation(relative, window) > 0.7)
+            .expect("the deviation grows with the depth");
+        // The row of a patch stands for the other window before.
+        let mut before: FromEachDepth = [0.0; DEPTHS];
+        before[ONE_COPY_DEPTH] = 2.0;
+        let fit = depth.fit_of(relative, window, &SCATTER, Some(&before));
+        let even_over_deep = fit.by_move[PATCH_DEPTH][ONE_COPY_DEPTH];
+        assert!(even_over_deep < 0.9, "{even_over_deep}");
+    }
+
+    /// **A window whose depth is nobody's leads to none as far off**: 3 standard deviations at most.
+    #[test]
+    fn a_window_far_from_every_depth_leads_no_further_than_three_deviations() {
+        let depth = OneCopyDepth::for_tests(20.0, 0.05);
+        let fit = depth.fit_of(4.0, f64::from(WINDOW_BP), &SCATTER, None);
+        assert_eq!(fit.from_each[ONE_COPY_DEPTH], 3.0);
+    }
+
+    /// **A patch can have one copy's depth**, having lost as many of its own reads as it gets: a window at
+    /// that depth says little against it.
+    #[test]
+    fn a_window_at_one_copys_depth_says_little_against_a_patch() {
+        let depth = OneCopyDepth::for_tests(30.0, 0.05);
+        let fit = depth.fit_of(1.0, f64::from(WINDOW_BP), &SCATTER, None);
+        let patch = fit.alone[PATCH_DEPTH] / fit.alone[ONE_COPY_DEPTH];
+        assert!(patch >= 0.5, "{patch}");
+    }
+
+    /// **After a window of low depth a patch expects low depth**, as one copy does.
+    #[test]
+    fn a_patch_follows_a_window_of_low_depth() {
+        let depth = OneCopyDepth::for_tests(20.0, 0.15);
+        let fit = depth.fit_of(0.7, f64::from(WINDOW_BP), &SCATTER, None);
+        assert!(fit.from_each[PATCH_DEPTH] < -1.0, "{:?}", fit.from_each);
+    }
 }

@@ -2,16 +2,18 @@
 //! (`doc/devel/ng/impl_plan/read_stray_floor_in_census.md` §4; `read_stray.md` §3.3, §5.2).
 //!
 //! A sample of 15 reads a position or more is **deep**: its table is learned from its own reads.
-//! Each of its psps' censuses keeps, per read group, a bounded sample of the two-allele SNP sites
-//! the fit reads. Here each deep read group is fitted from that sample
-//! ([`fit_own_reads`] then [`table_of`]), and its foreign share is read off its floor and the
+//! Each of its psps' censuses keeps a bounded sample of the two-allele SNP sites the fit reads, with
+//! each read group's reads at them. Here each deep sample is fitted from those sites
+//! ([`fit_own_reads`] then [`table_of`]): **a site's genotype is decided from all the sample's reads,
+//! and each read group counts its own misplaced reads under it** (2027-01-02;
+//! `doc/devel/reports/reviews/lanes_fix_2027-01.md`). Each read group's foreign share is read off its floor and the
 //! sample's `E[1 − p]`, which the joint fit measured from the census positions
 //! ([`ReferenceInForeign`]). The answer is one `[misplacement]` row a deep read group, marked
 //! `fitted_by = "estimate_parameters"`. Shallow samples get no row: their tables need the other
 //! samples' genotypes, which only the first pass over the psps has, later in the command
 //! (`inbreeding_segments.rs`).
 //!
-//! **Before a read group is fitted, its census sites go through the first pass's last test**
+//! **Before a sample is fitted, its census sites go through the first pass's last test**
 //! ([`CensusSiteScorer`]): a site is kept where the sample, scored alone under this run's fitted
 //! calibration, contamination and prior seed, carries half a copy of the alternative or more.
 //! `generate-psps` cannot apply it, and without it the census keeps sites whose alternative reads
@@ -22,7 +24,7 @@ use std::collections::BTreeMap;
 use rayon::prelude::*;
 
 use crate::calling::FrozenParameters;
-use crate::calling::census_site_copies::{CensusSite, CensusSiteScorer, typical_read_error};
+use crate::calling::census_site_copies::{CensusSiteScorer, ReadGroupAtSites, typical_read_errors};
 use crate::calling::parameters_file::{
     FITTED_BY_ESTIMATE_PARAMETERS, FLOOR_NOT_CREDIBLE, Misplacement, MisplacementClassRow,
     MisplacementReadGroupRow,
@@ -33,15 +35,17 @@ use crate::parameter_estimation::joint::fit::JointFit;
 use crate::parameter_estimation::joint::reference_in_foreign::ReferenceInForeign;
 use crate::parameter_estimation::misplacement_table::{
     FitSite, FloorDoubt, MIN_CLASS_READS, MIN_MEAN_DEPTH_FOR_OWN_READS, MapqSpan, ReadGroupFit,
-    SampleRoute, SampledSites, SitePrior, fit_own_reads, foreign_share, table_of,
+    ReadGroupToFit, SampleRoute, SampledSites, fit_own_reads, foreign_share, sites_of_a_sample,
+    table_of,
 };
 use crate::read::read_class::ReadGroupShape;
 use crate::run::{OpenPspCohort, SampleMisplacementShape};
 use crate::types::ReadGroupId;
 
-/// **At most this many deep samples' sites are decoded at once.** One read group's sites take
-/// up to about 30 MB decoded and laid out for the fit (plan §3.5), so a band of eight
-/// single-library samples holds about a quarter of a gigabyte.
+/// **At most this many deep samples' sites are decoded at once.** One sample's sites take up to
+/// about 30 MB decoded and laid out for the fit in one read group (plan §3.5), so a band of eight
+/// single-library samples holds about a quarter of a gigabyte. A sample in many read groups has the
+/// same number of sites, with at most one entry for each read at them.
 const SAMPLES_A_BAND: usize = 8;
 
 /// **Which samples are deep**, one flag a sample in the cohort's order: what the joint fit is told
@@ -56,8 +60,6 @@ pub(super) fn deep_samples(shapes: &[SampleMisplacementShape]) -> Vec<bool> {
 /// **One deep read group, as the fit and the file need it.**
 struct DeepReadGroup {
     sample: usize,
-    /// Its run-wide id: what the census and the run's parameters key it by.
-    id: ReadGroupId,
     /// Its index in its psp header: what the file names it by.
     header_index: u32,
     shape: ReadGroupShape,
@@ -71,9 +73,11 @@ struct DeepReadGroup {
 struct Fitted {
     at: usize,
     fit: ReadGroupFit,
-    /// The sites the census's sample stands for: each kept site times its weight.
+    /// The sites the census's sample stands for, where this read group has reads: each kept site
+    /// times its weight.
     sites: u64,
-    /// The census sites offered, and those the first pass's test kept.
+    /// The census sites where this read group has reads, and those of them the first pass's test
+    /// kept.
     offered: usize,
     kept: usize,
 }
@@ -134,7 +138,6 @@ pub(super) fn section_from_the_census(
             slot_of.insert(*id, read_groups.len());
             read_groups.push(DeepReadGroup {
                 sample: s,
-                id: *id,
                 header_index: header_index as u32,
                 shape: shapes[s].read_groups[header_index].1,
                 mapqs: shapes[s].mapqs_of(header_index),
@@ -147,72 +150,31 @@ pub(super) fn section_from_the_census(
         }
     }
 
-    // Each deep sample's read groups, for its scorer.
-    let mut groups_of: BTreeMap<usize, Vec<ReadGroupId>> = BTreeMap::new();
-    for group in &read_groups {
-        groups_of.entry(group.sample).or_default().push(group.id);
-    }
-
-    // **The fits, a band of consecutive deep samples at a time**, every read group of the band in
-    // parallel; each read group's census sites first go through the first pass's test.
+    // **The fits, a band of consecutive deep samples at a time**, every sample of the band in
+    // parallel; each sample's census sites first go through the first pass's test.
     let mut fitted: Vec<Fitted> = Vec::new();
     for band in bands_of(&deep, SAMPLES_A_BAND) {
         let start = band.start;
         let of_band = evidence.with_misplacement_sites(band, |samples| {
-            let work: Vec<(usize, &SampledSites)> = samples
-                .iter()
+            samples
+                .par_iter()
                 .enumerate()
-                .filter(|(offset, _)| shapes[start + offset].route == SampleRoute::OwnReads)
-                .flat_map(|(_, groups)| groups.iter())
-                .map(|(id, sites)| (slot_of[id], *sites))
-                .collect();
-            work.into_par_iter()
-                .map(|(at, sampled)| {
-                    let group = &read_groups[at];
-                    let offered = sampled.fit_sites();
-                    let offered_count = offered.len();
-                    let mut scorer = CensusSiteScorer::new(parameters, &groups_of[&group.sample]);
-                    let typical_error =
-                        typical_read_error(offered.iter().map(|site| site.reads.as_slice()));
-                    let mut kept_at: Vec<usize> = Vec::new();
-                    let sites: Vec<FitSite> = offered
-                        .into_iter()
-                        .enumerate()
-                        .filter(|(_, site)| {
-                            scorer.carries_the_alternative(
-                                group.id,
-                                CensusSite {
-                                    reads: &site.reads,
-                                    mapqs: group.mapqs,
-                                    typical_error,
-                                },
-                            )
-                        })
-                        .map(|(index, site)| {
-                            kept_at.push(index);
-                            site
-                        })
-                        .collect();
-                    dump_kept_sites(group.header_index, &kept_at, &sites);
-                    dump_fit_sites(&sites);
-                    let stands_for: f64 = sites.iter().map(|site| site.weight).sum();
-                    Fitted {
-                        at,
-                        fit: fit_own_reads(
-                            &sites,
-                            group.mapqs,
-                            group.shape.paired,
-                            reference_in_foreign_of(group.sample, &fit.reference_in_foreign)
-                                .expected,
-                        ),
-                        sites: stands_for.round() as u64,
-                        offered: offered_count,
-                        kept: sites.len(),
-                    }
+                .filter(|(offset, groups)| {
+                    shapes[start + offset].route == SampleRoute::OwnReads && !groups.is_empty()
                 })
-                .collect::<Vec<Fitted>>()
-        })?;
-        let mut of_band = of_band;
+                .map(|(offset, sampled)| {
+                    fit_sample(
+                        start + offset,
+                        sampled,
+                        &slot_of,
+                        &read_groups,
+                        parameters,
+                        &fit.reference_in_foreign,
+                    )
+                })
+                .collect::<Result<Vec<Vec<Fitted>>, CensusError>>()
+        })??;
+        let mut of_band: Vec<Fitted> = of_band.into_iter().flatten().collect();
         of_band.sort_by_key(|one| (read_groups[one.at].sample, read_groups[one.at].header_index));
         for one in &of_band {
             let group = &read_groups[one.at];
@@ -265,6 +227,66 @@ pub(super) fn section_from_the_census(
         fitted,
         &fit.reference_in_foreign,
     )))
+}
+
+/// **Fit one deep sample**: put its read groups' reads together at each of its sites, drop the sites
+/// where the sample does not carry the alternative, and fit every read group's rates at the rest.
+/// `sampled` is each read group's reads at the sample's sites, as the census lends them.
+///
+/// # Errors
+///
+/// [`CensusError::Malformed`] where the read groups do not keep the same sites.
+fn fit_sample(
+    sample: usize,
+    sampled: &[(ReadGroupId, &SampledSites)],
+    slot_of: &BTreeMap<ReadGroupId, usize>,
+    read_groups: &[DeepReadGroup],
+    parameters: &FrozenParameters<'_>,
+    reference_in_foreign: &[ReferenceInForeign],
+) -> Result<Vec<Fitted>, CensusError> {
+    let ids: Vec<ReadGroupId> = sampled.iter().map(|(id, _)| *id).collect();
+    let of_each: Vec<&SampledSites> = sampled.iter().map(|(_, sites)| *sites).collect();
+    let mut sites = sites_of_a_sample(&of_each).ok_or(CensusError::Malformed)?;
+    let groups: Vec<&DeepReadGroup> = ids.iter().map(|id| &read_groups[slot_of[id]]).collect();
+
+    let at_sites: Vec<ReadGroupAtSites> = groups
+        .iter()
+        .zip(typical_read_errors(&sites, groups.len()))
+        .map(|(group, typical_error)| ReadGroupAtSites {
+            mapqs: group.mapqs,
+            typical_error,
+        })
+        .collect();
+    let mut scorer = CensusSiteScorer::new(parameters, &ids);
+    sites.retain(|site| scorer.carries_the_alternative(site, &at_sites));
+
+    let to_fit: Vec<ReadGroupToFit> = groups
+        .iter()
+        .map(|group| ReadGroupToFit {
+            mapqs: group.mapqs,
+            paired: group.shape.paired,
+        })
+        .collect();
+    let expected = reference_in_foreign_of(sample, reference_in_foreign).expected;
+    Ok(fit_own_reads(&sites, &to_fit, expected)
+        .into_iter()
+        .enumerate()
+        .map(|(group, fit)| {
+            let with_its_reads = || {
+                sites
+                    .iter()
+                    .filter(move |site| site.reads.iter().any(|(of, _)| *of == group))
+            };
+            let stands_for: f64 = with_its_reads().map(|site: &FitSite| site.weight).sum();
+            Fitted {
+                at: slot_of[&ids[group]],
+                fit,
+                sites: stands_for.round() as u64,
+                offered: of_each[group].len(),
+                kept: with_its_reads().count(),
+            }
+        })
+        .collect())
 }
 
 /// A sample's `E[1 − p]`, or the stated value where the joint fit measured none.
@@ -424,90 +446,6 @@ pub(super) fn lines_for_what_was_not_fitted(
         .collect()
 }
 
-/// **Research aid, not a feature**: with `PVC_MISPLACEMENT_DUMP=<path>` set, each deep read
-/// group's fit sites are appended to that file as TSV (site, weight, prior, class, reference
-/// reads, alternative reads, base error), one line a class at a site, so fit variants can be tried
-/// outside the caller. Unset, nothing is written. A write that fails is reported and ignored.
-/// The only writer: the deep read groups are fitted here and nowhere else.
-fn dump_fit_sites(sites: &[FitSite]) {
-    use std::io::Write as _;
-    let Some(path) = std::env::var_os("PVC_MISPLACEMENT_DUMP") else {
-        return;
-    };
-    let written = (|| -> std::io::Result<()> {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
-        let mut out = std::io::BufWriter::new(file);
-        for (at, site) in sites.iter().enumerate() {
-            let prior = match site.prior {
-                SitePrior::Shared => "shared".to_owned(),
-                SitePrior::Settled([rr, ra, aa]) => format!("{rr},{ra},{aa}"),
-            };
-            for r in &site.reads {
-                writeln!(
-                    out,
-                    "{at}\t{}\t{prior}\t{}\t{}\t{}\t{:e}",
-                    site.weight, r.class, r.reference, r.alternative, r.error
-                )?;
-            }
-        }
-        out.flush()
-    })();
-    if let Err(error) = written {
-        tracing::warn!("PVC_MISPLACEMENT_DUMP: {error}");
-    }
-}
-
-/// **Research aid, not a feature**: with `PVC_MISPLACEMENT_KEPT_SITES=<path>` set, every census
-/// site a deep read group keeps after the first pass's test ([`CensusSiteScorer`]) is appended to
-/// that file, one line a read class, in the columns of `generate-psps`'s `PVC_MISPLACEMENT_SITES`
-/// (`run::misplacement_sites`): contig, position, read group (its index in its psp header, which
-/// is the walk's own id), class, reference reads, alternative reads, base error.
-///
-/// **The census keeps no position**, so the contig column is `.` and the position column holds
-/// the site's index among the read group's census sites (both tiers, top-MAPQ tier first, each in
-/// genome order); the indices the test dropped are missing. A read group's lines are written
-/// together; read groups fitted in parallel share the file. Unset, nothing is written. A write
-/// that fails is reported and ignored.
-fn dump_kept_sites(read_group: u32, kept_at: &[usize], sites: &[FitSite]) {
-    use std::io::Write as _;
-    use std::sync::{Mutex, OnceLock};
-    static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
-    let file = FILE.get_or_init(|| {
-        let path = std::env::var_os("PVC_MISPLACEMENT_KEPT_SITES")?;
-        match std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
-            Ok(file) => Some(Mutex::new(file)),
-            Err(error) => {
-                tracing::warn!("PVC_MISPLACEMENT_KEPT_SITES: {error}");
-                None
-            }
-        }
-    });
-    let Some(file) = file else {
-        return;
-    };
-    let mut text = String::new();
-    for (index, site) in kept_at.iter().zip(sites) {
-        for r in &site.reads {
-            text.push_str(&format!(
-                ".\t{index}\t{read_group}\t{}\t{}\t{}\t{:e}\n",
-                r.class, r.reference, r.alternative, r.error
-            ));
-        }
-    }
-    if let Ok(mut file) = file.lock()
-        && let Err(error) = file.write_all(text.as_bytes())
-    {
-        tracing::warn!("PVC_MISPLACEMENT_KEPT_SITES: {error}");
-    }
-}
-
 /// `samples` (ascending) cut into runs of consecutive indices, each at most `most` long.
 fn bands_of(samples: &[usize], most: usize) -> Vec<std::ops::Range<usize>> {
     let mut out: Vec<std::ops::Range<usize>> = Vec::new();
@@ -542,18 +480,19 @@ mod tests {
     fn rows_are_in_sample_then_header_order_with_the_samples_e_one_minus_p() {
         use crate::parameter_estimation::misplacement_table::{
             ClassReads, FitSite, IN_PLACE, SitePrior, TOP_MAPQ_PART, class_index,
+            fit_one_read_group, in_one_read_group,
         };
         let top = class_index(TOP_MAPQ_PART, IN_PLACE);
         // 2,000 alternative-homozygous sites, one reference read in a hundred at the top class.
         let sites: Vec<FitSite> = (0..2_000)
             .map(|site| FitSite {
                 prior: SitePrior::Shared,
-                reads: vec![ClassReads {
+                reads: in_one_read_group(vec![ClassReads {
                     class: top,
                     reference: u32::from(site % 10 == 0),
                     alternative: 10 - u32::from(site % 10 == 0),
                     error: 1e-3,
-                }],
+                }]),
                 weight: 1.0,
             })
             .collect();
@@ -565,7 +504,6 @@ mod tests {
         };
         let group = |sample, header_index| DeepReadGroup {
             sample,
-            id: ReadGroupId(header_index),
             header_index,
             shape,
             mapqs: MapqSpan::up_to(shape.top_mapq),
@@ -575,7 +513,7 @@ mod tests {
         let fitted = (0..3)
             .map(|at| Fitted {
                 at,
-                fit: fit_own_reads(&sites, MapqSpan::up_to(60), true, 1.0 / 3.0),
+                fit: fit_one_read_group(&sites, MapqSpan::up_to(60), true, 1.0 / 3.0),
                 sites: 2_000,
                 offered: 2_000,
                 kept: 2_000,
@@ -631,7 +569,8 @@ mod tests {
     #[test]
     fn a_floor_that_is_not_believed_leaves_a_marked_row_and_is_not_lent() {
         use crate::parameter_estimation::misplacement_table::{
-            ClassReads, IN_PLACE, PLACEMENTS, TOP_MAPQ_PART, class_index,
+            ClassReads, IN_PLACE, PLACEMENTS, SitePrior, TOP_MAPQ_PART, class_index,
+            fit_one_read_group, in_one_read_group,
         };
         let top = class_index(TOP_MAPQ_PART, IN_PLACE);
         let low = 3 * PLACEMENTS + IN_PLACE;
@@ -645,16 +584,17 @@ mod tests {
             (0..2_000)
                 .map(|site| FitSite {
                     prior: SitePrior::Shared,
-                    reads: if site < of_low {
+                    reads: in_one_read_group(if site < of_low {
                         vec![all_alternative(low), all_alternative(top)]
                     } else {
                         vec![all_alternative(top)]
-                    },
+                    }),
                     weight: 1.0,
                 })
                 .collect()
         };
-        let fit_of = |of_low| fit_own_reads(&sites(of_low), MapqSpan::up_to(60), true, 1.0 / 3.0);
+        let fit_of =
+            |of_low| fit_one_read_group(&sites(of_low), MapqSpan::up_to(60), true, 1.0 / 3.0);
         let section_with = |floor_of_the_first: Option<f64>| {
             let mut first = fit_of(1_000);
             if let Some(rate) = floor_of_the_first {
@@ -664,7 +604,6 @@ mod tests {
             }
             let group = |header_index| DeepReadGroup {
                 sample: 0,
-                id: ReadGroupId(header_index),
                 header_index,
                 shape: ReadGroupShape {
                     top_mapq: 60,

@@ -121,8 +121,6 @@ fn args_over(cohort: &AVaryingCohort, psps: &Path, output: PathBuf) -> EstimateP
         log: None,
         ploidy: 2,
         inbreeding: None,
-        str_param_estimates_at_once: None,
-        skip_contamination: false,
         sequencing_batches: None,
         start_from: None,
         segments: None,
@@ -146,54 +144,7 @@ fn the_subcommand_is_spelled_estimate_parameters() {
     );
 }
 
-/// **`--str-param-estimates-at-once` is refused, saying it was removed and why**, whatever value
-/// it is given, and before anything is read.
-///
-/// It chose how many per-stratum likelihood tables the earlier repeat-tract fit held at once; the
-/// penalised fit holds one class's table at a time, whatever the thread count. A script that still passes it must learn that, rather than be told
-/// the option does not exist or have it silently ignored. It is hidden from `--help`.
-#[test]
-fn the_removed_strata_at_once_option_is_refused_saying_why() {
-    for value in ["1", "4", "0"] {
-        let mut asked = a_shortest_run();
-        asked.extend(["--str-param-estimates-at-once", value]);
-        let args = args_of(&asked);
-        assert_eq!(args.str_param_estimates_at_once.as_deref(), Some(value));
-
-        // **Before anything is read**: none of `ref.fa`, `zeta.psp` exists, so any other step
-        // would fail with another error.
-        let error = fit_and_assemble(&args).expect_err("the removed option is refused");
-        assert!(
-            matches!(error, EstimateParametersCliError::RemovedOption { .. }),
-            "{error:?}"
-        );
-        let said = error.to_string();
-        assert!(
-            said.starts_with("--str-param-estimates-at-once was removed: "),
-            "it names the option and says it was removed: {said}"
-        );
-        assert!(
-            said.contains("holds one class's table of read counts at a time"),
-            "and says why: {said}"
-        );
-        assert!(
-            said.ends_with("run again without it"),
-            "and what to do: {said}"
-        );
-    }
-
-    assert_eq!(args_of(&a_shortest_run()).str_param_estimates_at_once, None);
-    let help = Cli::try_parse_from(["pvc", SUBCOMMAND, "--help"])
-        .expect_err("--help exits")
-        .to_string();
-    assert!(
-        !help.contains("str-param-estimates-at-once"),
-        "the removed option is not offered: {help}"
-    );
-}
-
-/// **Contamination is off unless `--sequencing-batches` is given**, and the removed
-/// `--skip-contamination` is refused saying why, before anything is read.
+/// **Contamination is off unless `--sequencing-batches` is given.**
 #[test]
 fn contamination_is_estimated_only_for_declared_sequencing_batches() {
     let diploid = Ploidy::try_new(2).expect("two is a ploidy");
@@ -217,20 +168,9 @@ fn contamination_is_estimated_only_for_declared_sequencing_batches() {
         "the declared batches reach the fit"
     );
 
-    let mut skipping = a_shortest_run();
-    skipping.push("--skip-contamination");
-    let said = fit_and_assemble(&args_of(&skipping))
-        .expect_err("the removed option is refused")
-        .to_string();
-    assert!(
-        said.starts_with("--skip-contamination was removed: ")
-            && said.contains("--sequencing-batches"),
-        "{said}"
-    );
     let help = Cli::try_parse_from(["pvc", SUBCOMMAND, "--help"])
         .expect_err("--help exits")
         .to_string();
-    assert!(!help.contains("skip-contamination"), "{help}");
     assert!(help.contains("--sequencing-batches"), "{help}");
 }
 
@@ -1215,15 +1155,18 @@ fn a_deep_samples_read_groups_get_rows_and_a_shallow_samples_none() {
         assert!(row.expected_reference_in_foreign.is_some());
         assert!(row.reference_in_foreign_positions.is_some());
     }
-    // **The census sites go through the first pass's site test one read group at a time** (plan
-    // §5.11). The fixture gives every alternative read of `one`'s heterozygous site to
-    // `rg-one-a` and every reference read to `rg-one-b`, so `rg-one-a` keeps the site and
-    // `rg-one-b`, which shows no alternative read there, loses it.
-    assert!(section.read_groups[0].sites > 0, "rg-one-a keeps the site");
-    assert_eq!(
-        section.read_groups[1].sites, 0,
-        "rg-one-b, scored alone, loses it"
-    );
+    // **The census sites go through the site test on the reads of the whole sample**
+    // (`read_stray.md` §3.3, amendment of 2027-01-02). The fixture gives every alternative read of
+    // `one`'s heterozygous site to `rg-one-a` and every reference read to `rg-one-b`. Scored one
+    // read group at a time, `rg-one-b` shows no alternative read there and lost the site, which
+    // left `rg-one-a` the same site with nothing but alternative reads, an alternative homozygote.
+    for row in &section.read_groups {
+        assert!(
+            row.sites > 0,
+            "read group {} keeps the sample's site",
+            row.read_group
+        );
+    }
     file.validate().expect("a calling run's reader accepts it");
 }
 

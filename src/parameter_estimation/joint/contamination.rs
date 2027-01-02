@@ -2576,7 +2576,6 @@ mod tests {
                         &format!("s{s:02}"),
                         (0..libraries.len()).map(|k| read_group_of(s, k, libraries.len())),
                     ),
-                    BTreeMap::new(),
                     held,
                 )
             })
@@ -2746,32 +2745,6 @@ mod tests {
                 worst_clean < 0.01,
                 "batches of {k}: a clean sample came back at {worst_clean}"
             );
-        }
-    }
-
-    /// The review's table, rerun: the spiked sample's fraction and the clean samples' median and
-    /// largest, for batches of 2, 3, 5, 10 and everyone, at 2, 3, 8 and 15 reads a position.
-    /// Prints only; takes about a minute. `cargo test --lib small_batch_table -- --ignored
-    /// --nocapture`.
-    #[test]
-    #[ignore = "a measurement, not a check"]
-    fn small_batch_table() {
-        for depth in [2.0, 3.0, 8.0, 15.0] {
-            let panel = small_batch_panel(depth);
-            for k in [2_usize, 3, 5, 10, 40] {
-                let alpha = fitted_in_batches_of(&panel, k);
-                let mut clean: Vec<f64> =
-                    alpha[2..].iter().copied().filter(|a| !a.is_nan()).collect();
-                clean.sort_by(f64::total_cmp);
-                let above = clean.iter().filter(|&&a| a > 0.01).count();
-                eprintln!(
-                    "| {depth} | {k} | {:.4} | {:.4} / {:.4} | {above} of {} |",
-                    alpha[0],
-                    clean[clean.len() / 2],
-                    clean[clean.len() - 1],
-                    clean.len()
-                );
-            }
         }
     }
 

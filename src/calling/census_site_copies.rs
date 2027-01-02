@@ -1,7 +1,7 @@
 //! **Whether a census site would have reached the misplacement fit through the first pass**
 //! (`doc/devel/ng/impl_plan/read_stray_floor_in_census.md` §5.11).
 //!
-//! `generate-psps` keeps each deep read group's two-allele SNP sites in its census
+//! `generate-psps` keeps each sample's two-allele SNP sites in its census
 //! (`run::misplacement_sites`) without the first pass's last test: that the frequency loop puts
 //! half a copy of the alternative or more at the site
 //! ([`carries_the_alternative`](crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods::carries_the_alternative)).
@@ -9,7 +9,7 @@
 //! contamination. Without it the census keeps sites whose alternative reads are sequencing
 //! errors: on HG002 30x chr20, 233,456 sites against the first pass's 105,452, such as 20
 //! reference reads and 3 alternative ones. `estimate-parameters` applies the test here, once those
-//! numbers are fitted, before each deep read group's table is fitted.
+//! numbers are fitted, before each deep sample's tables are fitted.
 //!
 //! # How a site is scored
 //!
@@ -32,7 +32,7 @@
 //!   as better than they are: 15 reads at Q35 and 5 at Q10 become 20 reads at Q16, and the site
 //!   is kept where calling drops it. So the mean is split back
 //!   ([`split_class_error`]): **the reference reads are put at the read group's typical error**
-//!   ([`typical_read_error`]), or at the class's mean where that is lower, and **the alternative
+//!   ([`typical_read_errors`]), or at the class's mean where that is lower, and **the alternative
 //!   reads take the rest of the mean**. Where the reference reads are the ones of low quality,
 //!   the split charges their error to the alternative reads instead and lowers the copies. With
 //!   several alternative reads that does not take a real site under half a copy: a heterozygote
@@ -44,11 +44,13 @@
 //!   between them (`mapping_contrast`) only sees differences between classes.
 //! - **No per-read misplacement weight.** The psp's `ln(1 − d)` sums are not in the census, so
 //!   every read counts as placed here by its unseen copy (`d = 0`).
-//! - **One read group at a time.** The census keeps each read group's sites apart and without
-//!   their positions, so a sample with two libraries is scored on each library's reads alone,
-//!   where the first pass scored the sample's reads together. A site where one library shows
-//!   only reference reads is dropped from that library's sites even when the other library shows
-//!   the alternative.
+//!
+//! **The sample's read groups are scored together**, each at its own calibration and contamination,
+//! as the first pass scores them. Until 2027-01-02 each was scored on its own reads, since the
+//! census kept them apart without a position, and a site where one read group happened to show only
+//! the reference was dropped from that read group's sites: what was left of its heterozygotes looked
+//! like homozygotes with misplaced reads
+//! (`doc/devel/reports/reviews/sample_over_several_read_groups_2027-01-02.md` §4).
 //!
 //! # What it cannot see: the cohort
 //!
@@ -63,7 +65,7 @@ use std::collections::BTreeMap;
 
 use crate::calling::genotype_prior::SpectrumSeed;
 use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
-use crate::calling::inference::RunnableCallingLoopConfig;
+use crate::calling::inference::CallingLoopConfig;
 use crate::calling::inference::summarise_condition::two_allele_site_likelihoods;
 use crate::calling::likelihood::{GenericObservation, GenericSampleEvidence};
 use crate::calling::read_stray::ReadStrayParameters;
@@ -76,38 +78,46 @@ use crate::locus_generation::LocusKind;
 use crate::parameter_estimation::joint::sequencing_batches::SequencingBatches;
 use crate::parameter_estimation::joint::stratum_fits::StratumFits;
 use crate::parameter_estimation::misplacement_table::{
-    ClassReads, MapqSpan, mapq_part_of, middle_mapq,
+    ClassReads, FitSite, MapqSpan, mapq_part_of, middle_mapq,
 };
 use crate::read::read_class::{self, ReadClassCode, ReadClassSplit};
 use crate::types::{AlleleId, ContigId, GenomeRegion, InbreedingF, Ploidy, Position, ReadGroupId};
 
-/// **The read group's typical base error, for the reference reads of a site** ([`split_class_error`]):
-/// the median class error at the sites where four reads in five or more show the alternative,
-/// which are homozygous for it and whose reads are not mostly sequencing errors; over every site
-/// where there is no such site; one in a thousand where there is no site at all.
+/// **Each read group's typical base error, for its reference reads at a site** ([`split_class_error`]),
+/// one a read group of the sample: the median of its class errors at the sites where four of the
+/// sample's reads in five or more show the alternative, which are homozygous for it and whose reads
+/// are not mostly sequencing errors; over every site where it has reads at no such site; one in a
+/// thousand where it has reads at no site at all.
 #[must_use]
-pub fn typical_read_error<'a>(sites: impl IntoIterator<Item = &'a [ClassReads]>) -> f64 {
-    let mut homozygous: Vec<f64> = Vec::new();
-    let mut every: Vec<f64> = Vec::new();
-    for reads in sites {
-        let alternative: u32 = reads.iter().map(|r| r.alternative).sum();
-        let total: u32 = reads.iter().map(|r| r.reference + r.alternative).sum();
-        let errors = reads.iter().map(|r| r.error);
-        if 5 * alternative >= 4 * total {
-            homozygous.extend(errors.clone());
+pub fn typical_read_errors(sites: &[FitSite], read_groups: usize) -> Vec<f64> {
+    let mut homozygous: Vec<Vec<f64>> = vec![Vec::new(); read_groups];
+    let mut every: Vec<Vec<f64>> = vec![Vec::new(); read_groups];
+    for site in sites {
+        let (reference, alternative) = site.reads_by_allele();
+        let is_homozygous = 5 * alternative >= 4 * (reference + alternative);
+        for (group, reads) in &site.reads {
+            if is_homozygous {
+                homozygous[*group].push(reads.error);
+            }
+            every[*group].push(reads.error);
         }
-        every.extend(errors);
     }
-    let of = if homozygous.is_empty() {
-        &mut every
-    } else {
-        &mut homozygous
-    };
-    if of.is_empty() {
-        return 1e-3;
-    }
-    let middle = of.len() / 2;
-    *of.select_nth_unstable_by(middle, f64::total_cmp).1
+    homozygous
+        .iter_mut()
+        .zip(&mut every)
+        .map(|(homozygous, every)| {
+            let of = if homozygous.is_empty() {
+                every
+            } else {
+                homozygous
+            };
+            if of.is_empty() {
+                return 1e-3;
+            }
+            let middle = of.len() / 2;
+            *of.select_nth_unstable_by(middle, f64::total_cmp).1
+        })
+        .collect()
 }
 
 /// **A class's mean error split between its reference and alternative reads**, `(reference,
@@ -128,7 +138,7 @@ pub fn split_class_error(class: &ClassReads, typical: f64) -> (f64, f64) {
 }
 
 /// **The first pass's site test for one deep sample's census sites.** Built once a sample from the
-/// run's fitted parameters; then each site of each of its read groups is scored on its own.
+/// run's fitted parameters; then each site is scored on the reads of all its read groups.
 pub struct CensusSiteScorer {
     /// The sample's read groups' calibrations, renumbered from zero in the order given to
     /// [`Self::new`].
@@ -139,8 +149,6 @@ pub struct CensusSiteScorer {
     /// The one sample's coefficient, `F = 0` as in the first pass.
     random_mating: [InbreedingF; 1],
     prior_seed: SpectrumSeed,
-    /// The sample's run-wide read-group ids, in the order the local numbers follow.
-    read_groups: Vec<ReadGroupId>,
     read_stray: ReadStrayParameters,
     strata: StratumFits,
     substitution: BTreeMap<
@@ -148,14 +156,15 @@ pub struct CensusSiteScorer {
         crate::parameter_estimation::Estimate<crate::types::ErrorRate>,
     >,
     alleles: CandidateAlleles,
-    config: RunnableCallingLoopConfig,
+    config: CallingLoopConfig,
     scratch: CallingScratch<()>,
     rows: Vec<SupportedAllele>,
     supported: Vec<GenericObservation>,
 }
 
 impl CensusSiteScorer {
-    /// **The scorer of one sample whose read groups are `read_groups`** (run-wide ids), under the
+    /// **The scorer of one sample whose read groups are `read_groups`** (run-wide ids, in the order
+    /// its sites number them), under the
     /// run's fitted calibration, contamination and prior seed in `parameters`. The read-stray
     /// tables are absent whatever `parameters` holds, as the first pass scored a deep sample
     /// before its table was fitted.
@@ -190,55 +199,51 @@ impl CensusSiteScorer {
             batching: SequencingBatches::all_together_over(read_groups.len(), 1),
             random_mating: [InbreedingF::try_new(0.0).expect("zero is a coefficient")],
             prior_seed: parameters.prior_seed(),
-            read_groups: read_groups.to_vec(),
             read_stray: ReadStrayParameters::absent(read_groups.len()),
             strata: StratumFits::over(&[], BTreeMap::new()),
             substitution: BTreeMap::new(),
             alleles,
-            config: RunnableCallingLoopConfig::default(),
+            config: CallingLoopConfig::default(),
             scratch: CallingScratch::default(),
             rows: Vec::new(),
             supported: Vec::new(),
         }
     }
 
-    /// **The sample's expected copies of the alternative at one site of `read_group`**: the
-    /// frequency loop's `alternative_copies` at `F = 0` over this sample alone.
-    ///
-    /// # Panics
-    ///
-    /// When `read_group` is not one of the sample's.
-    pub fn alternative_copies(&mut self, read_group: ReadGroupId, site: CensusSite<'_>) -> f64 {
-        self.site_likelihoods(read_group, site).alternative_copies
+    /// **The sample's expected copies of the alternative at one site**: the frequency loop's
+    /// `alternative_copies` at `F = 0` over this sample alone.
+    #[cfg(test)]
+    pub fn alternative_copies(&mut self, site: &FitSite, read_groups: &[ReadGroupAtSites]) -> f64 {
+        self.site_likelihoods(site, read_groups).alternative_copies
     }
 
     /// **Whether the first pass would have offered this site**:
     /// [`carries_the_alternative`](crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods::carries_the_alternative)
-    /// on the site's likelihoods ([`Self::alternative_copies`]).
+    /// on the site's likelihoods (`Self::alternative_copies`). `read_groups` is one a read group of
+    /// the sample, in the order given to [`Self::new`].
     pub fn carries_the_alternative(
         &mut self,
-        read_group: ReadGroupId,
-        site: CensusSite<'_>,
+        site: &FitSite,
+        read_groups: &[ReadGroupAtSites],
     ) -> bool {
-        self.site_likelihoods(read_group, site)
+        self.site_likelihoods(site, read_groups)
             .carries_the_alternative()
     }
 
     fn site_likelihoods(
         &mut self,
-        read_group: ReadGroupId,
-        site: CensusSite<'_>,
+        site: &FitSite,
+        read_groups: &[ReadGroupAtSites],
     ) -> crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods {
-        let local = self
-            .read_groups
-            .iter()
-            .position(|group| *group == read_group)
-            .unwrap_or_else(|| panic!("read group {read_group} is not this sample's"));
-        let local = ReadGroupId(u32::try_from(local).expect("a sample has few read groups"));
         self.rows.clear();
+        // By allele and then read group, the order calling's evidence has.
         for alternative in [false, true] {
-            if let Some(row) = row_of(site, alternative, local) {
-                self.rows.push(row);
+            for reads in site.reads.chunk_by(|(a, _), (b, _)| a == b) {
+                let group = reads[0].0;
+                let id = ReadGroupId(u32::try_from(group).expect("a sample has few read groups"));
+                if let Some(row) = row_of(reads, read_groups[group], alternative, id) {
+                    self.rows.push(row);
+                }
             }
         }
         self.supported.clear();
@@ -301,29 +306,28 @@ impl CensusSiteScorer {
     }
 }
 
-/// **One census site of one read group, as the scorer reads it.**
+/// **What the scorer reads one read group's class reads with.**
 #[derive(Debug, Clone, Copy)]
-pub struct CensusSite<'a> {
-    /// Its reads by class.
-    pub reads: &'a [ClassReads],
+pub struct ReadGroupAtSites {
     /// The mapping qualities the read group's reads span.
     pub mapqs: MapqSpan,
-    /// The read group's typical base error ([`typical_read_error`]).
+    /// The read group's typical base error ([`typical_read_errors`]).
     pub typical_error: f64,
 }
 
-/// **One allele's merge row built from a census site's class reads**: the reads of each class
-/// showing the reference (or the alternative), each at its allele's share of the class's error
-/// ([`split_class_error`]) and at its class's middle MAPQ ([`middle_mapq`]); `None` where no class
-/// has such a read.
+/// **One allele's merge row built from one read group's class reads at a census site**: the reads of
+/// each class showing the reference (or the alternative), each at its allele's share of the class's
+/// error ([`split_class_error`]) and at its class's middle MAPQ ([`middle_mapq`]); `None` where no
+/// class has such a read.
 fn row_of(
-    site: CensusSite<'_>,
+    reads: &[(usize, ClassReads)],
+    of: ReadGroupAtSites,
     alternative: bool,
     read_group: ReadGroupId,
 ) -> Option<SupportedAllele> {
     let mut support = AlleleSupport::default();
-    let mut classes = Vec::with_capacity(site.reads.len());
-    for class in site.reads {
+    let mut classes = Vec::with_capacity(reads.len());
+    for (_, class) in reads {
         let count = if alternative {
             class.alternative
         } else {
@@ -332,13 +336,13 @@ fn row_of(
         if count == 0 {
             continue;
         }
-        let (reference_error, alternative_error) = split_class_error(class, site.typical_error);
+        let (reference_error, alternative_error) = split_class_error(class, of.typical_error);
         let error = if alternative {
             alternative_error
         } else {
             reference_error
         };
-        let mapq = middle_mapq(mapq_part_of(class.class), site.mapqs);
+        let mapq = middle_mapq(mapq_part_of(class.class), of.mapqs);
         let mapq_sum = (f64::from(count) * mapq).round() as u32;
         support.num_reads += count;
         support.num_fragments += count;

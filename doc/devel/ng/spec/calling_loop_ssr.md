@@ -1,6 +1,8 @@
 # ng — the STR calling loop: what stands, what is missing, and how the pieces close
 
-*2026-09-02. No new code yet — this settles what remains. Companion documents:
+*2026-09-02. Built since: tracts are selected (`src/calling/allele_candidates/ssr.rs`), called and
+written. What follows describes the code of 2026-09-02, and "missing" and "today" mean that day.
+Companion documents:
 [`run_ssr_observations.md`](run_ssr_observations.md) (upstream: the routing, the walk, and
 the merge kind this loop consumes), [`calling_em_loop.md`](calling_em_loop.md) (the loop
 itself, written for both paths), [`candidate_alleles_ssr.md`](candidate_alleles_ssr.md)
@@ -102,7 +104,7 @@ code; **missing** means neither.
 | per-locus parameter assembly | read-group calibrations | [`repeat_tract_parameters.rs`](../../../../src/calling/inference/repeat_tract_parameters.rs): a scoring context per (read group, candidate), stated constants where a fit is absent, warrants throughout | **built** |
 | genotype prior | fitted spectrum, projected ([`calling_priors.md`](calling_priors.md) §4) | the stratum's length spectrum, indexed from the reference tract length ([`calling_priors.md`](calling_priors.md) §5; `fill_seed_share_per_candidate`) | **built** |
 | the frequency loop | [`SummariseConditionLoop`, `summarise_condition.rs:2066`](../../../../src/calling/inference/summarise_condition.rs) | **the same loop** — it branches on the evidence kind internally, and its tract arms are exercised end to end in tests | **built** |
-| discovery round | specified, off by default | same design ([`calling_em_loop.md`](calling_em_loop.md) §4.1); constants shipped and inert ([`inference/mod.rs:149-197`](../../../../src/calling/inference/mod.rs)) | **settled, code missing — in scope here, with its measurement (§3.5)** |
+| discovery round | specified, off by default | same design ([`calling_em_loop.md`](calling_em_loop.md) §4.1); runs inside candidate selection ([`nominate_discovered_sequences`, `allele_candidates/ssr.rs`](../../../../src/calling/allele_candidates/ssr.rs)) | **built; runs at every STR segment (§3.5)** |
 | genotype quality | posterior of the called genotype | identical — a property of a posterior, not of a kind | **built** |
 | site quality | fold + artifact correction | fold runs; artifact tests deliberately skip a tract ([`summarise_condition.rs:1913`](../../../../src/calling/inference/summarise_condition.rs); test at `:5719`) | **built as far as designed; the design gap is §3.3** |
 | the driver | [`call_one_generic_locus`, `callers.rs:813`](../../../../src/run/callers.rs), unconditional | a branch on the observation's kind | **missing** (§3.2) |
@@ -246,6 +248,13 @@ acceptance number in §8 is read with that in mind.
 
 ### 3.5 Allele discovery is in scope — build it, and measure what it buys
 
+> **Built, measured and adopted (owner, 2026-09-03).** It is not a round around the loop: it runs
+> once inside candidate selection, at every STR segment, because which lengths it admits depends on
+> the reads alone (`../research/tract_genotype_accuracy_2026-09-03.md` §6.5; measurement in
+> `../research/tract_accuracy_program_report.md`, lever L7). The setting that turned it off
+> (`NG_TRACT_DISCOVERY=0`) was removed on 2027-01-02; its code is at 50d5d9f3. What follows is the
+> scope as it was set before the measurement.
+
 **Decided 2026-09-02 (owner): implementing STR allele discovery, and measuring its effect,
 is part of this work.** The two questions the measurement answers are the owner's own: *do
 we discover many alleles?* and *does it improve the STR calling?*
@@ -256,8 +265,8 @@ slip product of a called length, so its repeat count never surfaces as a candida
 discovery round looks after convergence for lengths the posteriors keep explaining away,
 admits the ones that clear an evidence bar, and reruns the loop to a fixpoint — HipSTR's
 mechanism, set out arm by arm in [`calling_em_loop.md`](calling_em_loop.md) §4.1. That
-design is settled, its evidence-bar constants are shipped and inert
-([`inference/mod.rs:158`](../../../../src/calling/inference/mod.rs) — *"inherited from
+design is settled, its evidence-bar constants are shipped
+([`DEFAULT_DISCOVERY_BAR`](../../../../src/calling/allele_candidates/ssr.rs) — *"inherited from
 HipSTR's high-depth human setting and soft"*), and on the STR path an admitted allele changes
 every genotype's likelihood — the rows are recomputed rather than carried over
 ([`calling_em_loop.md`](calling_em_loop.md) §4's table), while the per-read emission columns

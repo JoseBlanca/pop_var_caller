@@ -209,6 +209,7 @@ impl GenomeRegions {
     }
 
     /// How many regions there are.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.spans.len()
     }
@@ -1037,14 +1038,13 @@ pub(crate) fn resolve_features(
     // 1. It absorbs whole clusters, never part of one — so the survivors are still
     //    complete clusters and `bundle_clusters` can regroup them (its precondition:
     //    `bundled` is the concatenation of clusters in coordinate order). If a member
-    //    is absorbed, every member chained to it is too: `is_close` implies "within
-    //    `bundle_threshold`" (each of its four clauses puts a pair of endpoints inside the
-    //    radius), so the grown satellite reaches the next member in the chain, and so
-    //    on by induction.
+    //    is absorbed, every member chained to it is too: two members chain when fewer than
+    //    `bundle_threshold` bases separate them (`segment_criteria::joins_cluster`), so the
+    //    grown satellite reaches the next member in the chain, and so on by induction.
     // 2. It is what makes the **windowed** walk correct at all. A window truncates a
     //    detection at its scanned slice's edge, and only a tract longer than
     //    `max_str_len` can be truncated — i.e. an array. A truncated member's `end`
-    //    is wrong, so `is_close` cannot re-chain it, and `bundle_clusters` sees a
+    //    is wrong, so `joins_cluster` cannot re-chain it, and `bundle_clusters` sees a
     //    singleton. Absorbing members first means a truncated one never reaches
     //    clustering: it is over-cap, so it lies inside its own satellite run.
     //    (`bundle_clusters`' `debug_assert` is what caught this, exactly as D2 built it
@@ -1325,17 +1325,16 @@ fn absorb_by_sweep<T>(
 /// satellites and `span` become **one** span covering all of them, gaps included.
 /// Returns whether it was absorbed (and sets `absorbed`, the fixed-point loop's flag).
 ///
-/// # Why the gap, and not `segment_criteria::is_close`
+/// # Why the gap, and not distances between endpoints
 ///
 /// This asks a **flank** question — *are there `bundle_threshold` clean bases between this
 /// feature and the array?* — so the gap is the measure, and `< bundle_threshold` is strict, as
-/// classification's own gap clause is (`is_close_is_strict_at_the_threshold`).
+/// classification's own gap clause is (`joins_cluster_is_strict_at_the_threshold`).
 ///
-/// `is_close` itself is the wrong tool here despite testing the same relation between
-/// two *tracts*: it is four `abs_diff` clauses ported from GangSTR, and three of them
-/// compare start-to-start and end-to-end — meaningful between two 25 bp tracts, noise
-/// against a span that can be 2 Mb long, where a locus 20 bp past the end is millions
-/// of bases from the start. The relation is the same; the predicate cannot be.
+/// GangSTR's `is_close`, which classification used until 2026-07-20, is the wrong tool
+/// here: it is four `abs_diff` clauses, and three of them compare start-to-start and
+/// end-to-end — meaningful between two 25 bp tracts, noise against a span that can be
+/// 2 Mb long, where a locus 20 bp past the end is millions of bases from the start.
 ///
 /// The gaps swept in are deliberate: fewer than `bundle_threshold` bases between two repeats is
 /// sequence nothing can be anchored in — the same reasoning that puts a cluster's
@@ -2720,8 +2719,7 @@ mod tests {
     /// the scanner emits the same span at every period in scope; only the period-1 interval
     /// divides them all, so it is kept as an eliminator through redundancy elimination and
     /// dropped by the period floor afterwards. Before that fix, periods 2, 3 and 5 survived
-    /// and one homopolymer entered the partition as three "repeats"
-    /// (`a_homopolymer_does_not_survive_as_a_period_two_repeat` pins it at the unit level).
+    /// and one homopolymer entered the partition as three "repeats".
     ///
     /// The neighbouring tract is the other half: the copy floor drops period-1 specks
     /// before they can eliminate anything, so a real STR is never taken out by one — the

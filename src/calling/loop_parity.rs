@@ -36,7 +36,7 @@ use std::collections::BTreeMap;
 
 use crate::calling::genotype_prior::seed_generic::{VariantClass, fill_locus_concentration};
 use crate::calling::genotype_prior::{MarginalizedDirichletPrior, SeedRegime, SpectrumSeed};
-use crate::calling::inference::RunnableCallingLoopConfig;
+use crate::calling::inference::CallingLoopConfig;
 use crate::calling::inference::summarise_condition::{run_frequency_loop, summarise_final_pass};
 use crate::calling::{
     CallingScratch, CandidateAlleles, FrozenParameters, GenericLocusSample, GenericSampleEvidence,
@@ -238,7 +238,7 @@ impl Locus<'_> {
             &mut scratch,
             &genotypes,
             &prior,
-            &RunnableCallingLoopConfig::default(),
+            &CallingLoopConfig::default(),
             None,
         );
         summarise_final_pass(

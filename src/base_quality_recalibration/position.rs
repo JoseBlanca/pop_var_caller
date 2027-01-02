@@ -691,4 +691,37 @@ mod tests {
         assert_eq!(group, GROUP_A);
         assert_eq!(shape, ReadGroupShape::FALLBACK);
     }
+
+    /// **A misread of low quality is counted as one**, at its quality, though it is not one of its read's
+    /// differences.
+    #[test]
+    fn a_mismatch_of_low_quality_is_a_mismatch() {
+        let mut tally = SampleTally::default();
+        let mut misread = solo("r2", b'C');
+        misread.quality = 20;
+        let mut reads = vec![solo("r1", b'A'), misread, solo("r3", b'A')];
+        tally_position(100, b'A', &mut reads, &mut tally);
+        let group = tally_of(&tally, GROUP_A);
+        assert_eq!((group.counted_bases[20], group.mismatches[20]), (1, 1));
+        assert_eq!((group.counted_bases[36], group.mismatches[36]), (2, 0));
+    }
+
+    /// **A mismatch in a read's middle does not excuse a difference at its end**: the read is not counted
+    /// there either, and is where the base at hand is the difference at the end.
+    #[test]
+    fn a_mismatch_in_the_middle_of_a_read_with_one_at_its_end_is_not_counted() {
+        let counted = |base_at_read_end: bool| {
+            let mut tally = SampleTally::default();
+            let mut read = solo("r1", b'C');
+            read.base_at_read_end = base_at_read_end;
+            read.read_differences = ReadDifferences {
+                count: 2,
+                at_read_end: 1,
+            };
+            let mut reads = vec![read, solo("r2", b'A')];
+            tally_position(100, b'A', &mut reads, &mut tally);
+            tally_of(&tally, GROUP_A).counted_bases[36]
+        };
+        assert_eq!((counted(false), counted(true)), (1, 2));
+    }
 }

@@ -915,6 +915,9 @@ mod tests {
             writer.write_alignment_record(&header, record).unwrap();
         }
         writer.try_finish().unwrap();
+        // pvc opens a BAM through its index, and refuses one that has none.
+        let index = bam::fs::index(path).unwrap();
+        bam::bai::fs::write(format!("{}.bai", path.display()), &index).unwrap();
     }
 
     /// Write a fixture (FASTA + BAM) into a fresh temporary directory.
@@ -1116,41 +1119,41 @@ mod tests {
         );
     }
 
-    /// **No observation carries a chain id for a read that agreed with the reference across
-    /// everything it witnessed** — spec §6's invariant, stated per read because row splitting
-    /// means "the REF row" is no longer a unique row (§13).
+    /// **Every row names each read behind it, whether the read departed from the reference or
+    /// not** (`SequenceObservation::chain_ids`, the owner's ruling of 2026-08-17). A read that
+    /// covered a position and agreed with the reference has to be told apart from one that never
+    /// reached it, so a row that named no read would be lost evidence.
     ///
-    /// # It runs on the masking fixture, because that is where the two rules differ
-    ///
-    /// Production's rule is positional — drop the ids of `alleles[0]` — and ng's is per read:
-    /// did *this read* agree with the reference across everything it witnessed. They coincide
-    /// exactly when every row is a whole-footprint witness, so a fixture of complete reads
-    /// cannot tell them apart, and the first draft of this test (a matching read and a deletion
-    /// read) **passed with the positional rule substituted**.
-    ///
-    /// The case that separates them is a **partial** row whose bases are a prefix of the
-    /// footprint's reference bytes: `masked` witnessed positions 20 and 21 and matched the
-    /// reference at both, so it agreed with the reference across everything it saw and carries
-    /// no id — while its row is not `alleles[0]` (which holds all five reference bases), so the
-    /// positional rule would tag it. All three cases are asserted here: that row, a whole-
-    /// footprint reference match, and a read that genuinely departed.
+    /// Three rows at the masking fixture's locus 20 and one plain column cover the cases: a
+    /// reference match, a read that saw only part of the locus and matched the reference there,
+    /// and a read with a deletion. No two of the fixture's reads are mates, so a row's ids count
+    /// its reads. One id names one read, so the opener carries at 20 an id it also has at 11.
     #[test]
-    fn only_the_rows_that_departed_from_the_reference_carry_a_chain_id() {
+    fn every_row_names_the_reads_behind_it_reference_matches_included() {
         let (_dir, fasta, bam) = fixture(&masking_fixture_reads(), &["rg0"]);
         let report = dump(&fasta, &bam, &[("masked", 22)], None);
 
-        // 1. A plain matched position: one row, the reference base, no id.
+        for row in &report.rows {
+            let distinct: std::collections::BTreeSet<u64> = row.chain_ids.iter().copied().collect();
+            assert_eq!(
+                distinct.len(),
+                row.reads as usize,
+                "the row at {} ({}) has {} reads and names {:?}",
+                row.start,
+                row.read_witness,
+                row.reads,
+                row.chain_ids,
+            );
+        }
+
         let plain = rows_at(&report, 11);
         assert_eq!(plain.len(), 1, "position 11 is a clean pileup column");
         assert_eq!(plain[0].observed, vec![ref_base(11)]);
-        assert!(
-            plain[0].chain_ids.is_empty(),
-            "a whole-footprint reference match needs no chain id — the reference is the \
-             default haplotype and a default needs no tag"
+        assert_eq!(
+            plain[0].reads, 3,
+            "all three reads match the reference at 11"
         );
 
-        // 2. The partial row that matched the reference over everything it witnessed. **This is
-        //    the one production's positional rule gets wrong.**
         let partial = rows_at(&report, 20)
             .into_iter()
             .find(|row| row.read_witness == "partial:0+2")
@@ -1160,26 +1163,20 @@ mod tests {
             ref_span(20, 21),
             "the masked read matched the reference at both positions it witnessed"
         );
-        assert!(
-            partial.chain_ids.is_empty(),
-            "a read that agreed with the reference across everything it witnessed carries no \
-             chain id, even though its row is not the locus's reference row — carrying ids {:?}",
-            partial.chain_ids,
-        );
-
-        // 3. And a row that genuinely departed keeps its id, or nothing could be phased.
-        let departed = rows_at(&report, 20)
-            .into_iter()
-            .find(|row| row.observed == vec![ref_base(20)])
-            .expect("the opener's row: one base, having deleted the other four positions");
+        let departed = row_at(&report, 20, &[ref_base(20)]);
         assert_eq!(
             departed.read_witness, "complete",
             "the opener witnessed all five positions — it deleted four of them"
         );
-        assert!(
-            !departed.chain_ids.is_empty(),
-            "a read carrying a deletion departed from the reference and must keep its id"
-        );
+        for row in [partial, departed] {
+            assert!(
+                plain[0].chain_ids.contains(&row.chain_ids[0]),
+                "the read keeps at 20 the id it had at 11: {:?} against {:?}",
+                row.chain_ids,
+                plain[0].chain_ids,
+            );
+        }
+        assert_ne!(partial.chain_ids, departed.chain_ids, "two reads, two ids");
     }
 
     /// **Output is byte-identical across repeated runs** (spec §13), which for a per-read
@@ -1645,79 +1642,92 @@ mod tests {
         );
     }
 
-    /// **Fixture 6 — a deletion at a region boundary: its support matches a single-region
-    /// walk** (spec §12.6, §2).
+    /// **Fixture 6 — a deletion across a region boundary: each region explains its own bases**
+    /// (spec §12.6, §2 "No record may reach across either edge of its region", the owner's ruling
+    /// of 2026-09-02).
     ///
-    /// The halo is why this holds: a region's query runs to `end + max_record_span`, so a
-    /// record anchored inside the region still sees the reads that fold into it from beyond the
-    /// boundary. Without it the record at 20 would lose everything past position 20, and its
-    /// support would depend on where a caller happened to cut the regions — the one thing a
-    /// region-parallel caller cannot tolerate.
+    /// Walked whole, the deletions open one record over 20..=24. Cut at 20|21, they are two loci:
+    /// at 20 every read shows the reference base, and the record at 21..=24 holds the deletions'
+    /// part inside the second region, with every read that covers it. **Nothing else may move**:
+    /// at every other position the two walks give the same rows, so a cut loses no evidence and
+    /// repeats none. Before the ruling the whole record stayed with the region its anchor was in,
+    /// and this test asked for identical rows everywhere.
     ///
-    /// Checked as an equality against the *same fixture* walked as one region, which is the
-    /// only comparison that isolates the boundary: the loci must concatenate coordinate-sorted
-    /// and duplicate-free, with no gap at the join (spec §13).
-    /// # The read that starts *past* the boundary is the whole test
-    ///
-    /// A first draft chunked the masking fixture, whose reads all start at 11 — inside the first
-    /// piece — and **passed with the halo removed entirely**, because a read overlapping the
-    /// unwidened query span is fetched either way. The halo only matters for a read that begins
-    /// **after** the region's end and still folds into a record anchored inside it, so this
-    /// fixture adds one: `beyond` starts at 21, one base past the 20 bp boundary, and
-    /// contributes positions 21..24 of the record anchored at 20.
+    /// Which number names a read is left out of the comparison. An id names a read within one
+    /// walked region, so a read that straddles a cut is named again in the next
+    /// (`SequenceObservation::chain_ids`); how many reads a row names is compared.
     #[test]
-    fn a_deletion_across_a_region_boundary_keeps_the_support_a_single_region_walk_gives() {
+    fn a_deletion_across_a_region_boundary_is_split_and_nothing_else_moves() {
         let mut reads = masking_fixture_reads();
+        // One read that starts past the cut and covers the deleted bases.
         reads.push(matching_read("beyond", 21, 30));
         let (_dir, fasta, bam) = fixture(&reads, &["rg0"]);
         let whole = dump(&fasta, &bam, &[("masked", 22)], None);
-        assert!(
-            whole
-                .rows
-                .iter()
-                .any(|row| row.start == 20 && row.read_witness == "partial:1+4"),
-            "`beyond` must fold into the record at 20 from outside it — without that row this \
-             fixture cannot tell a halo from no halo. Rows at 20: {:?}",
-            rows_at(&whole, 20)
-                .iter()
-                .map(|row| row.read_witness.clone())
-                .collect::<Vec<_>>(),
+        assert_eq!(
+            whole.end_of(20),
+            24,
+            "walked whole, one record over 20..=24"
         );
-        // 20 bp pieces put a boundary at 20|21, inside the footprint of the record anchored at
-        // 20 — and another at 40|41, inside no record, so both cases are on the walk.
-        let chunked = dump(&fasta, &bam, &[("masked", 22)], Some(20));
 
+        // 20 bp pieces cut at 20|21, inside that record, and at 40|41, inside no record.
+        let chunked = dump(&fasta, &bam, &[("masked", 22)], Some(20));
         assert!(
             chunked.generic_regions > whole.generic_regions,
-            "the chunked run must actually have more regions ({} against {}), or this test \
-             compares one configuration with itself",
+            "the chunked run must actually have more regions ({} against {})",
             chunked.generic_regions,
             whole.generic_regions,
         );
+
+        let shown_at = |start: u64| -> Vec<(u64, String, String, u32)> {
+            rows_at(&chunked, start)
+                .iter()
+                .map(|row| {
+                    let observed = String::from_utf8_lossy(&row.observed).into_owned();
+                    (row.end, observed, row.read_witness.clone(), row.reads)
+                })
+                .collect()
+        };
+        let row = |end: u64, observed: &[u8], witness: &str| {
+            let observed = String::from_utf8_lossy(observed).into_owned();
+            (end, observed, witness.to_owned(), 1)
+        };
+        let anchor = String::from_utf8_lossy(&ref_span(20, 20)).into_owned();
         assert_eq!(
-            chunked.rows, whole.rows,
-            "the rows must not depend on where the regions were cut"
+            shown_at(20),
+            vec![(20, anchor, "complete".to_owned(), 3)],
+            "the first region's last base: all three reads that reach it show the reference"
         );
         assert_eq!(
-            chunked.generic_loci, whole.generic_loci,
-            "and neither must the loci: no duplicate at a join, no gap either"
+            shown_at(21),
+            vec![
+                row(24, b"", "complete"),                  // `opener`, all four deleted
+                row(24, &ref_span(21, 21), "complete"),    // `deleter2`, three deleted
+                row(24, &ref_span(21, 21), "partial:0+1"), // `masked`, silent from 22
+                row(24, &ref_span(21, 24), "complete"),    // `beyond`
+            ],
+            "the second region's part of the deletions, with every read that covers it"
+        );
+
+        let elsewhere = |report: &DumpReport| -> Vec<(ObservationRow, usize)> {
+            report
+                .rows
+                .iter()
+                .filter(|row| !(20..=24).contains(&row.start))
+                .map(|row| {
+                    let mut row = row.clone();
+                    let named = std::mem::take(&mut row.chain_ids).len();
+                    (row, named)
+                })
+                .collect()
+        };
+        assert_eq!(
+            elsewhere(&chunked),
+            elsewhere(&whole),
+            "away from the deletion the rows must not depend on where the regions were cut"
         );
         assert!(
-            chunked.records_outside_region > 0,
-            "no record was dropped by the region clamp, so the halo was never walked past a \
-             boundary and this fixture proves nothing about it"
-        );
-        let anchors: Vec<u64> = {
-            let mut anchors: Vec<u64> = chunked.rows.iter().map(|row| row.start).collect();
-            anchors.dedup();
-            anchors
-        };
-        let mut sorted = anchors.clone();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(
-            anchors, sorted,
-            "the concatenated stream must be coordinate-sorted and duplicate-free"
+            chunked.rows.iter().is_sorted_by_key(|row| row.start),
+            "the concatenated stream must be coordinate-sorted"
         );
     }
 
@@ -1750,10 +1760,14 @@ mod tests {
                 q_sum: pop_var_caller::types::SummedLogError::NONE,
                 mapq_sum: 60,
                 mapq_sum_sq: 3600,
+                misplacement: pop_var_caller::types::MisplacementSums::NONE,
+                classes: pop_var_caller::read::read_class::ReadClassSplit::none(),
                 placed_left: 0,
                 num_low_quality: 0,
                 flank_deletion: pop_var_caller::locus_generation::FlankDeletion::NONE,
                 chain_ids: Vec::new(),
+                shared_differences: Box::default(),
+                singled_out: Box::default(),
             }],
             reads_without_observation: 0,
             reads_discarded_by_cap: 0,

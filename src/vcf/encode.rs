@@ -104,12 +104,30 @@ pub fn phred_likelihoods_text(log_likelihoods: &[f64]) -> String {
         .iter()
         .copied()
         .fold(f64::NEG_INFINITY, f64::max);
-    join_with_commas(log_likelihoods.iter().map(|&likelihood| {
-        let phred = (-10.0 * std::f64::consts::LOG10_E * (likelihood - best)).round();
-        // A non-finite or enormous gap is a genotype the reads rule out; the cap keeps the field
-        // an integer every reader can parse.
-        (phred.min(f64::from(i32::MAX)) as i64).to_string()
-    }))
+    join_with_commas(
+        log_likelihoods
+            .iter()
+            .map(|&likelihood| written_phred_likelihood(likelihood, best).to_string()),
+    )
+}
+
+/// One entry of `PL`: how much less likely than the best genotype this one is, in whole Phred.
+fn written_phred_likelihood(likelihood: f64, best: f64) -> i64 {
+    let phred = (-10.0 * std::f64::consts::LOG10_E * (likelihood - best)).round();
+    // A non-finite or enormous gap is a genotype the reads rule out; the cap keeps the field
+    // an integer every reader can parse.
+    phred.min(f64::from(i32::MAX)) as i64
+}
+
+/// **Whether these log-likelihoods are written as a `PL` of 0 for every genotype** — the sample is
+/// then written `./.` (spec §7.1). Read from the same rounding [`phred_likelihoods_text`] writes, so
+/// the two cannot disagree.
+#[must_use]
+pub fn pl_is_zero_throughout(log_likelihoods: impl Iterator<Item = f64> + Clone) -> bool {
+    let best = log_likelihoods.clone().fold(f64::NEG_INFINITY, f64::max);
+    log_likelihoods
+        .into_iter()
+        .all(|likelihood| written_phred_likelihood(likelihood, best) == 0)
 }
 
 /// **A sample's `GP`**: its genotype posteriors at [`POSTERIOR_DECIMALS`] places, trailing zeros
@@ -561,6 +579,7 @@ pub fn format_keys(record: &VcfRecord) -> &'static str {
 /// sample's ploidy is the length of its genotype, but a **refused locus writes every sample as
 /// a no-call** (spec §8), so there is no sibling to read it from. One ploidy per run is what
 /// the run's frozen parameters hold.
+#[cfg(test)]
 #[must_use]
 pub fn sample_columns(record: &VcfRecord, ploidy: Ploidy) -> String {
     let mut out = String::new();

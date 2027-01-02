@@ -3,6 +3,10 @@
 *Plan, 2026-12-15, branch `read-stray`. Builds [`../spec/read_stray.md`](../spec/read_stray.md) §3.5,
 approved by the owner on 2026-12-15. Measurements behind it: §3.5 there.*
 
+**Part A was built, measured and rejected; part B was never built.** The prototype and its switches
+(`PVC_FINGERPRINT_OWN`, `PVC_FINGERPRINT_FLOOR`, `PVC_FINGERPRINT_SET_ASIDE`) were removed from pvc on
+2027-01-02. The code is in commit 50d5d9f3.
+
 ## 1. Shape of the build: a prototype first
 
 §3.5 needs two things that cost most of the work: deciding which positions are the sample's own
@@ -245,6 +249,10 @@ positions only). Not built; for the owner.
 **PAUSE: report to the owner.**
 
 ### The share rule (owner, 2026-12-16: build it, with both actions, and measure on rick)
+
+> **Removed from the code on 2027-01-02**, with its switch `PVC_FOREIGN_SHARE`: it was never on by
+> default and its result below was no gain. The code is at 50d5d9f3. Every psp still stores the masks
+> it read.
 
 The owner's reading: the fingerprint's signal is there but diluted when it is mixed into the
 read-class table and its floor; use it directly at calling, on the allele. Agreed in form: a rule

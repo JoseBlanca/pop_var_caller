@@ -251,12 +251,9 @@ impl GenotypePriorModel for MarginalizedDirichletPrior {
 /// clamp is a line inside one estimator; production's own command line takes the closed `[0, 1]`
 /// and a test pins that it accepts exactly 1
 /// (the deleted production binary's `parse_inbreeding_coefficient`), so in production a
-/// coefficient of 1 reaches the engine whenever someone passes one. **ng has no such door, and now
-/// cannot have one by accident** — every construction from a raw `f64` outside test code goes
-/// through the checked constructor, the fitted path clamps at 0.99 before it, and
-/// `InbreedingMode::Supplied` carries an already-built value. Whoever eventually gives ng a command
-/// line still owes it not to open one, because a validated type is a guarantee and a clamp beside a
-/// flag is not.
+/// coefficient of 1 reaches the engine whenever someone passes one. **ng has no such door** — every
+/// construction from a raw `f64` outside test code, `--inbreeding` and the parameters file
+/// included, goes through the checked constructor, which refuses 1.
 ///
 /// **This is not a test-only path**, whatever its reason for existing: the trait implementation
 /// above routes every caller through it, which is why the coefficient is checked here rather than

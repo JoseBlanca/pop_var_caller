@@ -142,15 +142,12 @@ pub struct PileupGeneratorConfig {
     /// this many bases longer or shorter than the reference has the soft-clipped bases of the
     /// reads that stop inside it counted; `None` turns the rule off.
     ///
-    /// **On by default on this branch, and the environment can turn it off**:
-    /// `PVC_EXP_PARTIAL=0` makes the default `None`, so the measurement's off arm needs no
-    /// other build. Any other value, or none, leaves it at 10 bases, the rule's
-    /// `DEFAULT_MIN_INDEL_LEN`.
+    /// On by default, at 10 bases, the rule's `DEFAULT_MIN_INDEL_LEN`. No option of the command
+    /// line changes it.
     pub clipped_partials_min_indel_len: Option<u32>,
-    /// **The clipped-substitution rule** (module `pileup::clipped_snp_evidence`), `None` for
-    /// the rule off. The environment chooses the default (`PVC_SOFTCLIP`, read by
-    /// `ClippedSnpRule::from_env`), so the measurement's off arm needs no other build.
-    pub(crate) clipped_snp_rule: Option<super::clipped_snp_evidence::ClippedSnpRule>,
+    /// **Whether the clipped-substitution rule runs** (module `pileup::clipped_snp_evidence`).
+    /// On in every run; the tests that compare a walk with and without it turn it off.
+    pub(crate) clipped_snp_evidence: bool,
 }
 
 impl Default for PileupGeneratorConfig {
@@ -165,19 +162,10 @@ impl Default for PileupGeneratorConfig {
             // to production's — the one `DEFAULT_*` the verbatim copy forked, because
             // it is declared inside `chain_id_allocator.rs`.
             max_active_reads: DEFAULT_MAX_ACTIVE_READS,
-            clipped_partials_min_indel_len: clipped_partials_default(),
-            clipped_snp_rule: super::clipped_snp_evidence::ClippedSnpRule::from_env(),
+            clipped_partials_min_indel_len: Some(super::partial_rescore::DEFAULT_MIN_INDEL_LEN),
+            clipped_snp_evidence: true,
         }
     }
-}
-
-/// The clip rule's default: on at
-/// [`DEFAULT_MIN_INDEL_LEN`](super::partial_rescore::DEFAULT_MIN_INDEL_LEN), off when
-/// `PVC_EXP_PARTIAL` is `0`. Read on every call, so a test that never sets the variable sees
-/// the rule on.
-fn clipped_partials_default() -> Option<u32> {
-    let off = std::env::var_os("PVC_EXP_PARTIAL").is_some_and(|value| value == "0");
-    (!off).then_some(super::partial_rescore::DEFAULT_MIN_INDEL_LEN)
 }
 
 impl PileupGeneratorConfig {
@@ -249,9 +237,7 @@ impl PileupGeneratorConfig {
             mate_lookup_window: self.mate_lookup_window,
             max_active_reads: self.max_active_reads,
             clipped_partials_min_indel_len: self.clipped_partials_min_indel_len,
-            clipped_snp_rule: self.clipped_snp_rule,
-            // A research switch, read from the environment and not a knob of this config.
-            mate_overlap: super::MateOverlapRule::from_env(),
+            clipped_snp_evidence: self.clipped_snp_evidence,
         }
     }
 }
@@ -358,6 +344,9 @@ pub struct PileupGeneratorCounts {
     /// The reads missing from those positions, summed. `positions_short_of_cap` says how
     /// often; this says how much.
     pub short_of_cap_deficit: u64,
+    /// Times a read was left out because an indel of its own would have made a record wider than
+    /// [`max_record_span`](PileupGeneratorConfig::max_record_span).
+    pub reads_left_out_as_too_wide: u64,
     /// The deepest column the walk assembled, before the per-position cap and after the
     /// mate-overlap collapse. A **max**, like `active_reads_high_water`.
     pub column_depth_high_water: u32,
@@ -466,6 +455,7 @@ impl PileupGeneratorCounts {
             reads_evicted_at_ceiling,
             positions_short_of_cap,
             short_of_cap_deficit,
+            reads_left_out_as_too_wide,
             column_depth_high_water,
             pending_mates_high_water,
             capped_column_reads_seen,
@@ -512,6 +502,7 @@ impl PileupGeneratorCounts {
         self.reads_evicted_at_ceiling += reads_evicted_at_ceiling;
         self.positions_short_of_cap += positions_short_of_cap;
         self.short_of_cap_deficit += short_of_cap_deficit;
+        self.reads_left_out_as_too_wide += reads_left_out_as_too_wide;
         // Maxes, like `active_reads_high_water` — a peak over regions is the largest
         // single region's peak, not their sum. `pending_mates_high_water` comes off the
         // allocator, which the walker keeps for a whole chromosome, so a *delta* would be
@@ -1905,7 +1896,7 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             region,
             halo: self.config.max_record_span,
             lead_in: if self.config.clipped_partials_min_indel_len.is_some()
-                || self.config.clipped_snp_rule.is_some()
+                || self.config.clipped_snp_evidence
             {
                 super::partial_rescore::CLIP_REACH_LIMIT
             } else {
@@ -2198,6 +2189,36 @@ mod tests {
             }
             PassthroughPreparer.prepare_read(read, scratch)
         }
+    }
+
+    /// A preparer that takes one base quality off **one named read**, which the walk refuses when
+    /// it admits it: a failure of the walk itself, and not of the preparation.
+    struct LosesAQuality(&'static str);
+
+    impl ReadPreparer for LosesAQuality {
+        type Scratch = ();
+        fn prepare_read(
+            &self,
+            read: AlignedRead,
+            scratch: &mut Self::Scratch,
+        ) -> Result<Option<PreparedRead>, ReadPrepError> {
+            let named = read.qname == self.0.as_bytes();
+            let prepared = PassthroughPreparer.prepare_read(read, scratch)?;
+            Ok(prepared.map(|mut read| {
+                if named {
+                    read.bq_baq.pop();
+                }
+                read
+            }))
+        }
+    }
+
+    /// Two reads of the second contig, the second of which [`LosesAQuality`] spoils.
+    fn a_good_read_and_a_malformed_one() -> [RecordBuf; 2] {
+        [
+            read_named_with_length("good", 1, 30, 30),
+            read_named_with_length("malformed", 1, 50, 30),
+        ]
     }
 
     /// A preparer that fails on every read — the fatal-error path, which the
@@ -2548,11 +2569,7 @@ mod tests {
             mate_lookup_window: 44,
             max_active_reads: 55,
             clipped_partials_min_indel_len: Some(66),
-            clipped_snp_rule: Some(super::super::clipped_snp_evidence::ClippedSnpRule {
-                needs_reference_read: true,
-                min_matching_bases: 77,
-                five_prime_only: false,
-            }),
+            clipped_snp_evidence: false,
         };
         let walker_config = config.to_walker_config();
         assert_eq!(walker_config.max_reads_per_position, 11);
@@ -2560,12 +2577,7 @@ mod tests {
         assert_eq!(walker_config.mate_lookup_window, 44);
         assert_eq!(walker_config.max_active_reads, 55);
         assert_eq!(walker_config.clipped_partials_min_indel_len, Some(66));
-        assert_eq!(
-            walker_config
-                .clipped_snp_rule
-                .map(|rule| rule.min_matching_bases),
-            Some(77)
-        );
+        assert!(!walker_config.clipped_snp_evidence);
     }
 
     /// A fresh generator has counted nothing — the baseline every later delta is
@@ -2838,7 +2850,7 @@ mod tests {
             // Both clip rules on or both off: either one widens the stream on the left.
             let config = PileupGeneratorConfig {
                 clipped_partials_min_indel_len: rule,
-                clipped_snp_rule: rule.map(|_| Default::default()),
+                clipped_snp_evidence: rule.is_some(),
                 ..PileupGeneratorConfig::default()
             };
             let mut generator =
@@ -3080,26 +3092,14 @@ mod tests {
 
     /// A failure inside the walk reaches the caller as `Walker` — the variant
     /// that exists because none of the other three describes a walk over inputs
-    /// it already accepted. A deletion wider than `max_record_span` is the
-    /// cheapest one to provoke.
+    /// it already accepted. A read with one base quality too few is the cheapest one to provoke.
     #[test]
     fn a_walk_failure_reaches_the_caller_as_a_walker_error() {
-        use noodles_sam::alignment::record::cigar::op::Kind;
-
-        // The deletion is anchored at 34 and runs to 74, wholly inside the region: since
-        // 2026-09-02 a record is clipped at the region's last base, so a deletion straddling
-        // the end is bounded by the region before the cap can complain about it.
-        let (_reference_dir, _bam_dir, reads) = sample_reads_with(&[read_with_cigar(
-            "too_wide",
-            1,
-            30,
-            &[(Kind::Match, 5), (Kind::Deletion, 40), (Kind::Match, 30)],
-        )]);
-        let mut generator = a_generator(PileupGeneratorConfig {
-            max_record_span: 20,
-            ..PileupGeneratorConfig::default()
-        })
-        .expect("config");
+        let (_reference_dir, _bam_dir, reads) =
+            sample_reads_with(&a_good_read_and_a_malformed_one());
+        let mut generator =
+            a_generator_with(PileupGeneratorConfig::default(), LosesAQuality("malformed"))
+                .expect("config");
 
         generator.begin_segment(region(1, 1, 100));
 
@@ -3107,7 +3107,7 @@ mod tests {
         while matches!(result, Ok(Some(_))) {
             result = generator.next_locus(&reads);
         }
-        let error = result.expect_err("a 41-position record exceeds a 20-position cap");
+        let error = result.expect_err("one quality fewer than bases");
         assert!(
             matches!(error, LocusGenerationError::Walker { .. }),
             "got {error:?}"
@@ -3926,7 +3926,7 @@ mod tests {
 
     /// A reference that records what it was told to release, and delegates everything else.
     ///
-    /// The fixture reference is in memory, so it holds no window and `resident_reference_bases`
+    /// The fixture reference is in memory, so it holds no window and `resident_bases`
     /// reads zero however badly the release is wired. Asking *what was released, and when* is
     /// falsifiable where asking *how much is held* is not.
     struct ReleaseSpy {
@@ -4313,6 +4313,7 @@ mod tests {
             reads_evicted_at_ceiling: 4,
             positions_short_of_cap: 7,
             short_of_cap_deficit: 11,
+            reads_left_out_as_too_wide: 13,
             // Maxes, like `active_reads_high_water` beside them.
             column_depth_high_water: 12,
             pending_mates_high_water: 3,
@@ -4370,6 +4371,7 @@ mod tests {
         assert_eq!(counts.reads_evicted_at_ceiling, 8, "evictions add per walk");
         assert_eq!(counts.positions_short_of_cap, 14, "positions add per walk");
         assert_eq!(counts.short_of_cap_deficit, 22, "the deficit adds per walk");
+        assert_eq!(counts.reads_left_out_as_too_wide, 26, "so does this");
         assert_eq!(
             counts.column_depth_high_water, 12,
             "the deepest column is a peak: 12 in the first walk, 6 in the second"
@@ -4770,22 +4772,11 @@ mod tests {
     /// prevent, reached from the other direction.
     #[test]
     fn a_walk_that_failed_does_not_restart() {
-        use noodles_sam::alignment::record::cigar::op::Kind;
-
-        // The deletion is anchored at 34 and runs to 74, wholly inside the region: since
-        // 2026-09-02 a record is clipped at the region's last base, so a deletion straddling
-        // the end is bounded by the region before the cap can complain about it.
-        let (_reference_dir, _bam_dir, reads) = sample_reads_with(&[read_with_cigar(
-            "too_wide",
-            1,
-            30,
-            &[(Kind::Match, 5), (Kind::Deletion, 40), (Kind::Match, 30)],
-        )]);
-        let mut generator = a_generator(PileupGeneratorConfig {
-            max_record_span: 20,
-            ..PileupGeneratorConfig::default()
-        })
-        .expect("config");
+        let (_reference_dir, _bam_dir, reads) =
+            sample_reads_with(&a_good_read_and_a_malformed_one());
+        let mut generator =
+            a_generator_with(PileupGeneratorConfig::default(), LosesAQuality("malformed"))
+                .expect("config");
 
         generator.begin_segment(region(1, 1, 100));
         let mut result = generator.next_locus(&reads);

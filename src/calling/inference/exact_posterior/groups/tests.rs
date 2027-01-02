@@ -660,7 +660,7 @@ mod beyond_the_dense_grid_cases {
     }
 
     /// **a cohort split into sixteen groups is called**, as fifteen are. The fit itself stops
-    /// at seven groups (six axes, `genetic_groups::mod.rs:192`), so only a parameters file written by
+    /// at seven groups (six axes, `max_axes` in `genetic_groups`), so only a parameters file written by
     /// hand or by another tool reaches this; it should be called or refused when the file is read,
     /// not panic at the first two-allele site.
     #[test]
@@ -714,7 +714,10 @@ mod review_2026_12_25 {
                 let got = run(&cohort, SEED, &fsts);
                 let want = dense_reference(&cohort, SEED, &fsts);
                 let (d, row) = largest_difference(&got, &want);
-                assert!(d < 2e-5, "F_ST {fsts:?}, ancestral {ancestral}: row {row} off by {d}");
+                assert!(
+                    d < 2e-5,
+                    "F_ST {fsts:?}, ancestral {ancestral}: row {row} off by {d}"
+                );
             }
         }
     }
@@ -736,12 +739,21 @@ mod review_2026_12_25 {
         for (wholly, mixed, fsts) in [
             (
                 vec![6, 5],
-                vec![vec![0.8, 0.2], vec![0.3, 0.7], vec![0.6, 0.4], vec![0.1, 0.9]],
+                vec![
+                    vec![0.8, 0.2],
+                    vec![0.3, 0.7],
+                    vec![0.6, 0.4],
+                    vec![0.1, 0.9],
+                ],
                 vec![0.1, 0.3],
             ),
             (
                 vec![5, 4, 3],
-                vec![vec![0.2, 0.5, 0.3], vec![0.7, 0.0, 0.3], vec![0.05, 0.9, 0.05]],
+                vec![
+                    vec![0.2, 0.5, 0.3],
+                    vec![0.7, 0.0, 0.3],
+                    vec![0.05, 0.9, 0.05],
+                ],
                 vec![0.3, 0.05, 0.15],
             ),
         ] {
@@ -760,7 +772,10 @@ mod review_2026_12_25 {
                     for row in 0..shares.len() {
                         let p = got.posterior(row);
                         let [reference, alternative] = got.expected_copies(row);
-                        assert!((alternative - (p[1] + 2.0 * p[2])).abs() < 1e-12, "row {row}");
+                        assert!(
+                            (alternative - (p[1] + 2.0 * p[2])).abs() < 1e-12,
+                            "row {row}"
+                        );
                         assert!((reference + alternative - 2.0).abs() < 1e-12, "row {row}");
                     }
                 }
@@ -789,12 +804,19 @@ mod review_2026_12_25 {
                     l.swap(0, 2);
                 }
             }
-            let cohort = Cohort { likelihoods, inbreeding, shares };
+            let cohort = Cohort {
+                likelihoods,
+                inbreeding,
+                shares,
+            };
             for seed in [SEED, [0.0009, 0.18], [1.0, 1.0]] {
                 let got = run(&cohort, seed, &[0.1, 0.3]);
                 let want = dense_reference(&cohort, seed, &[0.1, 0.3]);
                 let (d, row) = largest_difference(&got, &want);
-                assert!(d < 5e-5, "mirrored {mirrored}, seed {seed:?}: row {row} off by {d}");
+                assert!(
+                    d < 5e-5,
+                    "mirrored {mirrored}, seed {seed:?}: row {row} off by {d}"
+                );
             }
         }
     }
@@ -809,16 +831,22 @@ mod review_2026_12_25 {
         let logs: Vec<Vec<LogProb>> = cohort
             .likelihoods
             .iter()
-            .map(|l| table.iter().map(|&k| LogProb(float::ln(l[k as usize]))).collect())
+            .map(|l| {
+                table
+                    .iter()
+                    .map(|&k| LogProb(float::ln(l[k as usize])))
+                    .collect()
+            })
             .collect();
         scratch.compute(
-            logs.iter().zip(&cohort.inbreeding).zip(&cohort.shares).map(|((l, &f), q)| {
-                GroupedSampleRow {
+            logs.iter()
+                .zip(&cohort.inbreeding)
+                .zip(&cohort.shares)
+                .map(|((l, &f), q)| GroupedSampleRow {
                     log_likelihoods: l,
                     inbreeding: InbreedingF::try_new(f).unwrap(),
                     shares: q,
-                }
-            }),
+                }),
             table,
             seed,
             &[0.1, 0.3],
@@ -874,13 +902,15 @@ mod review_2026_12_25 {
         let run_rows = |rows: &[([f64; 3], f64, f64)]| {
             let mut scratch = GroupedExactPosteriorScratch::default();
             scratch.compute_from_copies(
-                rows.iter().zip(&shares).map(|((l, by_descent, f), q)| GroupedCopiesRow {
-                    likelihood_by_copies: *l,
-                    all_alternative_by_descent: *by_descent,
-                    inbreeding: *f,
-                    uninformative: false,
-                    shares: q,
-                }),
+                rows.iter()
+                    .zip(&shares)
+                    .map(|((l, by_descent, f), q)| GroupedCopiesRow {
+                        likelihood_by_copies: *l,
+                        all_alternative_by_descent: *by_descent,
+                        inbreeding: *f,
+                        uninformative: false,
+                        shares: q,
+                    }),
                 [1.0, 0.3],
                 &[0.1, 0.3],
             );
@@ -892,14 +922,21 @@ mod review_2026_12_25 {
         for row in [0, 2, 6] {
             let (l, d, f) = rows[row];
             outbred[row] = (
-                [l[0], (1.0 - f) * l[1] + f * (l[0] + d) / 2.0, (1.0 - f) * l[2] + f * d],
+                [
+                    l[0],
+                    (1.0 - f) * l[1] + f * (l[0] + d) / 2.0,
+                    (1.0 - f) * l[2] + f * d,
+                ],
                 1.0,
                 0.0,
             );
         }
         let rewritten = run_rows(&outbred);
         for row in [1, 3, 4, 5] {
-            let (a, b) = (as_given.random_mating_prior(row), rewritten.random_mating_prior(row));
+            let (a, b) = (
+                as_given.random_mating_prior(row),
+                rewritten.random_mating_prior(row),
+            );
             for k in 0..3 {
                 assert!((a[k] - b[k]).abs() < 1e-7, "row {row}: {a:?} against {b:?}");
             }

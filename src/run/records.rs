@@ -51,8 +51,8 @@ use crate::locus_generation::{LocusKind, LocusLen, WitnessedLocusPositions};
 use crate::read_phase::record_reads::RecordReadAlleles;
 use crate::ref_seq::{EvictableRefSeq, RefSeq, RefSeqError};
 use crate::run::cohort_merge::build::LocusReads;
-use crate::types::GenomeRegion;
-use crate::vcf::assemble::{LocusEvidenceForOutput, SampleEvidenceForOutput};
+use crate::types::{GenomeRegion, Genotype};
+use crate::vcf::assemble::{LocusEvidenceForOutput, SampleEvidenceForOutput, written_genotypes};
 use crate::vcf::{
     FIRST_POSITION_OF_A_CONTIG, FilterVerdict, MapqPool, PaddingBase, TractAnnotation,
 };
@@ -66,25 +66,28 @@ use crate::window_coverage::WindowCoverage;
 /// production's generic path means by leaving it out. There is no gVCF and no reference block.
 ///
 /// **The test is on the calls the file would write, not on the ones the loop made.** A sample
-/// whose reads said nothing is written `./.` (spec §7.1) and carries no allele, so it cannot be
-/// what keeps a locus in the file — which is the same rule
-/// [`assemble_record`](crate::vcf::assemble::assemble_record) applies one step later.
+/// whose `PL` is 0 for every genotype is written `./.` (spec §7.1) and carries no allele, so it
+/// cannot be what keeps a locus in the file — the rule
+/// [`assemble_record`](crate::vcf::assemble::assemble_record) applies one step later, asked of the
+/// same function.
 #[must_use]
 pub fn a_written_genotype_carries_an_alternative(locus: &LocusInference) -> bool {
-    locus.per_sample.iter().any(|call| match call {
-        SampleGenotypeCall::Missing => false,
-        SampleGenotypeCall::Called {
-            genotype,
-            reads_were_uninformative,
-            ..
-        } => {
-            !*reads_were_uninformative
-                && genotype
-                    .alleles()
-                    .iter()
-                    .any(|allele| !allele.is_reference())
-        }
-    })
+    let carries_an_alternative = |genotype: &Genotype| {
+        genotype
+            .alleles()
+            .iter()
+            .any(|allele| !allele.is_reference())
+    };
+    // The loop's own genotypes first: where none of them carries an alternative no written one does.
+    locus
+        .per_sample
+        .iter()
+        .filter_map(|call| call.genotype())
+        .any(carries_an_alternative)
+        && written_genotypes(locus)
+            .into_iter()
+            .flatten()
+            .any(carries_an_alternative)
 }
 
 /// The two buffers [`reference_beside_locus`] reads the flanks into, kept by a worker across
@@ -368,47 +371,11 @@ pub(crate) enum OneBaseReread {
 /// argument, not fitted.
 const ON_THE_CUT_SIDE_OF_FOUR: f64 = 3.0;
 
-/// Whether the low-base-quality penalty is kept off loci with an indel allele: **yes, since
-/// 2026-12-20** (`calling_quality.md` §6.6; measured in
-/// `doc/devel/reports/day_2026-12-19_indels.md` §7). `PVC_LBQ_SNPS_ONLY=off` charges every locus
-/// as before, for a comparison run. Read once a process.
-///
-/// # Panics
-/// On a value other than `on` or `off`: a mistyped restoring value must not run as the default.
-fn low_base_quality_for_snps_only_from_environment() -> bool {
-    static SWITCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *SWITCH.get_or_init(|| {
-        let value = std::env::var("PVC_LBQ_SNPS_ONLY").ok();
-        low_base_quality_for_snps_only_under(value.as_deref())
-            .unwrap_or_else(|message| panic!("{message}"))
-    })
-}
-
-/// What a value of `PVC_LBQ_SNPS_ONLY` asks for, `None` for unset: the penalty for SNP loci only,
-/// unless `off`.
-///
-/// # Errors
-/// A value that is neither `on` nor `off` (review 2026-12-20, finding 11).
-fn low_base_quality_for_snps_only_under(value: Option<&str>) -> Result<bool, String> {
-    match value {
-        None | Some("" | "on") => Ok(true),
-        Some("off") => Ok(false),
-        Some(other) => Err(format!(
-            "PVC_LBQ_SNPS_ONLY={other} names no setting: on or off"
-        )),
-    }
-}
-
 /// Whether a locus with these written alleles, the reference first, is spared the low-base-quality
-/// penalty when the penalty is for SNPs only: any allele of another length than the reference is
-/// an indel allele, and the whole locus is spared with it.
-fn low_base_quality_spares_this_locus<'a>(
-    snps_only: bool,
-    mut alleles: impl Iterator<Item = &'a [u8]>,
-) -> bool {
-    if !snps_only {
-        return false;
-    }
+/// penalty, which is for SNPs only (since 2026-12-20, `calling_quality.md` §6.6; measured in
+/// `doc/devel/reports/day_2026-12-19_indels.md` §7): any allele of another length than the
+/// reference is an indel allele, and the whole locus is spared with it.
+fn low_base_quality_spares_this_locus<'a>(mut alleles: impl Iterator<Item = &'a [u8]>) -> bool {
     let Some(reference) = alleles.next() else {
         return false;
     };
@@ -1056,7 +1023,6 @@ pub fn evidence_for_output(
                     crate::cohort_observation::AlleleSharedDifferences {
                         allele: usize::from(written.get()),
                         positions: held.positions.clone(),
-                        pair_masks: held.pair_masks.clone(),
                     },
                 );
             }
@@ -1126,7 +1092,6 @@ pub fn evidence_for_output(
     let (corrected_site_quality, artifact_penalties) = match locus.artifact_test_counts() {
         Some(counts) => {
             let low_base_quality_weight = if low_base_quality_spares_this_locus(
-                low_base_quality_for_snps_only_from_environment(),
                 alleles_the_record_writes(locus.alleles().iter(), &locus.per_sample).into_iter(),
             ) {
                 0.0
@@ -1137,14 +1102,6 @@ pub fn evidence_for_output(
                 locus.uncorrected_site_quality(),
                 &counts,
                 low_base_quality_weight,
-            );
-            crate::calling::quality::artifact_correction::dump_artifact_odds(
-                observation.region.contig.get() as usize,
-                observation.region.start.get(),
-                locus.uncorrected_site_quality(),
-                &counts,
-                low_base_quality_weight,
-                quality,
             );
             (quality, Some(penalties))
         }

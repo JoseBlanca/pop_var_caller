@@ -310,7 +310,7 @@ rule that admits the split case would replace it here.*
 ([`read/input/read_groups.rs`](../../../../src/read/input/read_groups.rs)) reads `ID`, `SM`, `LB`
 and `PL` and has no platform-unit field. Adding one, and seeding the batching from it where a file
 declares it, is worth doing — GIAB's read names carry `HISEQ1:23:H9UD5ADXX:2:…` even though its `PU`
-says `unknown` — but **the user's `--sequenced-together` always wins**, because a declared `PU` is as
+says `unknown` — but **the user's `--sequencing-batches` always wins**, because a declared `PU` is as
 untrustworthy as the `PL` this module already refuses to group by.
 
 ### 1.7 `StratumFits` — the slippage lookup the caller borrows

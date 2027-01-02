@@ -28,7 +28,7 @@ use super::decompose::ReadEvent;
 use super::errors::WalkerError;
 use super::witnessed_ref::{WitnessedRefPositions, WitnessedRefRuns};
 use crate::locus_generation::{
-    LocusKind, LocusLen, ReadWitness, SampleLocusObservations, SequenceObservation,
+    LocusKind, LocusLen, ReadWitness, SampleLocusObservations, SequenceObservation, SinglingOut,
     read_placed_left,
 };
 
@@ -85,9 +85,9 @@ pub(super) struct ClipEvidenceScratch {
 /// pay 4–5 grow reallocations as contributors accumulate.
 /// Previously the largest remaining alloc site by bytes (228 MB
 /// on `pileup_walker_multi_op/L=5000`); see L6 in
-/// `ia/reviews/perf_pileup_2026-05-10.md`.
+/// `doc/devel/reports/reviews/perf_pileup_2026-05-10.md`.
 ///
-/// H1 in `ia/reviews/perf_pileup_2026-05-12.md` tried swapping
+/// H1 in `doc/devel/reports/reviews/perf_pileup_2026-05-12.md` tried swapping
 /// the `AHashMap` for a sorted `Vec<(u32, FoldedReadState)>` —
 /// the cumulative bench regressed 1.3 % on the mean with four of
 /// eight fixtures regressing 3–12 % (worst on `multi_op/5000`,
@@ -514,16 +514,6 @@ pub(super) struct ObservationKey {
     pub read_group: ReadGroupId,
 }
 
-/// One read's class contribution, under its pair's chain id (the fingerprint prototype).
-#[derive(Debug, Clone, Copy)]
-pub(super) struct ChainClass {
-    pub chain_id: crate::types::ChainId,
-    pub class: crate::read::read_class::ReadClassCode,
-    pub reads: u32,
-    pub mapq_sum: u32,
-    pub misplacement: crate::types::MisplacementTally,
-}
-
 /// One observation of a finished record, accumulated across the reads that share its
 /// [`ObservationKey`].
 #[derive(Debug, Clone)]
@@ -533,10 +523,6 @@ pub(super) struct KeyedObservation {
     /// The same reads by read class (`read_stray.md` §3.4), built beside `support` from each
     /// read's contribution.
     pub classes: crate::read::read_class::ReadClassTally,
-    /// **Each read's class contribution with its pair's chain id**, kept only while the
-    /// fingerprint prototype is on (`PVC_FINGERPRINT_OWN`, `read_stray.md` §3.5), so the split
-    /// can be rebuilt with fingerprinted pairs moved; empty otherwise, and then never allocated.
-    pub chain_classes: Vec<ChainClass>,
     /// **The chain ids of every read in this observation** — the reads that agreed with the
     /// reference included (the owner's ruling of 2026-08-17).
     ///
@@ -560,6 +546,8 @@ pub(super) struct KeyedObservation {
     /// per position, over the whole genome rather than at the positions where something
     /// varies. It is a departure from production.
     pub chain_ids: Vec<ChainId>,
+    /// The reads that stand out from `support`'s and `classes`' sums.
+    pub singling_out: SinglingOut,
 }
 
 /// One in-flight allele bucket inside an `OpenPileupRecord`.
@@ -607,7 +595,7 @@ pub(super) struct OpenPileupRecord {
     /// Match events at every position inside an open record's
     /// footprint would be re-folded once per walker step inside
     /// that footprint, multiplying every five-scalar value by
-    /// `ref_span` (B1 in `ia/reviews/pileup_2026-05-06.md`).
+    /// `ref_span` (B1 in `doc/devel/reports/reviews/pileup_2026-05-06.md`).
     ///
     folded_reads: FoldedReads,
     /// **How far a read must reach before it can tell this record's alleles apart**, when that
@@ -674,6 +662,9 @@ pub(super) struct OpenPileupRecord {
     ///
     /// Surfaced by widening insertion records (`record_span`, 2026-09-11); never specific
     /// to insertions, since a deletion's record has always been several positions wide.
+    ///
+    /// **Also the reads left out of this record because of their indel's width**
+    /// ([`LeftOutRead`]), which have to stay out of it the same way.
     mate_overlap_losers: SmallVec<[u32; 1]>,
     /// The reads that covered this record and witnessed **nothing** inside it — every
     /// position of their window masked, `N`, or otherwise silent, so there is no
@@ -918,7 +909,7 @@ impl OpenPileupRecord {
     /// covers. `saturating_add` defends against `pos` near
     /// `u32::MAX` on multi-Gbp chromosomes — without it the
     /// returned end wraps and `drain_aged` misreads it. Mi8 in
-    /// `ia/reviews/pileup_2026-05-11.md`.
+    /// `doc/devel/reports/reviews/pileup_2026-05-11.md`.
     pub fn footprint_end_exclusive(&self) -> u32 {
         self.pos.saturating_add(self.ref_span())
     }
@@ -963,20 +954,16 @@ impl OpenPileupRecord {
             reads_without_observation: 0,
             reads_discarded_by_cap: 0,
         };
-        self.keyed_observations_counting(record_end_exclusive, &mut counts, false)
+        self.keyed_observations_counting(record_end_exclusive, &mut counts)
     }
 
     /// As `keyed_observations`, but tallying each read's witness **in the loop that already
     /// resolved it** — `finalise` used to walk `folded_reads` a second time and call
     /// `witness_of` again on every one of them for exactly these four numbers.
-    ///
-    /// `keep_chain_classes` keeps each read's class contribution under its chain id
-    /// ([`KeyedObservation::chain_classes`]), for the fingerprint prototype.
     fn keyed_observations_counting(
         &self,
         record_end_exclusive: u32,
         witness_counts: &mut RecordWitnessCounts,
-        keep_chain_classes: bool,
     ) -> Vec<KeyedObservation> {
         let mut observations: Vec<KeyedObservation> = Vec::new();
         // **Which allele bucket each observation was built from, so grouping reads compares
@@ -1056,8 +1043,8 @@ impl OpenPileupRecord {
                         },
                         support: AlleleSupportStats::default(),
                         classes: crate::read::read_class::ReadClassTally::default(),
-                        chain_classes: Vec::new(),
                         chain_ids: Vec::new(),
+                        singling_out: SinglingOut::default(),
                     });
                     // Pushed in the same step as the observation it describes, so the two
                     // stay index-for-index.
@@ -1073,20 +1060,19 @@ impl OpenPileupRecord {
                 state.contribution.mapq_sum,
                 &state.contribution.misplacement,
             );
-            if keep_chain_classes {
-                observation.chain_classes.push(ChainClass {
-                    chain_id: state.chain_id,
-                    class: state.class,
-                    reads: state.contribution.num_obs,
-                    mapq_sum: state.contribution.mapq_sum,
-                    misplacement: state.contribution.misplacement,
-                });
-            }
             // **Every read folded here is named, whether it departed from the reference or
             // agreed with it** — the owner's ruling of 2026-08-17, and the whole of the
             // change: what a read's id is now used for is to say that it *was here*, and a
             // read that agreed with the reference was here just as much as one that did not.
             observation.chain_ids.push(state.chain_id);
+            let placed = &state.contribution.misplacement;
+            observation.singling_out.add(
+                state.chain_id,
+                placed.likely_misplaced_ln_placed
+                    + placed.doubtful_ln_placed
+                    + placed.other_ln_placed,
+                state.class,
+            );
         }
         for observation in &mut observations {
             observation.chain_ids.sort_unstable();
@@ -1489,29 +1475,8 @@ impl OpenPileupRecord {
     /// most two of each alive. The reference bytes are *not* handed back: they leave with
     /// the emitted locus, which is the one part of a record that genuinely has to be new
     /// each time.
-    ///
-    /// The walk closes records through
-    /// [`finalise_recycling_fingerprinted`](Self::finalise_recycling_fingerprinted); this form,
-    /// without the fingerprint, is the tests'.
-    #[cfg(test)]
-    pub fn finalise_recycling(
-        self,
-    ) -> (SampleLocusObservations, RecordWitnessCounts, RecordStorage) {
-        self.finalise_recycling_fingerprinted(None)
-    }
-
-    /// As [`finalise_recycling`](Self::finalise_recycling), and with `fingerprint` — the walk's
-    /// shared-difference store and the sample's own variant positions — the reads of every pair
-    /// carrying the other copy's fingerprint are moved to their fingerprinted classes
-    /// (`read_stray.md` §3.5, the prototype of `impl_plan/read_stray_fingerprint.md` step 3).
-    /// Reads, MAPQ sums and every other count are unchanged; an observation with no
-    /// fingerprinted pair keeps its split as it was.
-    pub(super) fn finalise_recycling_fingerprinted(
+    pub(super) fn finalise_recycling(
         mut self,
-        fingerprint: Option<(
-            &mut super::shared_differences::SharedDifferenceStore,
-            &[(u32, u32)],
-        )>,
     ) -> (SampleLocusObservations, RecordWitnessCounts, RecordStorage) {
         let record_pos = self.pos;
         let record_end_exclusive = self.footprint_end_exclusive();
@@ -1585,11 +1550,7 @@ impl OpenPileupRecord {
         // **The observations come from the reads, not from the bucket totals** (B1). See
         // `keyed_observations` for why, and for what makes the two agree at one read group.
         let without_observation_before = witness_counts.reads_without_observation;
-        let mut keyed = self.keyed_observations_counting(
-            record_end_exclusive,
-            &mut witness_counts,
-            fingerprint.is_some(),
-        );
+        let mut keyed = self.keyed_observations_counting(record_end_exclusive, &mut witness_counts);
         // Every folded read is resolved exactly once and lands in exactly one of three classes:
         // complete, partial, or set aside for stopping inside a slide the record could not
         // reach (`evidence_end_exclusive`), which `keyed_observations_counting` counts as reads
@@ -1628,13 +1589,9 @@ impl OpenPileupRecord {
                 .then_with(|| a.key.read_group.0.cmp(&b.key.read_group.0))
         });
 
-        let mut chain_classes: Vec<Vec<ChainClass>> = Vec::new();
         let observations = keyed
             .into_iter()
-            .map(|observation| {
-                if fingerprint.is_some() {
-                    chain_classes.push(observation.chain_classes);
-                }
+            .map(|mut observation| {
                 // Exhaustively destructured on the way out, in the direction that can lose
                 // information: a field added to ng's stats stops this compiling instead of
                 // being silently dropped at the boundary.
@@ -1656,10 +1613,22 @@ impl OpenPileupRecord {
                     classes.reads(),
                     classes.mapq_sum(),
                 );
+                let misplacement = misplacement.rounded();
+                // Only a read that crossed the record is followed into the next one.
+                let singled_out = if observation.key.read_witness == ReadWitness::Complete {
+                    observation.singling_out.finish(
+                        num_obs,
+                        &observation.chain_ids,
+                        classes.commonest(),
+                        misplacement,
+                    )
+                } else {
+                    Box::default()
+                };
                 SequenceObservation {
                     classes,
                     shared_differences: Box::default(),
-                    shared_difference_masks: Box::default(),
+                    singled_out,
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
                     bases: observation.key.bases.into_boxed_slice(),
@@ -1670,7 +1639,7 @@ impl OpenPileupRecord {
                     q_sum: crate::types::SummedLogError::from_nats(q_sum),
                     mapq_sum,
                     mapq_sum_sq,
-                    misplacement: misplacement.rounded(),
+                    misplacement,
                     placed_left,
                     num_low_quality: low_quality,
                     chain_ids: observation.chain_ids,
@@ -1713,35 +1682,6 @@ impl OpenPileupRecord {
             reads_discarded_by_cap: witness_counts.reads_discarded_by_cap,
             kind: LocusKind::Generic,
         };
-        let mut locus = locus;
-        if let Some((store, own)) = fingerprint {
-            let fingerprinted = store.fingerprinted_chains(&locus, own);
-            if !fingerprinted.is_empty() {
-                for (observation, chains) in locus.observations.iter_mut().zip(&chain_classes) {
-                    if !chains
-                        .iter()
-                        .any(|c| fingerprinted.binary_search(&c.chain_id).is_ok())
-                    {
-                        continue;
-                    }
-                    let mut tally = crate::read::read_class::ReadClassTally::default();
-                    for c in chains {
-                        let class = if fingerprinted.binary_search(&c.chain_id).is_ok() {
-                            c.class.with_fingerprint()
-                        } else {
-                            c.class
-                        };
-                        tally.add(class, c.reads, c.mapq_sum, &c.misplacement);
-                    }
-                    observation.classes = tally.rounded();
-                    debug_assert!(
-                        observation.classes.reads() == observation.num_obs
-                            && observation.classes.mapq_sum() == observation.mapq_sum,
-                        "a fingerprinted split keeps its observation's reads and MAPQ sum"
-                    );
-                }
-            }
-        }
         (locus, witness_counts, storage)
     }
 }
@@ -1868,7 +1808,7 @@ pub(super) struct OpenPileupRecordTable {
     /// here so the inner-fold's allele-equality check can run
     /// against a borrowed `&[u8]` and only `clone()` when adding a
     /// genuinely new allele. See L10/L11 in
-    /// `ia/reviews/perf_pileup_2026-05-10.md`.
+    /// `doc/devel/reports/reviews/perf_pileup_2026-05-10.md`.
     allele_seq_buf: Vec<u8>,
     /// Reusable scratch buffer for the per-(record, contributor) **witnessed runs**
     /// [`apply_events_into`] accumulates, the witness's counterpart to `allele_seq_buf`
@@ -1887,7 +1827,7 @@ pub(super) struct OpenPileupRecordTable {
     /// remove" list. Sized to ~1 entry per call at steady state;
     /// cleared between calls so a per-call `Vec` allocation is not
     /// paid each walker step. H2 in
-    /// `ia/reviews/perf_pileup_2026-05-12.md`.
+    /// `doc/devel/reports/reviews/perf_pileup_2026-05-12.md`.
     closing_keys_buf: Vec<u32>,
     /// Reusable destination for [`RefSeq::fetch_into`] in `widen` —
     /// the buffer that came free with A0's move off
@@ -1931,21 +1871,8 @@ pub(super) struct OpenPileupRecordTable {
     spare: Vec<RecordStorage>,
     /// Per-instance cap on per-record reference span, mirrors
     /// `WalkerConfig::max_record_span`. M11 in
-    /// `ia/reviews/pileup_2026-05-11.md`.
+    /// `doc/devel/reports/reviews/pileup_2026-05-11.md`.
     max_record_span: u32,
-    /// **Whether a mate-overlap loser is any pair's worse mate, and not only an indel
-    /// contest's** (`PVC_MATE_OVERLAP=fragment`, and the default rule
-    /// [`FragmentPosterior`](super::MateOverlapRule::FragmentPosterior)).
-    /// Two things in [`process_position`] then change, both because every pair at a position
-    /// now leaves a loser and the better mate is chosen position by position:
-    ///
-    /// - **a record never bars both mates of one pair.** Inside a record several positions
-    ///   wide the pair can lose a different mate at each; barring both would drop the fragment
-    ///   from the record. The first mate barred stays barred and the other stands for the pair;
-    /// - **a mate withdraws what it folded when it is barred**, not only when it next arrives
-    ///   as a contributor: it is out of this position's contributors, so if the record ends
-    ///   here it would otherwise leave its earlier fold beside its mate's.
-    one_read_per_fragment: bool,
     /// **The first base of the region being walked**, or `None` when the table was never
     /// pointed at one (unit tests). Region-scoped: set by
     /// [`begin_region`](Self::begin_region).
@@ -1962,6 +1889,26 @@ pub(super) struct OpenPileupRecordTable {
     ///   ([`deletion_claimed_at_region_start`]);
     /// - any other event anchored before it stops short of it.
     region_first_base: Option<u32>,
+    /// The reads an event of theirs put past [`max_record_span`](Self::max_record_span), kept
+    /// while that event or the record it met can still be reached. Empty on almost every walk.
+    left_out_reads: Vec<LeftOutRead>,
+}
+
+/// **A read left out because one of its indels would have made a record wider than the walk
+/// holds**: its deletion starts inside a record that another read opened and ends more than
+/// `max_record_span` bases after that record's start, or its insertion alone is that long.
+///
+/// The read is left out of that record, and of every other record its indel reaches, whose own
+/// reads would otherwise be compared with the end of a deletion the record does not cover. It
+/// counts everywhere else. So what is lost depends only on the reads around the indel: not on
+/// the order they arrive in, nor on where the walk started.
+#[derive(Debug, Clone, Copy)]
+struct LeftOutRead {
+    read_id: u32,
+    /// The anchor of the record the indel met, if one was open there.
+    record: Option<u32>,
+    /// One past the last reference base the indel reaches.
+    indel_end_exclusive: u32,
 }
 
 impl Default for OpenPileupRecordTable {
@@ -1991,22 +1938,89 @@ impl OpenPileupRecordTable {
             spare: Vec::new(),
             max_record_span,
             region_first_base: None,
-            one_read_per_fragment: false,
+            left_out_reads: Vec::new(),
         }
     }
 
-    /// Fold under a mate-overlap rule that leaves one read per fragment
-    /// ([`MateOverlapRule::one_read_per_fragment`](super::MateOverlapRule::one_read_per_fragment)).
-    /// See [`one_read_per_fragment`](Self::one_read_per_fragment).
-    pub fn with_one_read_per_fragment(mut self, one_read_per_fragment: bool) -> Self {
-        self.one_read_per_fragment = one_read_per_fragment;
-        self
+    /// Whether no read is being left out of the records around the walker: see [`LeftOutRead`].
+    #[inline]
+    pub(super) fn leaves_no_read_out(&self) -> bool {
+        self.left_out_reads.is_empty()
+    }
+
+    /// Forget the left-out reads whose indel and record the walker has passed.
+    fn forget_passed_left_out_reads(&mut self, walker_pos: u32) {
+        let Self {
+            records,
+            left_out_reads,
+            ..
+        } = self;
+        left_out_reads.retain(|left| {
+            left.indel_end_exclusive > walker_pos
+                || left
+                    .record
+                    .and_then(|anchor| records.get(&anchor))
+                    .is_some_and(|record| record.footprint_end_exclusive() > walker_pos)
+        });
+    }
+
+    /// Whether `read_id` is left out at `walker_pos`. Only after
+    /// [`forget_passed_left_out_reads`](Self::forget_passed_left_out_reads) there: every read
+    /// still listed is left out of the position.
+    fn leaves_out(&self, read_id: u32) -> bool {
+        self.left_out_reads
+            .iter()
+            .any(|left| left.read_id == read_id)
+    }
+
+    /// **The entry for a read whose `event` would make a record wider than
+    /// [`max_record_span`](Self::max_record_span)**, and the first base that record would have
+    /// held of it; `None` for every event that fits.
+    ///
+    /// Judged on the width the event needs, without its slide, which is cut to fit. The record
+    /// it would join starts where it starts whatever the other reads at this position show, so
+    /// the answer does not depend on the order of the reads.
+    fn left_out_by(
+        &self,
+        read_id: u32,
+        event: &ReadEvent,
+        region_end: Option<u32>,
+        junction: Option<JunctionAtRegionStart>,
+    ) -> Option<(LeftOutRead, u32)> {
+        if matches!(event, ReadEvent::Match { .. })
+            || inserted_past_the_regions_last_base(event, region_end)
+        {
+            return None;
+        }
+        let needed = NeededFootprint::of(event, self.region_first_base, junction);
+        let end = clamped_to_region(
+            needed.start,
+            needed.start.saturating_add(needed.span),
+            region_end,
+        );
+        let record = self.find_overlapping(needed.start, end);
+        if end - record.unwrap_or(needed.start) <= self.max_record_span {
+            return None;
+        }
+        let indel_end_exclusive = event
+            .anchor_pos()
+            .saturating_add(event.footprint_span())
+            .max(needed.start.saturating_add(1));
+        Some((
+            LeftOutRead {
+                read_id,
+                record,
+                indel_end_exclusive,
+            },
+            needed.start,
+        ))
     }
 
     /// Point the table at a region beginning at `first_base` (1-based). See
     /// [`region_first_base`](Self::region_first_base).
     pub fn begin_region(&mut self, first_base: Option<u32>) {
         self.region_first_base = first_base;
+        self.left_out_reads.clear();
     }
 
     /// Take back the storage of a record that has just been closed, for the next one to be
@@ -2047,7 +2061,7 @@ impl OpenPileupRecordTable {
     /// perf-hoisted `allele_seq_buf`. The caller is expected to
     /// have drained `records` already (via `drain_all`); the
     /// debug-assert pins that contract. Mi11 in
-    /// `ia/reviews/pileup_2026-05-11.md`.
+    /// `doc/devel/reports/reviews/pileup_2026-05-11.md`.
     pub fn reset(&mut self) {
         debug_assert!(
             self.records.is_empty(),
@@ -2060,6 +2074,7 @@ impl OpenPileupRecordTable {
         self.closing_keys_buf.clear();
         self.widen_bases_buf.clear();
         self.refold_ids_buf.clear();
+        self.left_out_reads.clear();
     }
 
     /// The lowest anchor position still open, or `None` when nothing is —
@@ -2084,7 +2099,7 @@ impl OpenPileupRecordTable {
     /// `walker_pos` (a wide deletion still in flight) does *not*
     /// imply later keys are also not-aged: a narrower record
     /// opened after it may have closed already. See finding Mi6
-    /// in `ia/reviews/pileup_2026-05-11.md`. Iteration is bounded
+    /// in `doc/devel/reports/reviews/pileup_2026-05-11.md`. Iteration is bounded
     /// to keys strictly less than `walker_pos` — a record at
     /// `pos ≥ walker_pos` has `footprint_end_exclusive ≥ pos + 1
     /// > walker_pos`, so it cannot be aged this step.
@@ -2156,7 +2171,7 @@ impl OpenPileupRecordTable {
         // The range bound `lo..=event_start` already guarantees
         // `q ≤ event_start`, and the precondition gives
         // `event_start < event_end`, so `q < event_end` is
-        // implied. Mi8 in `ia/reviews/pileup_2026-05-09.md`.
+        // implied. Mi8 in `doc/devel/reports/reviews/pileup_2026-05-09.md`.
         let lo = event_start.saturating_sub(self.max_record_span);
         for (q, rec) in self.records.range_inclusive_rev(lo, event_start) {
             if rec.footprint_end_exclusive() > event_start {
@@ -2857,8 +2872,8 @@ fn fold_read_into_record(
 /// bucket and its `witnessed` extent are recomputed. That is not an optimisation, it is
 /// the correctness argument: a widen changes *which positions the record covers*, not
 /// *what quality evidence a read carried*. `q_sum` in particular encodes decisions the
-/// **walk** took at earlier positions and replayed into the fold — a mate-overlap loser's
-/// zeroed Match, an agree-case keeper's summed BQ — and those live on the `ReadContribution`
+/// **walk** took at earlier positions and replayed into the fold — the quality a disagreement
+/// left the kept mate of an overlapping pair — and those live on the `ReadContribution`
 /// of the position they were taken at, which is long gone by the time a later widen fires.
 /// Recomputing quality here would silently undo every reconciliation made earlier in the
 /// record's footprint, which is exactly the failure spec §5 names: *"forget the replay and
@@ -3085,7 +3100,7 @@ fn evict_unsupported_alleles(alleles: &mut Vec<OpenAllele>, folded_reads: &mut F
 /// so the caller can hold an independent borrow on the record's
 /// `ref_seq` (e.g. for [`apply_events_into`]) at the same time.
 /// This is what lets `process_position` avoid cloning `ref_seq` per
-/// affected record. Mi6 in `ia/reviews/pileup_2026-05-09.md`.
+/// affected record. Mi6 in `doc/devel/reports/reviews/pileup_2026-05-09.md`.
 #[cfg(test)]
 pub(super) fn find_or_create_allele_index(alleles: &mut Vec<OpenAllele>, seq: Vec<u8>) -> usize {
     if let Some(idx) = alleles.iter().position(|a| a.seq == seq) {
@@ -3100,7 +3115,7 @@ pub(super) fn find_or_create_allele_index(alleles: &mut Vec<OpenAllele>, seq: Ve
 /// without taking ownership. Used by the hot-path fold so the
 /// caller can run an equality check against a reusable buffer and
 /// only `clone()` the bytes when a genuinely new allele is added.
-/// L10 in `ia/reviews/perf_pileup_2026-05-10.md`.
+/// L10 in `doc/devel/reports/reviews/perf_pileup_2026-05-10.md`.
 pub(super) fn find_allele_index(alleles: &[OpenAllele], seq: &[u8]) -> Option<usize> {
     // **One base is the case, not a case.** A record is one reference base wide unless an
     // indel widened it, and a read folding into it presents one base — so this comparison
@@ -3428,6 +3443,67 @@ fn record_span(event: &ReadEvent) -> u32 {
     }
 }
 
+/// **Where an event's record starts, and how wide the event needs it to be**, before the slide of
+/// an indel through a repeat is added and before the region's last base cuts it.
+#[derive(Debug, Clone, Copy)]
+struct NeededFootprint {
+    start: u32,
+    span: u32,
+    /// Whether the event is a junction insertion the region claims
+    /// ([`claimed_junction_insertion`]).
+    claimed: bool,
+}
+
+impl NeededFootprint {
+    fn of(
+        ev: &ReadEvent,
+        region_first_base: Option<u32>,
+        junction: Option<JunctionAtRegionStart>,
+    ) -> Self {
+        // **A claimed junction insertion is re-homed onto the region's first base**
+        // (`claimed_junction_insertion`): its anchor belongs to the repeat ground
+        // before this region, so the record it opens or joins covers the region's
+        // first base instead — one base, the insertion's own footprint — and the
+        // fold spells the inserted bases before it. Every other event keeps its
+        // anchor.
+        let claimed = claimed_junction_insertion(ev, junction);
+        // **A deletion reaching into the region from before it is the region's too**
+        // (`deletion_claimed_at_region_start`): its record starts on the region's first
+        // base and covers only the deleted bases inside the region.
+        let claimed_deletion_start = deletion_claimed_at_region_start(ev, region_first_base);
+        let start = if claimed {
+            ev.anchor_pos().saturating_add(1)
+        } else if let Some(first) = claimed_deletion_start {
+            first
+        } else {
+            ev.anchor_pos()
+        };
+        // The width the event's own footprint gives the record from `start`: for a
+        // claimed deletion only the part of it inside the region.
+        let span = match claimed_deletion_start {
+            Some(first) => ev
+                .anchor_pos()
+                .saturating_add(record_span(ev))
+                .saturating_sub(first),
+            None => record_span(ev),
+        };
+        // **An event anchored before the region stops at the region's first base.** It is
+        // in the halo, and the generator drops its record; a footprint reaching in would
+        // take the region's first positions into that record and lose them with it. Only
+        // an insertion the region does not claim can still reach that far here — a match
+        // is one base wide, and a deletion that reaches in has been claimed above.
+        let span = match region_first_base {
+            Some(first) if start < first => span.min(first - start),
+            _ => span,
+        };
+        Self {
+            start,
+            span,
+            claimed,
+        }
+    }
+}
+
 /// The furthest a slide is followed, in bases past the indel's left-most placement. A slide
 /// this long is a repeat well past the 100-base satellite cap, which region typing never hands
 /// to a generic region, so the bound only keeps one fetch small; it is not a policy.
@@ -3567,7 +3643,7 @@ pub(super) fn process_position(
     chrom_id: u32,
     contributors: &[ReadContribution],
     truncated_by_cap: &[u32],
-    // The reads dropped at this position as indel mate-overlap losers — see
+    // The reads dropped at this position as mate-overlap losers — see
     // `OpenPileupRecord::mate_overlap_losers`, which is where they are barred.
     mate_overlap_losers: &[u32],
     active_reads: &ActiveReads,
@@ -3580,6 +3656,10 @@ pub(super) fn process_position(
 ) -> Result<ProcessOutcome, WalkerError> {
     let mut affected: Vec<u32> = Vec::new();
     let mut widen_count: u64 = 0;
+    let mut reads_left_out_as_too_wide: u64 = 0;
+    if !open.leaves_no_read_out() {
+        open.forget_passed_left_out_reads(walker_pos);
+    }
     // Every read carrying one indel brings its own copy of the event, so the slide is worked
     // out once per distinct indel at this position, not once per read.
     let mut indel_spans: Vec<(u32, u32, Option<&[u8]>, u32)> = Vec::new();
@@ -3588,47 +3668,43 @@ pub(super) fn process_position(
     // Step 3: each event either lands in an existing record (and
     // possibly widens it) or opens a fresh one.
     for contrib in contributors {
+        // **A read whose indel would make a record wider than the walk holds is left out**
+        // (`LeftOutRead`), all of its events here with it, so that it opens no record it is then
+        // left out of.
+        if open.leaves_out(contrib.read_id) {
+            continue;
+        }
+        if let Some((left, first_base)) = contrib
+            .events_at_pos
+            .iter()
+            .find_map(|ev| open.left_out_by(contrib.read_id, ev, region_end, junction))
+        {
+            // Only where the region being walked would have kept the record; what is before and
+            // after it is another region's to count.
+            if open
+                .region_first_base
+                .is_none_or(|first| first_base >= first)
+                && region_end.is_none_or(|last| first_base <= last)
+            {
+                reads_left_out_as_too_wide += 1;
+            }
+            if let Some(key) = left.record
+                && !affected.contains(&key)
+            {
+                affected.push(key);
+            }
+            open.left_out_reads.push(left);
+            continue;
+        }
         for ev in &contrib.events_at_pos {
-            // **A claimed junction insertion is re-homed onto the region's first base**
-            // (`claimed_junction_insertion`): its anchor belongs to the repeat ground
-            // before this region, so the record it opens or joins covers the region's
-            // first base instead — one base, the insertion's own footprint — and the
-            // fold spells the inserted bases before it. Every other event keeps its
-            // anchor.
-            let claimed = claimed_junction_insertion(ev, junction);
-            // **A deletion reaching into the region from before it is the region's too**
-            // (`deletion_claimed_at_region_start`): its record starts on the region's first
-            // base and covers only the deleted bases inside the region.
-            let claimed_deletion_start =
-                deletion_claimed_at_region_start(ev, open.region_first_base);
-            let event_start = if claimed {
-                ev.anchor_pos().saturating_add(1)
-            } else if let Some(first) = claimed_deletion_start {
-                first
-            } else {
-                ev.anchor_pos()
-            };
             if inserted_past_the_regions_last_base(ev, region_end) {
                 continue;
             }
-            // The width the event's own footprint gives the record from `event_start`: for a
-            // claimed deletion only the part of it inside the region.
-            let unslid_span = match claimed_deletion_start {
-                Some(first) => ev
-                    .anchor_pos()
-                    .saturating_add(record_span(ev))
-                    .saturating_sub(first),
-                None => record_span(ev),
-            };
-            // **An event anchored before the region stops at the region's first base.** It is
-            // in the halo, and the generator drops its record; a footprint reaching in would
-            // take the region's first positions into that record and lose them with it. Only
-            // an insertion the region does not claim can still reach that far here — a match
-            // is one base wide, and a deletion that reaches in has been claimed above.
-            let unslid_span = match open.region_first_base {
-                Some(first) if event_start < first => unslid_span.min(first - event_start),
-                _ => unslid_span,
-            };
+            let NeededFootprint {
+                start: event_start,
+                span: unslid_span,
+                claimed,
+            } = NeededFootprint::of(ev, open.region_first_base, junction);
             // A claimed junction insertion is re-homed onto the region's first base and keeps
             // its own width there; every other indel's record reaches its right-most placement.
             let before_region = open
@@ -3709,10 +3785,10 @@ pub(super) fn process_position(
                 slid_end,
                 region_end,
             );
-            // **The slide never makes a record too wide to walk.** `RecordTooWide` is fatal,
-            // and a slide is ground the evidence would like rather than ground a read
-            // demands, so past the cap it stops short: the record keeps at least the width
-            // `record_span` gives it, which is what the cap has always been checked against.
+            // **The slide never makes a record too wide to walk.** A read whose own indel passes
+            // the cap was left out above. A slide is ground the evidence would like rather than
+            // ground a read demands, so past the cap it stops short: the record keeps at least
+            // the width `record_span` gives it, which is what the cap is checked against.
             // The table is keyed by anchor, so the record the event joins starts at `k`.
             let unslid_end = clamped_to_region(
                 event_start,
@@ -3817,9 +3893,8 @@ pub(super) fn process_position(
         spare: _,
         max_record_span: _,
         region_first_base: _,
-        one_read_per_fragment,
+        left_out_reads,
     } = open;
-    let one_read_per_fragment = *one_read_per_fragment;
     for key in affected {
         // PANIC-FREE: every key in `affected` was either inserted
         // by `open_new` or returned by `find_overlapping` in the
@@ -3841,35 +3916,58 @@ pub(super) fn process_position(
         // reaches are the records the pair was contested inside; a loser barred here stays
         // barred for as long as the record lives, which is the whole point — the position
         // it lost at is walked past long before the record closes.
+        //
+        // A read left out for its indel's width is barred the same way, and first: where its
+        // mate loses a contest here, the mate is then the one that stands for the pair.
+        let mut a_read_was_left_out = false;
+        for left in left_out_reads.iter() {
+            if left.record != Some(rec_pos) && left.indel_end_exclusive <= rec_pos {
+                continue;
+            }
+            a_read_was_left_out = true;
+            if let Some(previous) = rec.folded_reads.remove(left.read_id) {
+                subtract_contribution(
+                    &mut rec.alleles[previous.allele_index].support,
+                    &previous.contribution,
+                );
+            }
+            if !rec.mate_overlap_losers.contains(&left.read_id) {
+                rec.mate_overlap_losers.push(left.read_id);
+            }
+        }
         for loser in mate_overlap_losers {
             if rec.mate_overlap_losers.contains(loser) {
                 continue;
             }
-            if one_read_per_fragment {
-                // See `OpenPileupRecordTable::one_read_per_fragment` for both steps.
-                //
-                // A barred read that has since left the active set has no chain id to
-                // compare, and needs none: its mate can no longer be contested against it.
-                let chain_of = |read_id: u32| {
-                    active_reads
-                        .get_by_read_id(read_id)
-                        .map(|active| active.chain_id)
-                };
-                let chain_id = chain_of(*loser);
-                if chain_id.is_some()
-                    && rec
-                        .mate_overlap_losers
-                        .iter()
-                        .any(|&barred| chain_of(barred) == chain_id)
-                {
-                    continue;
-                }
-                if let Some(previous) = rec.folded_reads.remove(*loser) {
-                    subtract_contribution(
-                        &mut rec.alleles[previous.allele_index].support,
-                        &previous.contribution,
-                    );
-                }
+            // **A record never bars both mates of one pair.** The better mate is chosen position
+            // by position, so inside a record several positions wide the pair can lose a
+            // different mate at each; barring both would drop the fragment from the record. The
+            // first mate barred stays barred and the other stands for the pair.
+            //
+            // A barred read that has since left the active set has no chain id to
+            // compare, and needs none: its mate can no longer be contested against it.
+            let chain_of = |read_id: u32| {
+                active_reads
+                    .get_by_read_id(read_id)
+                    .map(|active| active.chain_id)
+            };
+            let chain_id = chain_of(*loser);
+            if chain_id.is_some()
+                && rec
+                    .mate_overlap_losers
+                    .iter()
+                    .any(|&barred| chain_of(barred) == chain_id)
+            {
+                continue;
+            }
+            // **A mate withdraws what it folded when it is barred**, not only when it next
+            // arrives as a contributor: it is out of this position's contributors, so if the
+            // record ends here it would otherwise leave its earlier fold beside its mate's.
+            if let Some(previous) = rec.folded_reads.remove(*loser) {
+                subtract_contribution(
+                    &mut rec.alleles[previous.allele_index].support,
+                    &previous.contribution,
+                );
             }
             rec.mate_overlap_losers.push(*loser);
         }
@@ -3926,9 +4024,9 @@ pub(super) fn process_position(
             // that could reach in from an earlier anchor. `spans_only_its_anchors` states
             // that condition and proves the equality term by term.
             //
-            // The two BQ rewrites below are why this is a borrow and not a move: they
-            // mutate, and `events_at_pos` belongs to the contributor. A contributor
-            // carrying either one falls back to the cursor, which is the same work as
+            // The BQ rewrite below is why this is a borrow and not a move: it
+            // mutates, and `events_at_pos` belongs to the contributor. A contributor
+            // carrying one falls back to the cursor, which is the same work as
             // before — mate-overlap reconciliation is the case that pays for its own
             // window.
             // **And never for a record on a junction's first base**: its window carries a
@@ -3936,8 +4034,7 @@ pub(super) fn process_position(
             // `events_at_pos` at the record's own position cannot hold — reusing it here
             // would re-fold the carrying read without its insertion and quietly overwrite
             // the observation that had it.
-            let reuse_events_at_pos = !contrib.bq_zero_in_window
-                && contrib.bq_override_at_walker_pos.is_none()
+            let reuse_events_at_pos = contrib.bq_override_at_walker_pos.is_none()
                 && rec_pos == walker_pos
                 && rec_end == walker_pos.saturating_add(1)
                 && junction.is_none_or(|junction| junction.first_base != rec_pos)
@@ -3947,16 +4044,9 @@ pub(super) fn process_position(
             } else {
                 window_of_read(active_read, rec_pos, rec_end, junction)
             };
-            if contrib.bq_zero_in_window {
-                for ev in &mut window_events {
-                    zero_event_bq(ev);
-                }
-            }
             if let Some(override_bq) = contrib.bq_override_at_walker_pos {
-                // S7 mate-overlap math: the agree-case keeper's
-                // walker_pos event carries the summed BQ; the
-                // disagree-case winner's carries the 0.8-scaled
-                // BQ. Apply only at the walker_pos anchor —
+                // The kept mate of a disagreeing pair carries the quality the
+                // disagreement leaves it. Apply only at the walker_pos anchor —
                 // window events at other positions keep cursor-
                 // original BQ.
                 for ev in &mut window_events {
@@ -4013,9 +4103,17 @@ pub(super) fn process_position(
         // `finalise` is what does, every walk in the suite. (It used to say a parity test
         // on the emitted records caught it; D1 mutated the code and found that it did not.)
         evict_unsupported_alleles(fold_state.alleles, fold_state.folded_reads);
+
+        // A record only the left-out read had opened holds nothing: no read, so no locus.
+        if a_read_was_left_out && fold_state.folded_reads.is_empty() {
+            records.remove(&key);
+        }
     }
 
-    Ok(ProcessOutcome { widen_count })
+    Ok(ProcessOutcome {
+        widen_count,
+        reads_left_out_as_too_wide,
+    })
 }
 
 /// Side-effect counters returned by `process_position` so the
@@ -4027,26 +4125,9 @@ pub(super) struct ProcessOutcome {
     /// Excludes fresh `open_new` calls and re-finds where the
     /// event already fits inside the record's footprint.
     pub widen_count: u64,
-}
-
-/// Zero a `Match` event's `bq_baq` in place; leave indel
-/// `bq_proxy` untouched. Used by the open-record fold when a
-/// contributor is flagged as the match-only mate-overlap loser:
-/// the rule (`pileup_walker.md` §"Mate overlap") zeros the
-/// Match at the overlap *position*, not all events in the
-/// loser's haplotype window. Indels in the same window sit at
-/// different anchors and carry independent evidence.
-///
-/// In today's pipeline the narrowing is invisible — the
-/// haplotype-level `min` in `min_bq_for_read` collapses to 0 via
-/// the zeroed Match regardless. The narrow version is correct
-/// against a wider class of future reductions (median, weighted)
-/// and matches the spec wording. Mi3 in
-/// `ia/reviews/pileup_2026-05-09.md`.
-fn zero_event_bq(ev: &mut ReadEvent) {
-    if let ReadEvent::Match { bq_baq, .. } = ev {
-        *bq_baq = 0;
-    }
+    /// Reads left out here because an indel of theirs would have made a record of the region
+    /// wider than the walk holds ([`LeftOutRead`]).
+    pub reads_left_out_as_too_wide: u64,
 }
 
 fn add_contribution(support: &mut AlleleSupportStats, c: &AlleleSupportStats) {
@@ -4068,7 +4149,7 @@ fn subtract_contribution(support: &mut AlleleSupportStats, c: &AlleleSupportStat
     // through tests.
     //
     // `debug_assert!` peer per Mi7 in
-    // `ia/reviews/pileup_2026-05-11.md`: in debug builds (and
+    // `doc/devel/reports/reviews/pileup_2026-05-11.md`: in debug builds (and
     // tests) we trip loudly on an underflow rather than letting
     // it saturate silently. `q_sum` is signed `f64` and is left
     // as a raw subtract — negatives are legal there by design.
@@ -4253,22 +4334,11 @@ pub(super) struct ReadContribution {
     /// mate-overlap positions per the spec — not a faithful proxy
     /// for "earlier alignment_start").
     pub mate_role: super::MateRole,
-    /// Set by `resolve_mate_overlap_at_pos` when this contributor
-    /// is the loser of a Match-only mate-overlap. The fold zeroes
-    /// the BQ on every event it pulls from this contributor's
-    /// cursor — equivalent to the eager design's in-place mutation
-    /// of the cloned full-window event list.
-    pub bq_zero_in_window: bool,
-    /// Set by `resolve_mate_overlap_at_pos` (S7) on the surviving
-    /// side of a Match-only mate-overlap pair: the agree-case
-    /// keeper carries the *summed* BQ (capped at 200), and the
-    /// disagree-case winner carries its BQ scaled by 0.8. The fold
-    /// rewrites the BQ on any window event whose anchor is
-    /// walker_pos to this value. Other window-event positions
-    /// keep their cursor-original BQ — the override is per-position,
-    /// matching our per-walker_pos resolution model rather than
-    /// samtools' admission-time mutation of the entire overlap
-    /// region.
+    /// Set by `resolve_mate_overlap_at_pos` on the kept mate of a pair whose mates disagree: the
+    /// quality the disagreement leaves it. The fold rewrites the BQ of a window event whose anchor
+    /// is walker_pos to this value. Other window-event positions keep their cursor-original BQ:
+    /// the override is per-position, matching our per-walker_pos resolution model rather than
+    /// samtools' admission-time mutation of the entire overlap region.
     pub bq_override_at_walker_pos: Option<u8>,
 }
 
@@ -4586,74 +4656,6 @@ mod tests {
             next.folded_reads.capacity() >= held,
             "a record opened after one holding {held} reads has room for only {}",
             next.folded_reads.capacity(),
-        );
-    }
-
-    /// **The fingerprint prototype moves the reads of fingerprinted pairs to their fingerprinted
-    /// classes and changes nothing else** (`read_stray.md` §3.5): three reference pairs, two of
-    /// them sharing a difference 50 bases on. Without the fingerprint, or with the difference
-    /// among the sample's own variants, the split is the plain one.
-    #[test]
-    fn fingerprinted_pairs_move_to_their_fingerprinted_classes_at_close() {
-        use super::super::shared_differences::SharedDifferenceStore;
-        use crate::read::read_class::{ReadClassCode, ReadClassSplit};
-        let reference = fa(&"ACGT".repeat(40));
-        let close = |own: Option<&[(u32, u32)]>| -> ReadClassSplit {
-            let mut table = OpenPileupRecordTable::new();
-            let record = table.open_new(0, 1, 1, &reference).expect("record at 1");
-            for chain_id in 1..=3u64 {
-                record.folded_reads.insert(
-                    chain_id as u32,
-                    FoldedReadState {
-                        allele_index: 0,
-                        contribution: AlleleSupportStats {
-                            num_obs: 1,
-                            mapq_sum: 60,
-                            mapq_sum_sq: 3_600,
-                            ..AlleleSupportStats::default()
-                        },
-                        chain_id,
-                        read_group: ReadGroupId(0),
-                        witnessed: WitnessedRefPositions::from_half_open_runs([(1, 2)])
-                            .expect("one run of one position"),
-                        aligned_end_exclusive: 2,
-                        aligned_start: 1,
-                        class: ReadClassCode::TOP_IN_PLACE,
-                    },
-                );
-            }
-            let mut closed = Vec::new();
-            table.drain_aged_into(2, &mut closed);
-            let record = closed.pop().expect("the record at 1 closed");
-            let mut store = SharedDifferenceStore::default();
-            store.admit(0, 1, 1, vec![(51, 2)]);
-            store.admit(0, 1, 2, vec![(51, 2)]);
-            store.admit(0, 1, 3, vec![(60, 1)]);
-            let (locus, _, _) =
-                record.finalise_recycling_fingerprinted(own.map(|own| (&mut store, own)));
-            assert_eq!(locus.observations.len(), 1);
-            assert_eq!(locus.observations[0].num_obs, 3);
-            locus.observations[0].classes.clone()
-        };
-        let plain = close(None);
-        assert_eq!(
-            plain
-                .iter()
-                .map(|c| (c.class, c.reads, c.mapq_sum))
-                .collect::<Vec<_>>(),
-            vec![(ReadClassCode::TOP_IN_PLACE, 3, 180)]
-        );
-        assert_eq!(close(Some(&[(0, 51)])), plain);
-        let moved = close(Some(&[]));
-        assert_eq!(
-            moved
-                .iter()
-                .map(|c| (c.class, c.reads, c.mapq_sum))
-                .collect::<Vec<_>>(),
-            vec![
-                (ReadClassCode::TOP_IN_PLACE, 1, 60),
-                (ReadClassCode::TOP_IN_PLACE.with_fingerprint(), 2, 120),
-            ]
         );
     }
 
@@ -5025,7 +5027,7 @@ mod tests {
         // suppressing the would-be REF anchor push. The cursor's
         // CIGAR walk satisfies this order by construction (M op
         // before I op at the same anchor). Mi9 in
-        // `ia/reviews/pileup_2026-05-09.md`.
+        // `doc/devel/reports/reviews/pileup_2026-05-09.md`.
         let ref_seq = b"ACGTA";
         let m = ReadEvent::Match {
             ref_pos: 100,
@@ -5418,7 +5420,6 @@ mod tests {
                     bq_baq_at_walker_pos: bq,
                     alignment_start: entry.read.alignment_start,
                     mate_role: entry.read.mate_role,
-                    bq_zero_in_window: false,
                     bq_override_at_walker_pos: None,
                 })
             })
@@ -5574,8 +5575,8 @@ mod tests {
     ///
     /// A widen changes which positions the record covers, not what quality evidence a
     /// read carried. `q_sum` in particular encodes decisions the walk took at *earlier*
-    /// positions and replayed into the fold — a mate-overlap loser's zeroed Match, an
-    /// agree-case keeper's summed BQ — and those live on the `ReadContribution` of the
+    /// positions and replayed into the fold — the quality a disagreement left the kept mate
+    /// of an overlapping pair — and those live on the `ReadContribution` of the
     /// position they were taken at, which is gone by the time a later widen fires.
     ///
     /// Here the opener's contribution is stamped with a quality no recomputation could
@@ -7051,65 +7052,6 @@ mod tests {
         assert_eq!(rec.alleles[idx2].support.num_obs, 1);
         // REF + ACT = 2 buckets total.
         assert_eq!(rec.alleles.len(), 2);
-    }
-
-    #[test]
-    fn zero_event_bq_zeros_match_only_preserving_indel_proxies() {
-        // Mate-overlap loser's BQ is zeroed across its haplotype
-        // window. Per `pileup_walker.md` §"Mate overlap", the rule
-        // applies to the Match event at the overlap position — the
-        // loser's *indel* events (which can sit at other positions
-        // in the window) carry independent evidence and must keep
-        // their `bq_proxy`. Today the haplotype-level `min`
-        // collapses to 0 via the zeroed Match regardless, so this is
-        // invisible at output level. Pin the helper's contract here
-        // so a future change to `min_bq_for_read`'s reduction (e.g.
-        // median or weighted) cannot silently corrupt indel BQ
-        // proxies. Mi3 in `ia/reviews/pileup_2026-05-09.md`.
-        let mut m = ReadEvent::Match {
-            ref_pos: 100,
-            base: b'A',
-            bq_baq: 25,
-        };
-        zero_event_bq(&mut m);
-        match m {
-            ReadEvent::Match { bq_baq, .. } => {
-                assert_eq!(bq_baq, 0, "Match BQ must be zeroed on the overlap loser");
-            }
-            _ => panic!("Match shape must survive zeroing"),
-        }
-
-        let mut ins = ReadEvent::Insertion {
-            anchor_ref_pos: 130,
-            seq: vec![b'A', b'C'],
-            bq_proxy: 25,
-        };
-        zero_event_bq(&mut ins);
-        match ins {
-            ReadEvent::Insertion { bq_proxy, .. } => {
-                assert_eq!(
-                    bq_proxy, 25,
-                    "Insertion bq_proxy must survive — the indel sits at a different anchor than the overlap",
-                );
-            }
-            _ => panic!("Insertion shape must survive zeroing"),
-        }
-
-        let mut del = ReadEvent::Deletion {
-            anchor_ref_pos: 130,
-            deleted_len: 3,
-            bq_proxy: 25,
-        };
-        zero_event_bq(&mut del);
-        match del {
-            ReadEvent::Deletion { bq_proxy, .. } => {
-                assert_eq!(
-                    bq_proxy, 25,
-                    "Deletion bq_proxy must survive — the indel sits at a different anchor than the overlap",
-                );
-            }
-            _ => panic!("Deletion shape must survive zeroing"),
-        }
     }
 
     // --- M18: subtract_contribution direct unit tests -----------

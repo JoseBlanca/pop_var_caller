@@ -59,7 +59,7 @@ use std::iter::repeat_n;
 use super::repeat_tract_parameters::{
     TractPrior, TractScoringFits, bundle_candidates, tract_candidates,
 };
-use super::{LocusGenotyper, RunnableCallingLoopConfig};
+use super::{CallingLoopConfig, LocusGenotyper};
 
 /// Which prior one pass scores against — **a value, not a code path**.
 ///
@@ -623,7 +623,7 @@ pub(crate) fn sum_cohort_expected_copies(buffers: CohortSummingBuffers<'_>) {
 /// raw copies is a frequency shift of 5 in 10,000 in the first case and 5 in 10,000,000 in
 /// the second. A criterion written on raw counts therefore **tightens by the cohort size**,
 /// silently, across exactly the range this caller commits to
-/// (`doc/devel/ng/spec/design_principles.md` §0). Dividing puts the movement on the same
+/// (`doc/devel/specs/design_principles.md` §0). Dividing puts the movement on the same
 /// `[0, 1]` frequency scale as the numbers the locus reports, which is what lets one
 /// inherited constant mean one thing from a single sample to several thousand.
 ///
@@ -663,7 +663,7 @@ pub(crate) fn sum_cohort_expected_copies(buffers: CohortSummingBuffers<'_>) {
 /// same verdict as an absolute one and the `.abs()` looks like decoration. From three alleles
 /// on it is not: the reference allele can fall by more than the threshold while every
 /// alternative rises by less than it, and a signed comparison then calls a moving locus
-/// settled. Pinned by `cohort_expected_copies_have_settled_refuses_a_fall_larger_than_every_rise`,
+/// settled. Pinned by `a_fall_larger_than_every_rise_has_not_settled`,
 /// on a row measured at `[−0.0015, +0.0008, +0.0007]` against the `1e-3` threshold.
 ///
 /// # Panics
@@ -684,10 +684,7 @@ pub(crate) fn sum_cohort_expected_copies(buffers: CohortSummingBuffers<'_>) {
 ///   [`Ploidy`] and a sample count rather than the product: a `Ploidy` is at least one by
 ///   construction, so the only way to a bad product is a cohort of no samples, and an infinite
 ///   or `NaN` chromosome count is no longer expressible.
-/// - **the threshold must be finite and above zero.**
-///   [`CallingLoopConfig::validate`](super::CallingLoopConfig::validate) already refuses one
-///   that is not, and this is the check that says so where the value is used — the loop is
-///   reachable from tests that build a threshold by hand. `> 0.0` alone refuses zero and `NaN`;
+/// - **the threshold must be finite and above zero.** `> 0.0` alone refuses zero and `NaN`;
 ///   the `is_finite()` half is there for an infinity, which would report every locus settled on
 ///   its first pass.
 #[must_use]
@@ -719,7 +716,7 @@ fn cohort_expected_copies_have_settled(
     assert!(
         threshold.is_finite() && threshold > 0.0,
         "the convergence threshold is a fraction on the frequency scale, so {threshold} is \
-         not one; CallingLoopConfig::validate refuses it where a run sets it"
+         not one"
     );
     // Chromosomes, not samples: it is what puts the movement below on the frequency scale.
     // `u8` widens to `f64` exactly at every value it can hold; `usize` does so up to 2^53, so
@@ -830,7 +827,7 @@ pub(crate) fn run_frequency_loop<SsrEmissionScratch>(
     scratch: &mut CallingScratch<SsrEmissionScratch>,
     genotypes: &GenotypeTableView<'_>,
     model: &dyn GenotypePriorModel,
-    config: &RunnableCallingLoopConfig,
+    config: &CallingLoopConfig,
     reassembly: Option<&TableReassembly<'_>>,
 ) -> FrequencyLoopOutcome {
     let row_count = scratch.row_count();
@@ -1596,9 +1593,7 @@ pub(crate) fn summarise_final_pass_scored_by<SsrEmissionScratch>(
             genotype_quality,
             // **Asked of the likelihood row, here, while this pass still has it.** The row is
             // per-sample scratch the next locus overwrites, so nothing downstream can recover
-            // what the reads said as against what the prior assumed — which is the whole of
-            // why the flag is minted at the point of scoring (`vcf::assemble`'s module note,
-            // and `doc/devel/ng/spec/vcf_output.md` §7.1).
+            // whether this sample was left out of the cohort's allele counts.
             reads_were_uninformative: reads_said_nothing(scratch.sample_genotype_likelihoods(row)),
             genotype_rows: GenotypeRows {
                 ploidy,
@@ -2447,8 +2442,7 @@ fn assemble_genotype_likelihood_table<SsrEmissionScratch>(
 ///
 /// - **The discovery round (§4.1).** Building it showed that discovery's eligible set reads no
 ///   posterior, so discovery runs as a **pre-pass inside candidate selection** before this arm
-///   is called (`DiscoveryMode::BeforeTheLoop`;
-///   `doc/devel/ng/research/tract_genotype_accuracy_2026-09-03.md` §6.5), and the loop here
+///   is called (`doc/devel/ng/research/tract_genotype_accuracy_2026-09-03.md` §6.5), and the loop here
 ///   runs over a table already widened.
 /// - **The slippage round (§5.1)**, which re-fitted a repeat tract's slippage numbers from its
 ///   own reads and rebuilt the table under them. It was built, measured and deleted (owner,
@@ -2516,7 +2510,7 @@ where
         evidence: &LocusEvidence<'_>,
         parameters: &FrozenParameters<'_>,
         candidates: CandidateAlleles,
-        config: &RunnableCallingLoopConfig,
+        config: &CallingLoopConfig,
         scratch: &mut CallingScratch<Model::Scratch>,
     ) -> LocusInference {
         evidence.assert_matches_locus_and_run(&candidates, parameters);
@@ -2844,7 +2838,7 @@ pub(crate) fn two_allele_site_likelihoods<SsrEmissionScratch>(
     parameters: &FrozenParameters<'_>,
     candidates: &CandidateAlleles,
     prior: &dyn GenotypePriorModel,
-    config: &RunnableCallingLoopConfig,
+    config: &CallingLoopConfig,
     scratch: &mut CallingScratch<SsrEmissionScratch>,
 ) -> crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods {
     evidence.assert_matches_locus_and_run(candidates, parameters);

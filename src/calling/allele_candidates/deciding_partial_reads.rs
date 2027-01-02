@@ -269,7 +269,7 @@ fn read_as_the_reference_in_the_window(
 }
 
 /// **Move one sample's rows of a sequence with unknown bases onto the sequence they agree with**
-/// ([`the_one_known_sequence_of_each`]), adding into that sequence's row of the same read group
+/// (`known_sequence_of`), adding into that sequence's row of the same read group
 /// where the sample has one, and leave the rows in the merge's ascending `(allele, read group)`
 /// order.
 fn move_reads_to_their_known_sequence(

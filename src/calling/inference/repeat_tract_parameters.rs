@@ -110,8 +110,7 @@ use std::num::NonZeroU32;
 /// **0.001**.
 ///
 /// **Soft, and the only rung below the fit for this parameter.** The pre-pass emits the rate as
-/// [`Provenance::FittedHere`] or not at all
-/// (`parameter_estimation::ssr::substitution_rate_of`), so a `(read group, candidate stratum)`
+/// [`Provenance::FittedHere`] or not at all, so a `(read group, candidate stratum)`
 /// the fit never accumulated — ordinarily a candidate several repeats from its tract's length,
 /// whose stratum is not in the fit — has nowhere to fall. This is that floor, and a cell that
 /// reaches it is marked [`Provenance::Defaulted`].
@@ -170,12 +169,8 @@ pub struct TractScoringFits {
     ///
     /// **Stored rather than taken again**, and that is a correction rather than a
     /// convenience: while [`Self::scoring_contexts`] took a second motif, a caller could gather
-    /// a mononucleotide tract and score it as a dinucleotide, and the context would then report
-    /// an unreachable mass computed under one period beside a stutter model looked up under
-    /// another — measured at 1.2 in a hundred million million against 2.0 in a hundred, a
-    /// factor of 1.7 × 10¹², with no panic. The same argument
-    /// [`SsrScoringContext::new`] makes for taking the mass from the distribution rather than
-    /// from its caller: a fact taken twice is a fact that can disagree.
+    /// a mononucleotide tract and score it as a dinucleotide, with no panic. A fact taken twice
+    /// is a fact that can disagree.
     motif: Option<Motif>,
     /// Whether the run's parameter fit found contamination — **what decides whether this tract
     /// gets the three-term form or the two**, and what
@@ -729,11 +724,10 @@ impl TractScoringFits {
 
     /// The scoring contexts, in the order [`SsrScoringContextTable`] indexes them.
     ///
-    /// **The candidates must be the ones [`Self::gather_for_locus`] read**, because the
-    /// unreachable mass each context carries is computed from the candidate's own repeat count
-    /// against the model looked up for it. Handing a different set would pair one candidate's
-    /// mass with another's model — a plausible number, and no panic. **The motif is not asked
-    /// for at all**, for the same reason one field over: it is the one this was gathered under.
+    /// **The candidates must be the ones [`Self::gather_for_locus`] read**, because the models are
+    /// indexed by candidate: a different set would be scored under another candidate's model — a
+    /// plausible number, and no panic. **The motif is not asked for at all**, for the same reason:
+    /// it is the one this was gathered under.
     ///
     /// # Panics
     ///
@@ -784,7 +778,6 @@ impl TractScoringFits {
                     SsrScoringContext::new(
                         motif,
                         &self.stutter[cell],
-                        allele,
                         self.substitution_rate[cell],
                         [self.warrant[cell]],
                     )
@@ -1091,9 +1084,8 @@ fn default_substitution_rate() -> ErrorRate {
 /// already measured and get the interrupted case wrong (spec §7, and
 /// [`SsrCandidate::repeat_count`]'s own contract).
 ///
-/// **Today they come from a fixture**, because the repeat-tract half of candidate selection is
-/// unwritten (`candidate_alleles_ssr.md`). When it lands, they come from it, and this signature
-/// does not change.
+/// They come from candidate selection
+/// ([`SsrLocusSelection::repeat_counts`](crate::calling::allele_candidates::ssr::SsrLocusSelection::repeat_counts)).
 ///
 /// # Panics
 ///
@@ -1614,42 +1606,6 @@ mod tests {
         }
     }
 
-    /// **The unreachable mass is the candidate's own**, so a context pairing one candidate's
-    /// mass with another's model is visible without scoring anything.
-    ///
-    /// The two candidates are 6 and 11 repeats of one dinucleotide, and the mass the stutter
-    /// distribution cannot place differs between them: **2.02 in 10,000 at 6 repeats against
-    /// 1.85 in a million at 11**, about 109-fold, because a shorter tract runs out of repeats
-    /// to lose sooner.
-    #[test]
-    fn each_context_carries_its_own_candidates_unreachable_mass() {
-        let bases = candidate_bases();
-        let alleles = candidates(&bases);
-        let fits = fits_for_both_candidates();
-        let rates = all_substitution_rates();
-        let calibration = calibrations();
-        let inbreeding = outbred(1);
-        let parameters = run(&calibration, &inbreeding, &fits, &rates);
-
-        let mut gathered = TractScoringFits::default();
-        gathered.gather_for_locus(
-            motif(),
-            &alleles,
-            tract_prior(reference_repeats(), &parameters),
-            &parameters,
-        );
-        let contexts = gathered.scoring_contexts(&alleles);
-        let table = SsrScoringContextTable::new(&contexts, alleles.len());
-
-        let short = table.of(ReadGroupId(0), 0).unreachable_mass;
-        let long = table.of(ReadGroupId(0), 1).unreachable_mass;
-        assert!(
-            short > long * 50.0,
-            "the shorter candidate loses about 109 times as much mass as the longer one, \
-             measured: {short} against {long}"
-        );
-    }
-
     /// **A candidate whose stratum the fit never reached is scored under the stated constant,
     /// and the cell says so.**
     ///
@@ -1958,7 +1914,7 @@ mod tests {
             misplacement: crate::types::MisplacementSums::NONE,
             classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
-            shared_difference_masks: Box::default(),
+            singled_out: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: bases.to_vec().into_boxed_slice(),
@@ -1989,8 +1945,7 @@ mod tests {
         alleles: &[SsrCandidate<'_>],
         observations: &[SequenceObservation],
     ) -> Vec<LogProb> {
-        let detail = detail();
-        let evidence = SsrSampleEvidence::new(observations, &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(observations, TEST_TRACT_LEN);
         let contexts = gathered.scoring_contexts(alleles);
         let table = GenotypeTable::build(diploid(), alleles.len());
         let view = table.view();

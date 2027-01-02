@@ -349,4 +349,24 @@ mod tests {
             "the rare one is capped the same"
         );
     }
+
+    /// **The loci kept are those of the lowest hashes**, whichever comes first.
+    #[test]
+    fn the_loci_kept_are_those_of_the_lowest_hashes() {
+        for seed in 0..20 {
+            let mut sampler = StratumSampler::new(4, seed);
+            let mut by_hash: Vec<(u64, u64)> = Vec::new();
+            for at in 0..6 {
+                let one = locus("chr1", 1_000 + at * 100, 9, 3);
+                by_hash.push((hash_locus(one.chrom(), one.start(), seed), one.start()));
+                sampler.offer(3, 9, one);
+            }
+            by_hash.sort_unstable();
+            let mut lowest: Vec<u64> = by_hash[..4].iter().map(|&(_, start)| start).collect();
+            lowest.sort_unstable();
+            let (_, sample) = sampler.finish();
+            let kept: Vec<u64> = sample.get(3, 9).iter().map(|one| one.start()).collect();
+            assert_eq!(kept, lowest, "seed {seed}");
+        }
+    }
 }

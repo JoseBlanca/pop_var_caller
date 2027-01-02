@@ -1,5 +1,8 @@
 # Plan: the artifact tests as odds
 
+*Closed. Steps 1 to 3 were done, the design was not adopted, and the code and its switches were
+removed on 2027-01-02; they are in commit 50d5d9f3.*
+
 Implements [`site_quality_artifact_odds.md`](../spec/site_quality_artifact_odds.md), with the
 recommendations of its §5 taken (owner, 2026-12-14: "write the plan with your recommendations and
 build it"). Branch `read-stray`, on top of the read-stray model, because the problem it fixes

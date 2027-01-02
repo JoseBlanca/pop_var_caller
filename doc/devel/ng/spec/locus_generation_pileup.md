@@ -548,12 +548,13 @@ instead of softening it. Fed the witnessed bases, `AAA` from a 6-base locus is a
 `AAAAAA` and a deletion's `AAAA`, so `k = 2` and the read splits its weight, which is the whole
 point of adopting the scheme.
 
-### 4.1 A substitution in a soft clip — built, not adopted (2026-12-06)
+### 4.1 A substitution in a soft clip (2026-12-06)
 
-**Status.** Built on branch `softclip` behind the environment switch `PVC_SOFTCLIP` (on by
-default there, `PVC_SOFTCLIP=off` restores the walk without it), measured in
-`doc/devel/reports/softclip_rescue_2026-12-06.md`, and not merged: adoption is the owner's
-decision. Code: `src/locus_generation/pileup/clipped_snp_evidence.rs`.
+**Status.** On in every run, at every depth (owner's decision). Measured in
+`doc/devel/reports/softclip_rescue_2026-12-06.md`; code:
+`src/locus_generation/pileup/clipped_snp_evidence.rs`. Three variants were measured behind research
+switches and removed on 2027-01-02 (their code is in commit 50d5d9f3): without the reference-read
+condition, with a higher floor of matching bases, and with the clips of the read's 5′ end alone.
 
 **The problem.** A candidate allele needs two reads of one sample (`MinAltReads`, cohort merge
 spec §4.3). When a read carries a substitution within a few bases of its end, the mapper often
@@ -594,8 +595,7 @@ homozygous calls: one aligned and one clipped variant read with no reference rea
 call on two reads. On HG002 chr20 at 3x with the built-in parameters, the capped rule without the
 condition added 457 right homozygous calls, 161 at true heterozygotes and 3 at no variant. Those
 are as often right as pvc's existing homozygous calls on two aligned reads (71 in 100 against 74),
-but each wrong one is a wrong call where there was none, so the condition is on by default and
-`PVC_SOFTCLIP=capped` drops it.
+but each wrong one is a wrong call where there was none, so the condition holds.
 
 **Aligner dependence.** The rule only finds clips that hold one mismatch. BWA-MEM, which aligned
 the HG002 reads, clips a single mismatch near a read's end; minimap2 `-x sr`, which aligned the
@@ -618,12 +618,14 @@ Three things that code does not say on its face:
 - **Detection is by shared chain id**, not by read name at fold time — names are matched once, at
   admission. So a design that drops the chain-id allocator drops mate reconciliation with it: they
   are one mechanism.
-- **Two regimes, and they differ in kind.** With an indel anchored at the position the pair
-  *collapses* to a single observation; match-only, both survive and the quality is moved onto one of
-  them. A port that treats them alike is wrong in one direction or the other.
+- **Two regimes, and both leave one read.** With an indel anchored at the position the mate with
+  the higher quality stays, as it is. Where each mate shows a base, the kept mate's quality also
+  depends on whether the two agree (next heading). Before 2026-12-20 only the first regime dropped a
+  mate.
 - **The decision is taken in the walk and *replayed* in the fold.** The fold re-pulls each read's
   events from the cursor, which knows nothing about mates, so the outcome rides on the contributor
-  as two flags. **Forget the replay and reconciliation silently applies at one position out of a
+  as a quality override, and a dropped mate is barred from the records the
+  position reaches. **Forget the replay and reconciliation silently applies at one position out of a
   record's whole footprint** — the failure is quiet, position-dependent, and invisible to any test
   whose records are one base wide.
 
@@ -637,7 +639,7 @@ observation's reads by the geometric mean of their errors, the fragment scored a
 half the summed quality. Two mates of one fragment showing a misread base then looked like two
 reads supporting a variant, which at 10× is enough for a call.
 
-The rule (`MateOverlapRule::FragmentPosterior` in `locus_generation/pileup/mod.rs`):
+The rule (`resolve_mate_overlap_at_pos` in `src/locus_generation/pileup/genome_walk.rs`):
 
 - The better mate stays (the smaller charged error; ties to the first mate, then the earlier
   start). The other is dropped from the position and barred from the records it reaches, as the
@@ -664,17 +666,14 @@ SNPs newly missed, 97 had one such fragment as their only evidence. Not measured
 a cohort; by the same argument a 3× sample loses the calls whose only evidence is one fragment.
 
 The psp format moved to 1.8: the layout is unchanged, but read counts and summed errors differ
-where mates overlap, so a 1.7 psp is refused. `PVC_MATE_OVERLAP=sum` runs the earlier rule for a
-comparison; a psp does not record which rule wrote it. The points above about detection by chain
-id and the replay in the fold hold unchanged; "match-only, both survive" below describes the rule
-before this date.
+where mates overlap, so a 1.7 psp is refused. The psp header names the rule, as
+`read-preparation-mate-overlap = "fragment-posterior"` (`run_streaming.md` §6.1). The earlier rule,
+and one that kept the samtools factor of 0.8 for disagreeing mates, were measured against this one
+and removed on 2027-01-02; their code is in commit 50d5d9f3.
 
-One consequence for the group split (§6), under the summed rule (`PVC_MATE_OVERLAP=sum`; the
-rule before 2026-12-20): a zeroed mate still counts as an observation with no
-quality mass, in **its own** group's observation, and in the indel regime one group loses the read outright.
-A per-group model therefore reads a slightly biased `(count, quality)` cross — the exact quantity the
-split exists to serve. Recorded, not corrected: attributing a reconciled pair to one group would
-invent an attribution the data does not have.
+One consequence for the group split (§6): where the two mates are of different read groups, the
+dropped mate's group loses the read outright. Recorded, not corrected: attributing a reconciled pair
+to one group would invent an attribution the data does not have.
 
 ---
 
@@ -957,6 +956,11 @@ covered. And with the read group in the key, a truncated column yields a **group
 since truncation is in admission order and says nothing about groups; a per-group model reading a
 capped locus is reading a biased cross. Neither is a defect to fix here, but a model that ignores
 `reads_discarded_by_cap` will be wrong in a direction it cannot see.
+
+> **The rule on reference-matching reads below was replaced on 2026-08-17 (owner).** Every
+> observation now names each read behind it, so that a read that covered a position and agreed with
+> the reference is told apart from one that never reached it (`SequenceObservation::chain_ids`,
+> `src/locus_generation/mod.rs`). The argument is kept as the record of the first design.
 
 **`chain_ids` — carry, never for REF, and make it structural.** The memory lesson is already banked
 in the code being ported: `finalise()` skips `allele_index == 0`, so REF chain ids are never
@@ -1379,8 +1383,9 @@ inherited suite to catch a regression here, and owes new fixtures:
 4. A read witnessing an indel whose own anchor base was masked — the one residual where a reference
    base is still borrowed (§4); the test pins that it is one base and no more.
 5. Two read groups supporting one allele — two observations, summing to the single-group total.
-6. A deletion at a region boundary whose footprint reaches into the next region — the halo case
-   (§2); its support must match a single-region walk over the same span.
+6. A deletion at a region boundary whose footprint reaches into the next region (§2): each region
+   has the deletion's part over its own bases, with every read that covers them, and no other row
+   differs from a single-region walk over the same span.
 
 ## 13. Acceptance test
 
@@ -1421,9 +1426,8 @@ in the order they should be built.
    - Every fetched read is accounted for: it supports an observation, is counted in
      `reads_without_observation`, was discarded by the cap, or was silent over the whole footprint
      (§6).
-   - **No observation carries a chain id for a read that agreed with the reference across
-     everything it witnessed** — §6's invariant, stated per read because observation splitting means "the
-     REF observation" is no longer a unique observation. Checked rather than commented.
+   - **Every observation names each read behind it**, reads that agreed with the reference included
+     (the owner's ruling of 2026-08-17, which replaced §6's rule). Checked rather than commented.
    - **On a fixture with two read groups, an allele supported by both is two observations**, one per group,
      whose `num_obs` sum to the single-group total — the check that §6's split is computed and not
      defaulted, and the measurement the grain question needs (§11). On a one-group fixture the observation

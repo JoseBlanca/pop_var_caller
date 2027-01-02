@@ -19,12 +19,20 @@
 //!    [`DEFAULT_MIN_ALLELE_SUPPORT`]), and that one is a single base;
 //! 3. its reads showing the reference base count as reference and those showing that base as
 //!    alternative, per read group and class
-//!    ([`add_class_reads`](crate::parameter_estimation::misplacement_table::add_class_reads), the
-//!    function the first pass forms them with).
+//!    ([`add_class_reads`], the function the first pass forms them with).
 //!
-//! Each read group's sites are kept to a bound by the first pass's own [`SiteSample`], keyed by
-//! the first pass's own hash of the position, so a site both routes see is kept or dropped by
-//! both.
+//! # One set of sites a sample
+//!
+//! **The sites are chosen for the sample, and every read group keeps its reads at each of them**
+//! (2027-01-02, psp format 1.9). The fit decides a site's genotype from all the sample's reads and
+//! counts each read group's misplaced reads apart, so it has to know which reads were at one site.
+//! Each site has a number, the same in every read group's section of the census. Until then each
+//! read group kept a set of its own without the positions, and a read group with two reads at a
+//! heterozygote was judged on those two
+//! (`doc/devel/reports/reviews/sample_over_several_read_groups_2027-01-02.md`).
+//!
+//! The sites are kept to a bound by [`SiteSample`], keyed by a hash of the position. The bound is
+//! the sample's, so a sample in many read groups takes no more sites than a sample in one.
 
 use std::collections::BTreeMap;
 
@@ -35,49 +43,6 @@ use crate::parameter_estimation::misplacement_table::{
 };
 use crate::types::ReadGroupId;
 
-/// **Research aid, not a feature**: with `PVC_MISPLACEMENT_SITES=<path>` set, every site a sample
-/// offers its own-reads fit is appended to that file before any sampling, one line a read class:
-/// contig index, position as the walk gives it, read group (the sample's own id), class, reference
-/// reads, alternative reads, base error. A site's lines are written together; samples walked in
-/// parallel share the file. Unset, nothing is written.
-fn dump_offered_site(
-    contig: u32,
-    position: u64,
-    read_group: u32,
-    reads: &[(ReadGroupId, ClassReads)],
-) {
-    use std::io::Write as _;
-    use std::sync::{Mutex, OnceLock};
-    static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
-    let file = FILE.get_or_init(|| {
-        let path = std::env::var_os("PVC_MISPLACEMENT_SITES")?;
-        match std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
-            Ok(file) => Some(Mutex::new(file)),
-            Err(error) => {
-                tracing::warn!("PVC_MISPLACEMENT_SITES: {error}");
-                None
-            }
-        }
-    });
-    let Some(file) = file else {
-        return;
-    };
-    let mut text = String::new();
-    for (_, r) in reads {
-        text.push_str(&format!(
-            "{contig}\t{position}\t{read_group}\t{}\t{}\t{}\t{:e}\n",
-            r.class, r.reference, r.alternative, r.error
-        ));
-    }
-    if let Ok(mut file) = file.lock() {
-        let _ = file.write_all(text.as_bytes());
-    }
-}
-
 /// **The sites one sample offers its own-reads misplacement fit, gathered as its psp is written.**
 ///
 /// Offered every locus the walk yields for the psp, and nothing else: the flank bases the census
@@ -85,8 +50,10 @@ fn dump_offered_site(
 /// never scores.
 #[derive(Debug)]
 pub struct MisplacementSiteGatherer {
-    /// Each declared read group, in increasing id, with its sample of sites.
-    sampled: Vec<(ReadGroupId, SiteSample)>,
+    /// The declared read groups, in increasing id.
+    read_groups: Vec<ReadGroupId>,
+    /// The sample's sites, each with every read group's reads.
+    sampled: SiteSample,
     /// The locus's reads by read group and class, refilled at every site.
     reads: Vec<(ReadGroupId, ClassReads)>,
     /// The locus's complete observations of the two alleles: whether alternative, and its index.
@@ -98,22 +65,20 @@ impl MisplacementSiteGatherer {
     /// census keys sections by.
     #[must_use]
     pub fn new(read_groups: impl IntoIterator<Item = ReadGroupId>) -> Self {
-        let mut sampled: Vec<(ReadGroupId, SiteSample)> = read_groups
-            .into_iter()
-            .map(|group| (group, SiteSample::default()))
-            .collect();
-        sampled.sort_by_key(|(group, _)| *group);
-        sampled.dedup_by_key(|(group, _)| *group);
+        let mut read_groups: Vec<ReadGroupId> = read_groups.into_iter().collect();
+        read_groups.sort_unstable();
+        read_groups.dedup();
         Self {
-            sampled,
+            read_groups,
+            sampled: SiteSample::default(),
             reads: Vec::new(),
             shown: Vec::new(),
         }
     }
 
     /// **Offer one locus as the walk yields it.** Anything but a two-allele one-base site is
-    /// passed over; at a site, each read group with reads of a class offers its reads to its
-    /// sample of sites.
+    /// passed over; at a site, the reads of every read group are offered together to the sample of
+    /// sites.
     pub fn offer(&mut self, locus: &SampleLocusObservations) {
         if !self.reads_at(locus) {
             return;
@@ -121,32 +86,25 @@ impl MisplacementSiteGatherer {
         let key = crate::splitmix::splitmix64(
             (u64::from(locus.region.contig.get()) << 40) ^ locus.region.start.get(),
         );
-        let mut start = 0;
-        while start < self.reads.len() {
-            let group = self.reads[start].0;
-            let end = start
-                + self.reads[start..]
-                    .iter()
-                    .take_while(|(of, _)| *of == group)
-                    .count();
-            if let Ok(at) = self.sampled.binary_search_by_key(&group, |(of, _)| *of) {
-                dump_offered_site(
-                    locus.region.contig.get(),
-                    locus.region.start.get(),
-                    group.get(),
-                    &self.reads[start..end],
-                );
-                self.sampled[at].1.offer(
-                    key,
-                    FitSite {
-                        prior: SitePrior::Shared,
-                        reads: self.reads[start..end].iter().map(|(_, r)| *r).collect(),
-                        weight: 1.0,
-                    },
-                );
-            }
-            start = end;
+        let reads: Vec<(usize, ClassReads)> = self
+            .reads
+            .iter()
+            .filter_map(|(group, reads)| {
+                let at = self.read_groups.binary_search(group).ok()?;
+                Some((at, *reads))
+            })
+            .collect();
+        if reads.is_empty() {
+            return;
         }
+        self.sampled.offer(
+            key,
+            FitSite {
+                prior: SitePrior::Shared,
+                reads,
+                weight: 1.0,
+            },
+        );
     }
 
     /// **Fill `self.reads` with the locus's reads by read group and class**, sorted by read group
@@ -222,14 +180,12 @@ impl MisplacementSiteGatherer {
         !self.reads.is_empty()
     }
 
-    /// **Each read group's sites**, keyed by the sample's own read-group id: one entry for every
-    /// read group the gatherer was made for, an empty sample where a group offered no site.
+    /// **Each read group's reads at the sample's sites**, keyed by the sample's own read-group id:
+    /// one entry for every read group the gatherer was made for.
     #[must_use]
     pub fn finish(self) -> BTreeMap<ReadGroupId, SampledSites> {
-        self.sampled
-            .into_iter()
-            .map(|(group, sample)| (group, sample.finish()))
-            .collect()
+        let of_each = self.sampled.finish(self.read_groups.len());
+        self.read_groups.into_iter().zip(of_each).collect()
     }
 }
 

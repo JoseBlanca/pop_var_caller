@@ -2,8 +2,7 @@
 
 *Status: design spec (2026-07-11). Companion arch: the `RefSeq` trait +
 coordinate contract land in [`../arch/ng_step_interfaces.md`](../arch/ng_step_interfaces.md)
-§1; the module home in [`../arch/module_layout.md`](../arch/module_layout.md). **No code
-yet.** Grounded in a source read of the production reference stack — `src/fasta/fetcher.rs`,
+§1; the module home in [`../arch/module_layout.md`](../arch/module_layout.md). **Built: `src/ref_seq.rs`.** Grounded in a source read of the production reference stack — `src/fasta/fetcher.rs`,
 `src/fasta/mod.rs`, `src/bam/alignment_input.rs`, and
 [`../../implementation_plans/fasta_reference_reading_unification.md`](../../implementation_plans/fasta_reference_reading_unification.md).*
 
