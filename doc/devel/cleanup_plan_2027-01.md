@@ -83,7 +83,8 @@ Program code, without tests and comments, grew from about 75,000 to 102,000 line
 | 2.5 The same runs with debug assertions and overflow checks on (`--profile soak`), including the segment detection | done (`reports/reviews/bug_hunt_by_running_2027-01.md`): no assertion failed; `--ploidy 16` filled the memory (619a625a) |
 | 2.5b `PARALOG_LR` below about −35 is rounding: say so in the spec and the code; the sentence for the manual goes with 2.2g | done; the sentence for the manual is left to 2.2g |
 | 2.6 Sizes never run: thousands of samples; large cohorts at 300 reads a position. The largest cohort so far is 1,008 files, clones of 63 accessions. Needs `rick` | open |
-| 2.7 Deliberate wrong changes, one at a time, to code no such test has covered: segment detection and the performance work of January 2027. Then the 181 wrong changes the review of 2026-12-25 left uncaught | in progress |
+| 2.7 Deliberate wrong changes, one at a time, to code no such test has covered: segment detection and the performance work of January 2027. Then the 181 wrong changes the review of 2026-12-25 left uncaught | done: 226 tried, 88 failed a test before and 96 more do now; 16 cannot change a result and 26 are still not caught, listed in `reports/reviews/deliberate_wrong_changes_2027-01.md`. No wrong result found. 115 of the 181 not tried |
+| 2.7b Segment detection counts the chance variation in the number of reads twice, so at high depth a window's depth weighs less than it should (mean squared deviation 0.40 at 30 reads a base, should be 1). Correcting it changes segments and calls: try it on a branch and score it on the benchmarks | open; ask the owner |
 
 ## Step 3. Code quality
 
