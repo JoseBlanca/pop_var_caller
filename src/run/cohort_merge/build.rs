@@ -736,18 +736,13 @@ impl AlleleTable {
                         AlleleBacking::OneSequence(sequence) => {
                             tally[entry].tally.add_whole(sequence);
                             tally[entry].classes += &sequence.classes;
-                            if !sequence.shared_differences.is_empty() {
-                                match shared.iter_mut().find(|held| held.allele == allele) {
-                                    Some(held) => held.add_pairs(
-                                        &sequence.shared_differences,
-                                        &sequence.shared_difference_masks,
-                                    ),
-                                    None => shared.push(AlleleSharedDifferences {
-                                        allele,
-                                        positions: sequence.shared_differences.clone(),
-                                        pair_masks: sequence.shared_difference_masks.to_vec(),
-                                    }),
-                                }
+                            if !sequence.shared_differences.is_empty()
+                                && !shared.iter().any(|held| held.allele == allele)
+                            {
+                                shared.push(AlleleSharedDifferences {
+                                    allele,
+                                    positions: sequence.shared_differences.clone(),
+                                });
                             }
                             if capture_on {
                                 // Every read behind the sequence showed it; `num_obs` is not zero

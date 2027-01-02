@@ -42,6 +42,12 @@
 //!     per sample, only where `stutters` is 1:
 //!       reference_as_alternative  2 bytes  -- StutterShares' units, little-endian
 //!       alternative_as_reference  2 bytes
+//!     testable_samples varint    -- samples the shared-difference rule can judge
+//!     listed_count     varint    -- those of them whose variant read pairs share a difference
+//!     per listed sample:
+//!       sample         varint    -- its index in the run's sample order
+//!       position_count varint    -- at most MAX_SHARED_DIFFERENCES
+//!       positions      varint each
 //!   fragments_bytes  varint    -- the compressed length of the frame below; 0 = no fragments,
 //!                                 and no frame follows
 //!   fragments        one zstd frame, holding:
@@ -243,7 +249,7 @@ const fn max_frame_bytes(inflated: usize) -> usize {
 /// reads it in one process, but a run resumed from a kept spill may be a different build. **Raise
 /// it whenever an entry is written or read differently**, so such a build refuses the spill rather
 /// than misreading it.
-pub const SPILL_FORMAT: u32 = 5;
+pub const SPILL_FORMAT: u32 = 6;
 
 /// The level each frame is compressed at.
 ///
@@ -1048,7 +1054,6 @@ fn encode_body(entry: &SpillEntry, out: &mut Vec<u8>) {
     let HetSharedDifferences {
         testable_samples,
         samples: listed,
-        pair_masks,
     } = het_shared_differences;
     encode_u64_leb128(u64::from(*testable_samples), out);
     encode_u64_leb128(listed.len() as u64, out);
@@ -1057,15 +1062,6 @@ fn encode_body(entry: &SpillEntry, out: &mut Vec<u8>) {
         encode_u64_leb128(positions.len() as u64, out);
         for &position in positions {
             encode_u64_leb128(u64::from(position), out);
-        }
-    }
-    // Then the listed samples' pair masks: how many lists (none, or one per listed sample), and
-    // each list's length and masks.
-    encode_u64_leb128(pair_masks.len() as u64, out);
-    for masks in pair_masks {
-        encode_u64_leb128(masks.len() as u64, out);
-        for &mask in masks.iter() {
-            encode_u64_leb128(u64::from(mask), out);
         }
     }
 }
@@ -1360,29 +1356,6 @@ fn decode_body<R: BufRead>(source: &mut R) -> Result<SpillEntry, SpillError> {
         }
         listed.push((sample, positions.into_boxed_slice()));
     }
-    let mask_lists = read_usize(source, field::SHARED_DIFFERENCES)?;
-    if mask_lists != 0 && mask_lists != listed.len() {
-        return Err(SpillError::OutOfRange {
-            field: field::SHARED_DIFFERENCES,
-            value: mask_lists as u64,
-        });
-    }
-    let mut pair_masks = Vec::with_capacity(mask_lists);
-    for _ in 0..mask_lists {
-        let count = read_usize(source, field::SHARED_DIFFERENCES)?;
-        if count > MAX_PAIR_MASKS {
-            return Err(SpillError::OutOfRange {
-                field: field::SHARED_DIFFERENCES,
-                value: count as u64,
-            });
-        }
-        let mut masks = Vec::with_capacity(count);
-        for _ in 0..count {
-            masks.push(read_u32(source, field::SHARED_DIFFERENCES)?);
-        }
-        pair_masks.push(masks.into_boxed_slice());
-    }
-
     Ok(SpillEntry {
         contig: ContigId(contig),
         position: Position(position),
@@ -1393,14 +1366,9 @@ fn decode_body<R: BufRead>(source: &mut R) -> Result<SpillEntry, SpillError> {
         het_shared_differences: HetSharedDifferences {
             testable_samples,
             samples: listed,
-            pair_masks,
         },
     })
 }
-
-/// The most read pairs one listed sample's masks may hold: far above any depth a call is made at,
-/// and a bound on what one corrupt entry can make the reader hold.
-const MAX_PAIR_MASKS: usize = 1 << 20;
 
 /// The largest fragments frame the decoder will inflate: 3,000 samples × 32 read alleles × at
 /// most 16 bytes is 1.5 MiB, so 64 MiB is far above any real entry and still bounds what one

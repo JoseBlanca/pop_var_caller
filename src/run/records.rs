@@ -1020,7 +1020,6 @@ pub fn evidence_for_output(
                     crate::cohort_observation::AlleleSharedDifferences {
                         allele: usize::from(written.get()),
                         positions: held.positions.clone(),
-                        pair_masks: held.pair_masks.clone(),
                     },
                 );
             }

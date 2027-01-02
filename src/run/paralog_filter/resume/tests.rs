@@ -195,17 +195,22 @@ fn a_resume_point_from_another_spill_layout_is_refused() {
     .expect("saved");
     let path = directory.path().join(RESUME_FILE_NAME);
     let text = std::fs::read_to_string(&path).expect("the manifest");
-    let changed = text.replace(
-        &format!("\"spill_format\": {SPILL_FORMAT}"),
-        &format!("\"spill_format\": {}", SPILL_FORMAT + 1),
-    );
-    assert_ne!(changed, text, "the manifest names the spill's layout");
-    std::fs::write(&path, changed).expect("rewritten");
+    for other in [SPILL_FORMAT - 1, SPILL_FORMAT + 1] {
+        let changed = text.replace(
+            &format!("\"spill_format\": {SPILL_FORMAT}"),
+            &format!("\"spill_format\": {other}"),
+        );
+        assert_ne!(changed, text, "the manifest names the spill's layout");
+        std::fs::write(&path, changed).expect("rewritten");
 
-    assert!(matches!(
-        load(directory.path()),
-        Err(ResumeError::OtherFormat { what: "spill", .. })
-    ));
+        assert!(
+            matches!(
+                load(directory.path()),
+                Err(ResumeError::OtherFormat { what: "spill", found, .. }) if found == other
+            ),
+            "layout {other}"
+        );
+    }
 }
 
 /// **A manifest that does not say how the run treated its samples' duplicated segments is

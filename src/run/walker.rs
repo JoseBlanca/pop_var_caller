@@ -251,7 +251,12 @@ where
     ) -> Option<Result<SampleLocusObservations, RunError>> {
         drop(spare);
         match self.loci.next()? {
-            Ok(observation) => {
+            Ok(mut observation) => {
+                // Found by the walk because a psp stores it; no calling rule reads which pair
+                // shows which difference.
+                for sequence in &mut observation.observations {
+                    sequence.shared_difference_masks = Box::default();
+                }
                 // **`reach_position` rather than `region.end`**, because the crate keeps that
                 // rule in one place: `reach` is `end.max(start)`, and `GenomeRegion` has public
                 // fields and no constructor, so an inverted region read straight off `end` would

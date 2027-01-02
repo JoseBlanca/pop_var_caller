@@ -194,10 +194,6 @@ pub struct HetSharedDifferences {
     /// For each of them whose variant read pairs share differences: its index in the run's
     /// sample order and the 1-based positions, ascending. In sample order.
     pub samples: Vec<(u32, Box<[u32]>)>,
-    /// **Beside each entry of `samples`, its variant read pairs' masks over its positions**
-    /// ([`AlleleSharedDifferences::pair_masks`](crate::cohort_observation::AlleleSharedDifferences::pair_masks)),
-    /// which no rule reads. Empty, or as long as `samples`.
-    pub pair_masks: Vec<Box<[u32]>>,
 }
 
 impl VcfRecord {

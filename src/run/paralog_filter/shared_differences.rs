@@ -241,7 +241,6 @@ mod tests {
         HetSharedDifferences {
             testable_samples: testable,
             samples: samples.iter().map(|&(s, p)| (s, p.into())).collect(),
-            pair_masks: Vec::new(),
         }
     }
 

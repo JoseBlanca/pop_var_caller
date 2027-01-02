@@ -502,7 +502,6 @@ fn the_shared_differences_round_trip_and_a_sample_past_the_entry_is_refused() {
     entry.het_shared_differences = crate::vcf::HetSharedDifferences {
         testable_samples: 2,
         samples: vec![(1, vec![1_000, 1_200, 1_700].into())],
-        pair_masks: vec![vec![0b001, 0, 0b110].into()],
     };
     let back = assert_round_trips(&entry);
     assert_eq!(back.het_shared_differences, entry.het_shared_differences);
@@ -629,13 +628,13 @@ fn the_stutter_shares_round_trip_and_cost_four_bytes_a_sample_where_there_are_an
 
     let (with, without) = (raw_body(&entry), raw_body(&a_tract_two_samples_covered()));
     assert_eq!(with.len(), without.len() + 2 * 4);
-    // After the rows and before the shared-difference rule's three empty counts: the flag, then
+    // After the rows and before the shared-difference rule's two empty counts: the flag, then
     // two bytes a share, little-endian, the reference's first.
     assert_eq!(
-        with[with.len() - 12..],
-        [1, 0, 0, 0, 0, 0x34, 0x12, 0xFF, 0xFF, 0, 0, 0]
+        with[with.len() - 11..],
+        [1, 0, 0, 0, 0, 0x34, 0x12, 0xFF, 0xFF, 0, 0]
     );
-    assert_eq!(without[without.len() - 4..], [0, 0, 0, 0]);
+    assert_eq!(without[without.len() - 3..], [0, 0, 0]);
 }
 
 /// **Shares cut short are refused, naming the sample they ran out in**, and so is a flag byte
@@ -644,7 +643,7 @@ fn the_stutter_shares_round_trip_and_cost_four_bytes_a_sample_where_there_are_an
 fn stutter_shares_cut_short_or_misflagged_are_refused() {
     let whole = raw_body(&a_tract_that_stutters());
     // Two bytes into the second sample's four.
-    let cut = &whole[..whole.len() - 5];
+    let cut = &whole[..whole.len() - 4];
     match SpillReader::new(Cursor::new(framed(cut, None)), 1).next_entry() {
         Some(Err(SpillError::InSample { index, source })) => {
             assert_eq!(index, 1);
@@ -654,7 +653,7 @@ fn stutter_shares_cut_short_or_misflagged_are_refused() {
     }
 
     let mut misflagged = whole.clone();
-    let flag_at = whole.len() - 12;
+    let flag_at = whole.len() - 11;
     misflagged[flag_at] = 2;
     match SpillReader::new(Cursor::new(framed(&misflagged, None)), 1).next_entry() {
         Some(Err(SpillError::NotABoolean { field, byte })) => {
@@ -830,7 +829,6 @@ fn the_encoding_matches_the_layout_the_spec_fixes() {
             0x00, // no sample's reads stutter                          — offset 20
             0x00, // no sample the shared-difference rule can judge     — offset 21
             0x00, // none listed                                        — offset 22
-            0x00, // no pair-mask lists                                 — offset 23
         ]
     );
     assert_eq!(
@@ -966,13 +964,12 @@ fn a_body_cut_anywhere_inside_names_the_field_the_bytes_ran_out_in() {
         (20, "stutters"),
         (21, "shared_differences"),
         (22, "shared_differences"),
-        (23, "shared_differences"),
     ];
 
     let whole = raw_body(&a_tiny_record());
     assert_eq!(
         whole.len(),
-        24,
+        23,
         "the byte list moved and the offsets below move with it"
     );
 
