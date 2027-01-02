@@ -22,7 +22,9 @@
 //!
 //! - A change to the arithmetic of the walk, the fit or calling. That is what the test is for:
 //!   the new checksums are recorded only after the change has been measured on the real cohort
-//!   (`scripts/promote_ng_oracle.sh`) and its output difference explained.
+//!   (`scripts/code_quality_oracle.sh --identity`) and its output difference explained. The
+//!   measurements recorded below were made with an earlier script, deleted since:
+//!   `50d5d9f3:scripts/promote_ng_oracle.sh`.
 //! - A different result on another platform, with the same source. That is the defect this test
 //!   exists to catch. Do not re-record; find the call that rounds differently.
 //! - **A new crate version**, which is written into the parameters file's census digests

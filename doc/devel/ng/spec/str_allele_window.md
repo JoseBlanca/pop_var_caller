@@ -154,6 +154,6 @@ supports.
 3. **tomato2 and kimura:** the long classes' slip rates at ±9 against ±6, reported as in §1.1; the
    short classes within their errors.
 4. **The oracle cohort:** its checksums move. The move is measured with
-   `scripts/promote_ng_oracle.sh` and explained before re-recording. The four accessions' classes are
+   `50d5d9f3:scripts/promote_ng_oracle.sh` and explained before re-recording. The four accessions' classes are
    short, so the move is expected to be small.
 5. **Calling:** a tract with a candidate 10 repeats short gets the edge's weight, not the floor (§5.2).

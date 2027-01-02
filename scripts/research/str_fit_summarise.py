@@ -1,6 +1,7 @@
 """Turn the repeat-tract fitting bench's rows into one table per measure.
 
-The bench (examples/ng_str_fit_bench.rs, run over a grid by scripts/research/str_fit_grid.sh) writes
+The bench (d4bb3dff:examples/ng_str_fit_bench.rs, run over a grid by
+50d5d9f3:scripts/research/str_fit_grid.sh, both deleted since) writes
 one long row per method, class and number. This reads every rows file in a directory and prints, as
 Markdown, one table per measure of the research plan (doc/devel/ng/research/str_fit_research_plan.md
 §2):

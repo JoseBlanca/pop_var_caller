@@ -696,7 +696,7 @@ starts agree, which is exactly when running them all to the end was wasted.
    generators), fit each, and compare the spread of the estimates with the reported errors: about
    68 in 100 estimates within one error of the truth, 95 within two. At 3 reads and at 30.
 4. **The stopping rule loses nothing.** Fit the 4-accession oracle cohort
-   (`scripts/promote_ng_oracle.sh`) and, where available, the 63-accession cohort, once with the new
+   (`50d5d9f3:scripts/promote_ng_oracle.sh`) and, where available, the 63-accession cohort, once with the new
    rule and once run to 1,000 passes; every parameter differs by less than `SETTLED_FRACTION` of its
    error, and the passes saved are reported.
    *Amended 2026-10-16:* under the decrement rule (§2), every determined quantity — each parameter
@@ -956,7 +956,7 @@ a write and a read.
 - **Parts A and B change fitted numbers**, by less than a tenth of their errors by construction on
   converged fits, and more where the old rule stopped at its limit. **The cross-platform checksums
   move** and are re-recorded under their own policy: only after the change has been measured on the
-  real cohort with `scripts/promote_ng_oracle.sh` and the difference explained
+  real cohort with `50d5d9f3:scripts/promote_ng_oracle.sh` and the difference explained
   ([`cross_platform_digests.rs`](../../../../src/cli/cross_platform_digests.rs) module doc).
 - **Part B's subset does not move the checksums**: the fixture has two samples.
 - **Part C moves the parameters file's bytes** (the new key and the version) without moving a fitted
