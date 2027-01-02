@@ -78,11 +78,12 @@ Program code, without tests and comments, grew from about 75,000 to 102,000 line
 | 2.2e Overlapping deletions past the 5,000-base limit: leave out the read that passes it, count it, go on. Also the abort on an insertion over 65,535 bases beside an STR | done (30c43021, e8a54ecd): the read is left out around the deletion, and counted in the log. Timed check to be run when the laptop is quiet |
 | 2.2f Reserve at the start of a run the disk space that the files for resuming need, so that a disk full at the end of calling does not lose it. Also `resume-calling --keep-tmp-on-error`, which now does nothing: remove it | open |
 | 2.2g Text for `doc/user/`, to be approved by the owner together: `methods.md` ~712 (`./.` where `PL` is 0 throughout), `calling.md` 196 and `options.md` 99 (a failed run keeps its calls), `inputs.md` 75 (reads left out past 5,000 bases) | open |
-| 2.3 Give deliberately damaged files to the readers of the segments files, which `fuzz/` does not cover | in progress |
-| 2.4 The comparisons that must not change a call: sample order, thread count, regions split or whole, psp route against direct route (`scripts/run_invariance_oracle.sh`, `scripts/read_transform_oracle.sh`), on today's code | in progress |
-| 2.5 The same runs with debug assertions and overflow checks on (`--profile soak`), including the segment detection | in progress |
+| 2.3 Give deliberately damaged files to the readers of the segments files, which `fuzz/` does not cover | done (`reports/reviews/bug_hunt_by_running_2027-01.md`): damaged resume points gave other calls silently (e3a29f72), a contradictory segments file was read (c0c4fef1) |
+| 2.4 The comparisons that must not change a call: sample order, thread count, regions split or whole, psp route against direct route (`scripts/run_invariance_oracle.sh`, `scripts/read_transform_oracle.sh`), on today's code | done (`reports/reviews/bug_hunt_by_running_2027-01.md`): calls do not depend on threads, regions or route, nor on sample order without refinement. Two findings for the owner: samples without reads raise QUAL in some records cut from a repeat's window; `--refine-genotypes` depends on sample order (256 of 37,512 genotypes at 3 reads) |
+| 2.5 The same runs with debug assertions and overflow checks on (`--profile soak`), including the segment detection | done (`reports/reviews/bug_hunt_by_running_2027-01.md`): no assertion failed; `--ploidy 16` filled the memory (619a625a) |
+| 2.5b `PARALOG_LR` below about −35 is rounding: say so in the spec and the code; the sentence for the manual goes with 2.2g | in progress, with 3.3 |
 | 2.6 Sizes never run: thousands of samples; large cohorts at 300 reads a position. The largest cohort so far is 1,008 files, clones of 63 accessions. Needs `rick` | open |
-| 2.7 Deliberate wrong changes, one at a time, to code no such test has covered: segment detection and the performance work of January 2027. Then the 181 wrong changes the review of 2026-12-25 left uncaught | open |
+| 2.7 Deliberate wrong changes, one at a time, to code no such test has covered: segment detection and the performance work of January 2027. Then the 181 wrong changes the review of 2026-12-25 left uncaught | in progress |
 
 ## Step 3. Code quality
 
@@ -90,8 +91,8 @@ Program code, without tests and comments, grew from about 75,000 to 102,000 line
 |---|---|
 | 3.1 Look for the same logic written twice in the code added since 2026-12-01 | open |
 | 3.2 Split or reorder a file only where a reader gains by it. First candidate: `src/parameter_estimation/joint/fit.rs`, about 2,550 lines of program code | open |
-| 3.3 Comments and specs that describe deleted code, switches or branches as current . Known: `ng/arch/calling_em_loop.md` still names `DiscoveryConfig` and `DiscoveryMode` | open |
-| 3.4 `doc/devel/todo.md`: move finished topics to Closed. Known to be out of date: topic 9 says parked, but recalibration per base quality is built; topic 1 keeps an old "next: merge"; "Smaller items" lists the overlapping mates that disagree as open (changed by 24fb193f); `ng/spec/base_quality_recalibration.md` says "not built". Topics 2, 5, 3 and 7: ask the owner whether to drop them | open |
+| 3.3 Comments and specs that describe deleted code, switches or branches as current . Known: `ng/arch/calling_em_loop.md` still names `DiscoveryConfig` and `DiscoveryMode` | in progress |
+| 3.4 `doc/devel/todo.md`: move finished topics to Closed. Known to be out of date: topic 9 says parked, but recalibration per base quality is built; topic 1 keeps an old "next: merge"; "Smaller items" lists the overlapping mates that disagree as open (changed by 24fb193f); `ng/spec/base_quality_recalibration.md` says "not built". Topics 2, 5, 3 and 7: ask the owner whether to drop them | in progress |
 
 ## Log
 
