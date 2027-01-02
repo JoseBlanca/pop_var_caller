@@ -455,7 +455,7 @@ impl From<SpectrumSeed> for SiteQualityPrior {
 /// multiplies roughly a hundred times slower than an ordinary number. So the fold drops, from
 /// either end, entries below a share of the peak too small for the quality to feel
 /// ([`negligible_share`]). Measured on 2,169 diploid samples at about three reads each
-/// (`site_quality_at_cohort_scale`): 10 ms a locus before, 1.9 ms at a rare variant and 1.3 ms
+/// (a timing test, since deleted): 10 ms a locus before, 1.9 ms at a rare variant and 1.3 ms
 /// at a common one after. Over random tables up to that size the normalising total came out
 /// the same to the last bit (`dropping_negligible_entries_leaves_the_site_quality_as_it_was`).
 ///
@@ -1813,45 +1813,5 @@ mod tests {
                 ]
             })
             .collect()
-    }
-
-    /// **Timing, not a test**: the site quality over 2,169 diploid samples, the tomato25
-    /// cohort's size, at a rare and a common variant. Run with
-    /// `cargo test --release --lib site_quality_at_cohort_scale -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "a timing, run by hand"]
-    fn site_quality_at_cohort_scale() {
-        for (label, carriers) in [("rare, 2 in 1,000", 2), ("common, 300 in 1,000", 300)] {
-            let rows = cohort_rows(2_169, carriers, 7);
-            let (alleles, table) = generic_locus(1);
-            let view = table.view();
-            let mut scratch = CallingScratch::<()>::default();
-            scratch.prepare_for_locus(rows.len(), &alleles, &view);
-            for (sample, row) in rows.iter().enumerate() {
-                for (slot, &value) in scratch
-                    .sample_genotype_likelihoods_mut(sample)
-                    .iter_mut()
-                    .zip(row)
-                {
-                    *slot = LogProb(value);
-                }
-            }
-            let calls = 200;
-            let started = std::time::Instant::now();
-            let mut quality = Phred::try_new(0.0).expect("zero");
-            for _ in 0..calls {
-                quality = score_uncorrected_site_quality(
-                    scratch.site_quality_buffers_mut(),
-                    &view,
-                    human_like_seed(),
-                );
-            }
-            let each = started.elapsed().as_secs_f64() / f64::from(calls);
-            println!(
-                "{label}: {:.3} ms a locus, quality {}",
-                each * 1_000.0,
-                quality.get()
-            );
-        }
     }
 }
