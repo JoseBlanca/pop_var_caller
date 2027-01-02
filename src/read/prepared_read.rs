@@ -250,10 +250,10 @@ impl MateRole {
 // PreparedRead
 // ---------------------------------------------------------------------
 
-/// A read after the upstream filter and BAQ stages: every field the
+/// A read after filtering and preparation: every field the
 /// walker needs is owned and pre-decoded. The walker treats `bq_baq`
-/// as opaque per-base BQ — it does not re-apply BAQ — so for tests
-/// or until the BAQ stage lands, raw BAM BQ flows through unchanged.
+/// as opaque per-base BQ. There is no BAQ stage: despite its name, the
+/// field holds the base qualities as read preparation left them.
 ///
 /// All bytes are uppercase ASCII over `{A,C,G,T,N}` (`seq`) or Phred
 /// 0–93 (`bq_baq`). `qname` is shared as `Arc<str>` so cheap clones

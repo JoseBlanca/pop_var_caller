@@ -1,6 +1,6 @@
 # ng — phase from reads: carrying read evidence from the merge to the phase writers
 
-*Spec, 2026-11-03. No code yet; this settles the design. It realises the item deferred in
+*Spec, 2026-11-03. Built: `src/read_phase/` and `src/vcf/read_phase_stage.rs`. It realises the item deferred in
 [`neighbour_evidence_phase_output.md`](neighbour_evidence_phase_output.md) §8, "Phase from reads,
 through calling's chain ids", and uses the method of
 [`../research/phasing_imputation/05_read_backed_phasing.md`](../research/phasing_imputation/05_read_backed_phasing.md)

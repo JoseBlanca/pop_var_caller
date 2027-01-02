@@ -305,8 +305,7 @@ pub struct LocusCounts {
   reorder and a wrong number). **No test can fail either way, and that is a property of the types:**
   observing the tally after the drop needs a second handle onto the same files, and `SampleReads` is
   deliberately not `Clone` and does not expose them — the falsifiable version costs a widening of
-  that type, and its shape already exists one layer down in `open_bam`'s
-  `a_stream_outliving_every_other_handle_still_banks_its_reader_and_tally`.
+  that type.
 
 ## 7. Open items
 

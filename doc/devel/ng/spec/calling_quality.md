@@ -1,21 +1,14 @@
 # ng step 13 — how sure the caller is: the genotype quality and the site quality
 
-*Design spec, 2026-08-25. **No code yet — this settles the design.** One document, one module:
-`src/calling/quality/`.*
-
-***What this is written against.** `SampleGenotypeCall`, `LocusInference`, `CandidateAlleles`,
-`Phred` and `SpectrumSeed` are in `main`. `CallingScratch`, `FrozenParameters`, `LocusEvidence`
-and the missing-genotype variant of `SampleGenotypeCall` are **step A1 of the calling loop**,
-in flight on branch `ng-calling-loop` and not yet merged — this document names them without line
-numbers for that reason.*
+*Design spec, 2026-08-25. **Built.** One document, one module: `src/calling/quality/`.*
 
 *Reads on: [`calling_em_loop.md`](calling_em_loop.md) §2 (the loop whose last pass produces two of
 these three numbers), [`calling_priors.md`](calling_priors.md) §4 (the fitted concentration this
 reuses as a prior on how many variant copies a cohort holds), and
 [`cohort_merge.md`](cohort_merge.md) §4.2 (the per-allele read counts the artifact tests read).
-Read by: whoever builds emission and site filtering — steps 11a and 11b of
-[`ng_proposal.md`](ng_proposal.md) — which have no document yet and which own the threshold this
-document deliberately does not set.*
+Read by: [`hidden_paralog_filter.md`](hidden_paralog_filter.md) and
+[`site_quality_threshold.md`](site_quality_threshold.md), which own the filtering and the threshold
+this document deliberately does not set.*
 
 *Production's equivalents are
 `d9e7b076:src/var_calling/posterior_engine.rs:3371` and
@@ -778,11 +771,10 @@ whole correction was built for.
 > *reasoning* — why the artifact tests are wrong for a tract, and where the tract's quality
 > design belongs — stands unchanged.
 
-**Nothing in ng can score a tract yet.** The repeat-tract read-likelihood row and the repeat-tract
-candidate path are both unwritten, and [`calling_loop.md`](../impl_plan/calling_loop.md) names them
-as its own blocker. A quality for a tract has nothing to be a quality *of*.
+**When this was written nothing in ng could score a tract.** Tracts are called now, and the site
+quality is computed for them; the artifact tests are not run there.
 
-**And the mechanism is genuinely different, not merely untested here.** Production's repeat-tract
+**The mechanism is genuinely different, not merely untested here.** Production's repeat-tract
 caller does not correct a posterior for artifact shape; it runs a per-locus **emission model** with
 three swappable arms — a heuristic, a likelihood-ratio test on whether a second allele earns its
 extra parameter, and a port of freebayes' formula — in `d9e7b076:src/ssr/cohort/`, alongside a posterior

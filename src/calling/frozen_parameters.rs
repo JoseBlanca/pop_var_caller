@@ -62,7 +62,7 @@ pub struct FrozenParameters<'a> {
     /// [`StratumFits`] does not carry.** The slippage lookup holds the level, the direction
     /// split and the fall-off; the per-base substitution rate is fitted alongside them, per
     /// `(read group, stratum)`, and the pre-pass emits it as a map of its own
-    /// (`parameter_estimation::ssr::substitution_rates`).
+    /// (`StratumSubstitutionCounts::substitution_rate`, in `parameter_estimation::joint::ssr_fit`).
     ///
     /// **Never the SNP/indel path's ε and never a read's own summed quality**
     /// (`doc/devel/ng/spec/read_likelihoods.md` §4.3): a read's error probability is a

@@ -253,7 +253,7 @@ struct FoldedReadState {
 ///
 /// `ref_seq` is still needed, and not for filling: an `Insertion`/`Deletion` arm emits the
 /// **anchor base** from the reference when no `Match` already emitted it
-/// ([open_record.rs](../../../../src/pileup/walker/open_record.rs)).
+/// (`d9e7b076:src/pileup/walker/open_record.rs`).
 /// That is one base, inside an event the read did witness — see spec §4 for the corner where
 /// the read's own base there was dropped.
 ///

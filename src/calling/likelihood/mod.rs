@@ -781,10 +781,9 @@ pub fn fill_batch_allele_copies(
 /// a locus with one candidate allele a batch full of evidence and a batch with none are
 /// bit-identical, both `[1.0]`, and at any allele count the fallback row is a legal-looking
 /// frequency. A caller that wants to say *this locus was scored against a contaminant nobody
-/// measured* has no other way to know (found in review). **The loop calls this and does not yet
-/// report it**: what the run says about the contamination it used is the step after the loop's
-/// wiring, and the call site binds this rather than dropping it so that a reader sees it is owed
-/// rather than handled.
+/// measured* has no other way to know (found in review). **The run does not report it**: the loop
+/// fills the shared frequencies with [`fill_shared_contaminant_allele_frequencies`], which returns
+/// the same count, and drops it. This function, which fills both at once, is kept for the tests.
 ///
 /// # Panics
 ///
@@ -1534,7 +1533,7 @@ fn check_frequency_entries(rows: &[f64], allele_count: usize, first_batch: usize
 /// same reads agree to the last bit.
 ///
 /// `Copy`, because it is four scalars the row builder indexes in an inner loop and nothing
-/// it owns needs dropping. `tests::the_observation_stays_four_scalars_wide` pins the size, so
+/// it owns needs dropping. `tests::the_observation_stays_a_handful_of_scalars_wide` pins the size, so
 /// that a field which would make copying expensive — anything owning heap — has to be argued
 /// for rather than arriving unnoticed.
 ///
@@ -3006,8 +3005,8 @@ mod tests {
     ///
     /// **The equality half of this cannot fail while the re-export stands** — it compares an
     /// alias against its own source — and it is here for the day somebody replaces the
-    /// re-export with a local constant, which is the drift the tree already shows: production's
-    /// `ssr/cohort/read_model/hipstr.rs` holds a third private copy of these same two numbers
+    /// re-export with a local constant, a drift production had: its
+    /// `ssr/cohort/read_model/hipstr.rs` held a third private copy of these same two numbers
     /// with nothing connecting it to either. The `const` block below is the half that does
     /// independent work, and the distribution's own tests are what catch a moved value.
     #[test]

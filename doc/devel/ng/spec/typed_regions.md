@@ -1,6 +1,6 @@
 # ng step 3 — the typed-region generator
 
-*Status: design spec (2026-07-15). **No code yet.** Third spec under
+*Status: design spec (2026-07-15). **Built: `src/region_typing/`.** Third spec under
 [`ng_proposal.md`](ng_proposal.md) (§1 step 3, *The locus stream*), and the first that **integrates**
 rather than builds: it stands on `RefSeq` ([`ref_seq.md`](ref_seq.md)), the tandem-repeat scanner
 ([`ssr_repeat_scanner.md`](ssr_repeat_scanner.md)), and the STR catalog. It closes the three
@@ -1284,7 +1284,9 @@ still has to be right is ng's port — and §8.0 pins it against production dire
   *it is what the reorder brought to life.* The trap as stated still describes **production**,
   whose `postprocess.rs` keeps both tables and the up-front gate.
 
-- **What should downstream do with an `SsrBundle`?** The selection and the disposal are settled
+- **What should downstream do with an `SsrBundle`?** *Settled 2026-10-11: each is genotyped as one
+  STR locus ([`str_bundle_loci.md`](str_bundle_loci.md)). What follows is the question as it stood.*
+  The selection and the disposal are settled
   (§2.4); the consumer does not exist. Options, each a real precedent: **treat as generic**;
   **mask** (TRTools' mark-don't-delete); **anchor further out** (freebayes' instinct — it widens its
   window while entropy stays low, commented `// a dangerous game`); or **genotype the cluster

@@ -1,9 +1,6 @@
 # ng — the joint parameters fit, which loci are kept: types & interfaces
 
-*Status: **partly built** (2026-08-12) — `loci.rs` exists and holds the generic rule, the
-unambiguous-base mask and the threshold arithmetic, with the properties §6 asks for asserted in its
-own tests. `CensusLoci`, `SelectionTerms` and `CensusLociDigest` are still the contract below and not
-yet code. Companion to the spec
+*Status: **built** in `src/parameter_estimation/joint/loci.rs`. Companion to the spec
 [`../spec/parameter_prepass_joint_loci.md`](../spec/parameter_prepass_joint_loci.md) (the design and
 its rationale) and to the shared arch docs [`ng_step_interfaces.md`](ng_step_interfaces.md)
 (vocabulary) and [`module_layout.md`](module_layout.md) (the module tree). Naming follows

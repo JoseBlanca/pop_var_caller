@@ -191,7 +191,7 @@ impl Default for JunctionGuard {
     /// The lower bound is principled: a sub-unit gap opening within one motif unit of the junction
     /// is a boundary convention rather than an interior event, and the widest [`Motif`] period is
     /// six, so six is the narrowest width that can be argued for. The upper bound is empirical —
-    /// on the synthetic bake-off (`examples/ng_ssr_synthetic_bakeoff.rs`) the composite is **flat
+    /// on a comparison with synthetic reads of known length the composite is **flat
     /// from six to twelve** (0.9993–0.9994) and only the clamps stop it drifting further. Eight
     /// sits in the middle of that plateau, which is the point least sensitive to being slightly
     /// wrong in either direction; taking the narrow edge would leave nothing in hand if a real

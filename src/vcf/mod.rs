@@ -98,8 +98,8 @@ pub struct VcfRecord {
     /// own comment for the defect that makes this a rule.
     pub site_quality: Phred,
     /// **What the two artifact tests took off the site quality** — `None` where they did not
-    /// run, which is every repeat-tract record until the tract quality document exists
-    /// (spec §6), and every locus the correction had nothing to test.
+    /// run, which is every repeat-tract record (spec §6) and every locus the correction had
+    /// nothing to test.
     ///
     /// Carried so the uncorrected quality stays recoverable as the sum of the three, wherever
     /// the correction's floor at zero did not bite. That is the annotate-and-defer convention

@@ -73,10 +73,8 @@ shares its matrix with `affine_best_path.rs` through a private helper rather tha
 
 ## 1. The domain scalar this module seeds
 
-`LogProb` is **already specified but not yet written**: `ng_step_interfaces.md` §1 declares it in the
-shared vocabulary, and `module_layout.md` already assigns it to `src/types.rs` — but `grep` over
-`src/` finds nothing. So this module does not introduce it; it is its **first user**, and lands it
-where the vocabulary already put it.
+`LogProb` is in `src/types.rs`, where `ng_step_interfaces.md` §1 and `module_layout.md` put it. This
+module was its first user.
 
 ```rust
 /// A probability held as its natural logarithm. `NEG_INFINITY` means impossible — a real value,
@@ -354,7 +352,7 @@ function rather than duplicating it.
 
 | ng name | existing code | action |
 |---|---|---|
-| `LogProb` | declared in [`ng_step_interfaces.md`](ng_step_interfaces.md) §1; assigned to `types.rs` by [`module_layout.md`](module_layout.md) | **specified, not yet written** — `grep` over `src/` finds none. This module is its **first user**, not its author (§1); land it where the vocabulary already put it, beside `Bp` ([types.rs](../../../../src/types.rs)) |
+| `LogProb` | declared in [`ng_step_interfaces.md`](ng_step_interfaces.md) §1; assigned to `types.rs` by [`module_layout.md`](module_layout.md) | built for this module, its first user (§1), beside `Bp` ([types.rs](../../../../src/types.rs)) |
 | `Alignment.cigar`, `AlignmentNormalizer::normalize` | `left_align_indels(cigar: &mut Vec<CigarOp>, seq, ref_seq)` (`d9e7b076:src/pileup/walker/indel_norm.rs`) | reuse `CigarOp`. The trait takes the whole `Alignment` rather than this function's `Vec<CigarOp>` **deliberately** — `left_align_cigar` (`d9e7b076:src/pileup/walker/indel_norm.rs`) can drop a leading deletion and move the alignment's start, which an ops-only signature could not express (§3) |
 | algorithm 1a (structured pass) | `left_align_indels` (`d9e7b076:src/pileup/walker/indel_norm.rs`), `left_align_cigar` (`d9e7b076:src/pileup/walker/indel_norm.rs`), `normalize_alleles` (`d9e7b076:src/norm_seqs.rs`) | port. **Not a naive single pass** — it merges consecutive indels and propagates one across alignment blocks; port those, they are the point |
 | algorithm 1b (repeated passes) | freebayes `stablyLeftAlign` (vendored, `freebayes/src/LeftAlign.cpp:385`, cap 20 at `LeftAlign.h:118`) | port the bounded loop. Note freebayes **returns false on exhaustion and its caller ignores it** — do not copy that; 1c exists precisely to fail loudly instead |

@@ -197,8 +197,7 @@ pub struct TypedRegionsArgs {
 /// Errors from the `type-regions` subcommand. The house pattern: a
 /// `#[non_exhaustive]` `thiserror` enum, `#[from]` where a single source type
 /// identifies the failure. `main` walks the source chain to render it (spec
-/// §6). **Not** a `--max-str-len`/`--flank-bp` variant — the walk's
-/// `TypedRegionError` already carries both numbers (spec T3).
+/// §6).
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum TypedRegionsCliError {
@@ -485,13 +484,11 @@ pub fn write_row<W: io::Write>(
 
 /// The reference-derived inputs the walk needs, assembled once.
 ///
-/// **Holds one [`ContigList`], which is the point** (spec T8). The walk's
-/// `over_regions` is fallible because a [`GenomeRegions`] was validated against
-/// *a* contig table and nothing ties that one to the reference's; if they
-/// disagree the failure is `UnknownContig(ContigId)`, which renders as an index,
-/// not a name. Feeding this one table to both `GenomeRegions` (here) and
-/// `WindowedRefSeq` (in the driver) makes that error unreachable — but only if
-/// the caller uses *this* list rather than reading the reference again.
+/// **Holds one [`ContigList`], which is the point** (spec T8). A [`GenomeRegions`]
+/// is validated against *a* contig table and names its contigs by index, and
+/// nothing ties that table to the one the rows are written with. Using this one
+/// list for both keeps each index under its own name — but only if the caller
+/// uses *this* list rather than reading the reference again.
 pub struct WalkInputs {
     /// The reference's contig table — the one table, used twice.
     pub contigs: ContigList,

@@ -1300,8 +1300,7 @@ pub struct StoredCohortTallies {
     ///
     /// **A list here rather than a field on [`StoredSample`]**, because a `StoredSample` is built
     /// per file as the psps are paired back with what they gave, and the histograms come out of
-    /// the cache in one piece at the end of the pass. Nothing reads them yet; the
-    /// hidden-duplication filter is their consumer.
+    /// the cache in one piece at the end of the pass. The hidden-duplication filter reads them.
     pub window_coverage_histograms: Vec<SampleHistogram>,
 }
 
@@ -1560,9 +1559,8 @@ fn merge_the_read_group_tables(
                 // **`Synthesized`, and it is the weaker of the two claims on purpose.** A psp
                 // records the library the walk *resolved* — `@RG LB`, or the name the walk
                 // invented when the file declared none — and not which of the two it was (spec
-                // §6.1). The field exists to tell "the file's" from "ours", and `run_report`
-                // states the rule: *a synthesized name reported as a declared one is a claim
-                // about the run that nobody made*. So this says the thing that cannot be
+                // §6.1). The field exists to tell "the file's" from "ours": a synthesized name
+                // reported as a declared one is a claim about the run that nobody made. So this says the thing that cannot be
                 // false; recording the origin in the header would let it say the true one.
                 library: NameWithOrigin {
                     value: stored.library.clone().into_boxed_str(),

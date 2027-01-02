@@ -1,6 +1,6 @@
 # ng — STR observations through a run: the routing policy, the per-sample walk, and the cohort merge
 
-*2026-09-02. No code yet — this settles the design. Companion documents:
+*2026-09-02. Built: `src/locus_generation/ssr/` and `src/run/cohort_merge/`. Companion documents:
 [`calling_loop_ssr.md`](calling_loop_ssr.md) (what consumes the observations this document
 produces), [`locus_generation_ssr.md`](locus_generation_ssr.md) (the tract generator, built),
 [`cohort_merge.md`](cohort_merge.md) (the merge, built), [`typed_regions.md`](typed_regions.md)
@@ -53,9 +53,8 @@ Three changes, in dependency order:
 - **It does not call anything.** What the calling loop does with a tract observation —
   selection, likelihood, prior, quality, the record — is
   [`calling_loop_ssr.md`](calling_loop_ssr.md).
-- **It does not give bundles a caller.** A bundle — a cluster of repeats none of which has
-  clean flanks — keeps its unfilled slot and stays counted as ground the caller cannot yet
-  speak for (§8).
+- **It did not give bundles a caller.** A bundle is a cluster of repeats none of which has
+  clean flanks (§8).
 
   *Changed during implementation (2026-10-11).* The bundle slot is now filled
   ([`str_bundle_loci.md`](str_bundle_loci.md) §6.1): a run measures each STR bundle of at most
@@ -272,7 +271,8 @@ pure cost. The kind is a field because a cohort locus *has* exactly one.
 After these three changes a run yields, in genome order, cohort observations each stating
 `Generic` or `Ssr(detail)` — and the driver still calls only the first:
 [`call_one_generic_locus`, `callers.rs:813`](../../../../src/run/callers.rs) is
-unconditionally the SNP/indel path. **The branch on the kind is deliberately not here.** It
+unconditionally the SNP/indel path. (Written 2026-09-02; the driver now calls each kind on its own
+path.) **The branch on the kind is deliberately not here.** It
 needs the tract's candidate selection to have something to dispatch *to*, and both belong to
 [`calling_loop_ssr.md`](calling_loop_ssr.md). Until that lands, a tract cohort observation is
 built and then set aside, counted — which is already an honest improvement over never

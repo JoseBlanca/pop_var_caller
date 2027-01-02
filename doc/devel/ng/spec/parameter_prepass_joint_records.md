@@ -1,6 +1,6 @@
 # ng — the joint parameters fit: what is recorded at each kept locus
 
-*Design spec, 2026-08-10. **No code yet — this settles the design.** One of three documents covering
+*Design spec, 2026-08-10. **Built: `src/parameter_estimation/joint/census.rs`.** One of three documents covering
 the **joint parameters fit**, ng step 4's second route to every parameter it emits; read
 [`parameter_prepass_joint_fit.md`](parameter_prepass_joint_fit.md) first — it says what the route is,
 what it produces and why it exists. This one settles **what each sample records at a kept locus, and

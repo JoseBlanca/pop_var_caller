@@ -1,7 +1,7 @@
 # ng — synthetic validation (the independent tester)
 
-*Status: design spec (2026-07-29). **No code yet — this settles the design**, and it is
-written to be argued with. Companion arch and plan docs do not exist yet. Grounded in a
+*Status: design spec (2026-07-29), not built as written. `examples/ng_tract_simulator.rs` simulates
+repeat tracts only, for the question of [`calling_loop_ssr.md`](calling_loop_ssr.md) §3.3. Grounded in a
 source read of `src/ssr/cohort/sim.rs`, `src/locus_generation/mod.rs`,
 `examples/ssr_delimiter_comparison.rs`, `50d5d9f3:examples/ng_synthesize_stress_reads.rs`, and the
 ng blocks of `PROJECT_STATUS.md`.*

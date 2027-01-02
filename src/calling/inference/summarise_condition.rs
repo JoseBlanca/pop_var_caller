@@ -623,7 +623,7 @@ pub(crate) fn sum_cohort_expected_copies(buffers: CohortSummingBuffers<'_>) {
 /// raw copies is a frequency shift of 5 in 10,000 in the first case and 5 in 10,000,000 in
 /// the second. A criterion written on raw counts therefore **tightens by the cohort size**,
 /// silently, across exactly the range this caller commits to
-/// (`doc/devel/ng/spec/design_principles.md` §0). Dividing puts the movement on the same
+/// (`doc/devel/specs/design_principles.md` §0). Dividing puts the movement on the same
 /// `[0, 1]` frequency scale as the numbers the locus reports, which is what lets one
 /// inherited constant mean one thing from a single sample to several thousand.
 ///
@@ -663,7 +663,7 @@ pub(crate) fn sum_cohort_expected_copies(buffers: CohortSummingBuffers<'_>) {
 /// same verdict as an absolute one and the `.abs()` looks like decoration. From three alleles
 /// on it is not: the reference allele can fall by more than the threshold while every
 /// alternative rises by less than it, and a signed comparison then calls a moving locus
-/// settled. Pinned by `cohort_expected_copies_have_settled_refuses_a_fall_larger_than_every_rise`,
+/// settled. Pinned by `a_fall_larger_than_every_rise_has_not_settled`,
 /// on a row measured at `[−0.0015, +0.0008, +0.0007]` against the `1e-3` threshold.
 ///
 /// # Panics

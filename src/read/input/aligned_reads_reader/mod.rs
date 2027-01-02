@@ -31,10 +31,9 @@
 //! # The contract, stated once — which is a place to look, not a mechanism
 //!
 //! Nothing below enforces these on a new arm: they are prose, and prose does not fail a
-//! build. What will hold two arms together is the oracle the plan builds next — a run of
-//! regions through one cursor, compared against a plain scan of the same file (spec §11.3) —
-//! and, when the second arm lands, a shared test harness driving both. Until then this list
-//! is where to check an arm against, and its being only a list is worth knowing.
+//! build. What holds the BAM and CRAM arms together is a test of each in `open_bam.rs`: a run
+//! of regions through one cursor, compared against a plain scan of the same file (spec §11.3).
+//! This list is where to check a new arm against, and its being only a list is worth knowing.
 //!
 //! - **[`begin_region`](AlignedReadsReader::begin_region)** positions the reader for a region on
 //!   the chromosome it is reading. Cheap when the reader is already there, a seek when it is

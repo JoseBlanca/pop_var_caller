@@ -60,8 +60,8 @@
 //!   over* the unknown frequencies rather than fixing them at one estimate —
 //!   marginalizing — it is the prior used here.
 //! - [`seed_generic`] — the SNP/indel starting point, read off the pre-pass's fitted frequency
-//!   spectrum. *Generic* is the crate's word for the non-STR path, as in
-//!   `parameter_estimation::generic`, so it pairs with [`seed_ssr`] on the same axis.
+//!   spectrum. *Generic* is the crate's word for the non-STR path, so it pairs with [`seed_ssr`]
+//!   on the same axis.
 //! - [`seed_ssr`] — the STR starting point, read off the fitted **allele length variation** and
 //!   concentration the joint repeat fit produces for this tract's stratum
 //!   (`doc/devel/ng/spec/population_diversity.md` §4). **Its two spectra are different
@@ -581,12 +581,7 @@ pub enum SeedRegime {
     /// **The middle rung of `population_diversity.md` §3.4's ladder.** (Its *bottom* rung is
     /// [`Self::FallbackDiversity`], where no heterozygosity was fitted either.)
     ///
-    /// **Which routes reach it, and one of them is a design intent rather than today's
-    /// behaviour.** A run whose assembly had no fitted density reaches it as the tree stands. The
-    /// per-sample histogram route is meant to, and cannot yet: `population_diversity.md` §3.5 says
-    /// it supplies the *ingredient* — each sample's observed heterozygosity — rather than the
-    /// heterozygosity itself, and **nothing computes the mean of `Hobs / (1 − F)` across
-    /// samples**, so a run on that route alone reaches [`Self::FallbackDiversity`] instead.
+    /// A run whose assembly had no fitted density reaches it.
     NeutralShape,
     // **What stood here until 2026-08-27: `DiversityUnreachable`.**
     //
@@ -736,7 +731,7 @@ mod tests {
     }
 
     /// A flat concentration of the right length for a table: reference at 1, the rest sharing
-    /// a small total, which is the shape `seed_for_locus` will produce.
+    /// a small total, which is the shape a real seed has.
     fn concentration_for(alleles: usize) -> Vec<f64> {
         let mut values = vec![1e-3 / (alleles.max(2) - 1) as f64; alleles];
         values[0] = 1.0;

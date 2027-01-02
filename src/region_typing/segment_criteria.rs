@@ -278,9 +278,8 @@ pub const DEFAULT_MIN_SCORE: i32 = 0;
 /// real-data check could not settle it.** Narrowing the radius shortens every read's
 /// anchor, and a mis-anchored read placed a whole repeat off would land in an offset
 /// bucket and read as *slippage* — invisible to any measurement that has no truth to
-/// compare against. So the answer comes from
-/// [`ng_ssr_synthetic_bakeoff.rs`](../../../../examples/ng_ssr_synthetic_bakeoff.rs),
-/// which builds each read from a chosen allele and scores the recovered length against
+/// compare against. So the answer comes from a program, since deleted,
+/// which built each read from a chosen allele and scored the recovered length against
 /// it. For the shipped delimiter (`SsrUnitRobustAligner`) across 166 scenarios —
 /// including flanks carrying a repeat of their own **below every copy floor**, which is
 /// what the guarantee permits and what a marginal locus looks like:
@@ -430,8 +429,7 @@ impl Default for MinCopies {
     ///   of differing reads that differ by something other than a whole number of
     ///   copies. Crossing the one-in-ten threshold puts that at `[·, 6, 7, 6, 5, 4]`.
     /// - **Where stutter grows large enough to matter** — 181 libraries, from the
-    ///   per-read slippage rate fitted by summing over the genotype
-    ///   ([`ng_str_stutter_rate.rs`](../../../../examples/ng_str_stutter_rate.rs)).
+    ///   per-read slippage rate fitted by summing over the genotype.
     ///   The repeat count at which the rate first reaches 5% runs 9 to 13 across
     ///   libraries for mononucleotides and 6 to 9 for dinucleotides.
     ///
@@ -649,7 +647,7 @@ impl Default for SsrSegmentCriteria {
 ///
 /// **The two floors run at different points, and that is the whole of this
 /// function's subtlety** (fixed 2026-07-17; see
-/// `a_homopolymer_does_not_survive_as_a_period_two_repeat`). The **copy** floor runs
+/// `classify_drops_period_one_homopolymer_and_spares_the_neighbour_ssr`). The **copy** floor runs
 /// first, the **period** floor runs *last* — after redundancy elimination — because
 /// **period 1 divides every period**, which cuts both ways:
 ///
@@ -665,12 +663,10 @@ impl Default for SsrSegmentCriteria {
 /// - The reason it was ordered that way is real, and the **copy** floor is what
 ///   answers it: a surviving period-1 interval eliminates every real STR it
 ///   overlaps. Aperiodic sequence is full of 2 bp period-1 specks (`GG`, `TT`), and
-///   those must never be eliminators. [`MinCopies`]'s period-1 entry is **10** — so
+///   those must never be eliminators. [`MinCopies`]'s period-1 entry is **8** — so
 ///   they are dropped here, by the copy floor, and only a genuine homopolymer run
-///   survives to eliminate its own aliases. That entry was dead weight until this
-///   ordering (nothing reached it — see
-///   `the_two_copy_floor_tables_agree_on_every_reachable_period`); it is now exactly
-///   what separates a poly-A from a speck.
+///   survives to eliminate its own aliases. Nothing reached that entry before this
+///   ordering; it is now exactly what separates a poly-A from a speck.
 ///
 /// **The scanner must therefore scan period 1 even when nothing classifies it**
 /// (`TypedRegionConfig::periods`, which is why it is a separate knob from
@@ -1471,11 +1467,11 @@ fn joins_cluster(reach: u64, next: &RepeatInterval, thresh: u64) -> bool {
 /// **one region per cluster**, so it needs the grouping back. Re-deriving it is
 /// exact rather than approximate: `bundled` is the concatenation of the clusters
 /// in coordinate order, and two *adjacent* clusters are by definition not close
-/// (or they would be one cluster) — so re-running the same `is_close` chaining
+/// (or they would be one cluster) — so re-running the same [`joins_cluster`] chaining
 /// reproduces exactly the grouping [`split_bundles`] found.
 ///
 /// It lives here, beside the flank test, rather than in the walk: **the cluster
-/// rule is classification's**, and a second copy of `is_close` is how the two would
+/// rule is classification's**, and a second copy of `joins_cluster` is how the two would
 /// drift.
 ///
 /// `bundle_threshold` must be the same radius [`classify`] was given, or the grouping will
@@ -1920,8 +1916,8 @@ mod tests {
     /// the second.
     ///
     /// Driven through `classify` directly, without `prefilter`, and that is not a shortcut —
-    /// it is the only place three of these are reachable at all (see
-    /// `the_pre_filter_makes_three_of_classifications_gates_unreachable_from_the_walk`).
+    /// it is the only place three of these are reachable at all: [`prefilter`] drops the
+    /// intervals that would trip them before the walk classifies anything.
     #[test]
     fn each_rejection_reason_names_the_gate_that_fired() {
         let reasons = |recs: Vec<RepeatInterval>, contig: &[u8]| -> Vec<RejectionReason> {

@@ -1070,7 +1070,7 @@ mod tests {
     /// path an expanded allele can give a reach longer than the reference tract, and a
     /// left-anchored and a right-anchored read of the *same bases* then land in the **same
     /// tally bucket** and merge into one observation — where `PartialLeft(n)` and
-    /// `PartialRight(n)` kept them apart. See `ssr::tally::tests::an_expanded_allele_merges_the_two_sides`.
+    /// `PartialRight(n)` kept them apart. See `ssr::tally::tests::an_expanded_allele_merges_the_two_sides_into_one_observation`.
     #[test]
     fn from_left_and_from_right_agree_once_the_reach_covers_the_whole_locus() {
         assert_eq!(

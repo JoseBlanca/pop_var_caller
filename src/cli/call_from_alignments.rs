@@ -22,9 +22,8 @@
 //! rather than from a document.
 //!
 //! **The catalog is not optional and it is not a repeat caller's input.** It is what says where
-//! the repeat tracts are, so the run can route them; every locus is called down the SNP/indel
-//! path today and a tract is counted as ground this caller has not built yet, which the run's
-//! own counts say out loud.
+//! the repeat tracts are, so the run can route them: a tract is called down its own path, as
+//! below, and everything else down the SNP/indel path.
 //!
 //! # Where this run is short, and it says so rather than being wrong
 //!

@@ -264,7 +264,7 @@ impl Default for CallingSettings {
 /// read-only state every sample's walk and every call reads (spec §5.1).
 ///
 /// **The open files are the memory bill.** A measured 11 to 15 MiB of live heap **per open
-/// alignment file** (slope 12.0 MiB a file, `examples/dhat_ng_open_files.rs`), so a sample
+/// alignment file** (slope 12.0 MiB a file), so a sample
 /// sequenced across four lanes costs four times that. Spec §5.1's figures — 0.9 GB at 63
 /// samples, 15 GB at a thousand — are at one file a sample; multiply by the mean file count.
 /// When that bill does not fit, the answer is psp mode and the failure must say so.
@@ -2028,8 +2028,7 @@ pub struct CalledCohort {
     ///
     /// The yardstick half of the hidden-duplication filter's input: the per-locus pairs say what
     /// a sample's depth *was* around a locus, and this says what one copy's depth looks like in
-    /// that sample, so the filter divides one by the other. **Nothing reads it yet** — the filter
-    /// is built on its own plan — and it is carried here rather than dropped because the
+    /// that sample, so the filter divides one by the other. It is carried here because the
     /// accumulators stop existing when the merge returns its sources, and nothing downstream can
     /// recompute them without a second pass over the reads.
     pub window_coverage_histograms: Vec<SampleHistogram>,
@@ -3422,7 +3421,7 @@ mod construction_checks {
     /// **It was one term until the merge was driven over walkers**, and that was wrong in the
     /// unsafe direction: 63 samples over 63 files were budgeted 158 and the walking run held
     /// 253, so a run could pass this check and die at `EMFILE` — the failure it exists to
-    /// prevent (`examples/ng_open_cohort_descriptors.rs`).
+    /// prevent.
     #[test]
     fn the_descriptor_count_grows_with_files_and_with_samples_separately() {
         assert_eq!(
@@ -6174,7 +6173,7 @@ mod a_locus_nobody_can_be_called_at {
     /// so a guard written `<= 1` rather than `== 0` would drop **every** locus of a
     /// single-sample run and hand back an empty output with a count beside it. A single sample
     /// is the thinnest end of the range this caller commits to
-    /// (`doc/devel/ng/spec/design_principles.md` §0) and the one no other fixture in this file
+    /// (`doc/devel/specs/design_principles.md` §0) and the one no other fixture in this file
     /// exercises.
     #[test]
     fn a_cohort_of_one_sample_is_called() {
@@ -6692,7 +6691,7 @@ mod records_handed_over_as_the_run_finishes_them {
     }
 
     /// **A cohort of one sample writes its records**, which is the end of the range the caller
-    /// commits to (`doc/devel/ng/spec/design_principles.md` §0) and the shape most likely to
+    /// commits to (`doc/devel/specs/design_principles.md` §0) and the shape most likely to
     /// have a guard written `<= 1` where it meant `== 0`.
     #[test]
     fn a_cohort_of_one_sample_writes_its_records() {
@@ -7083,10 +7082,9 @@ mod records_handed_over_as_the_run_finishes_them {
     /// The analysed ground E2 calls over: an ordinary stretch, a repeat tract, an ordinary
     /// stretch — so ordinary sites and a tract are interleaved, as the plan's oracle asks.
     ///
-    /// The tract routes to an unfilled generator slot and is charged to *not built yet*
-    /// (every E2 read lies inside the first stretch), which is exactly what a run over
-    /// tract-bearing ground does today; what the fixture pins is that the routing and the
-    /// accounting are identical at every thread count, not that a tract is called.
+    /// The tract goes to the tract generator, which finds no read there: every E2 read lies
+    /// inside the first stretch. What the fixture pins is that the routing and the accounting
+    /// are identical at every thread count, not that a tract is called.
     fn ground_with_a_tract_interleaved() -> Segmentation {
         use crate::region_typing::segment_criteria::SsrSegment;
         use crate::region_typing::{GenomeRegions, RegionKind, TypedRegion};
@@ -7393,9 +7391,7 @@ mod records_handed_over_as_the_run_finishes_them {
         //
         // **The second number was 1 until the tract slot was filled** (C2, 2026-09-02): the
         // fixture's tract was a region whose generator did not exist, and is now a region with
-        // one. What the run cannot do with the *locus* it builds there is a different count —
-        // `tract_loci_set_aside` below — and keeping the two apart is the point: one says
-        // ground nobody looked at, the other says loci nobody scored.
+        // one.
         assert_eq!(
             baseline
                 .walk

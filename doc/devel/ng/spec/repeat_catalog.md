@@ -1,6 +1,6 @@
 # ng — the reference's tandem-repeat catalog, built in the pass that already reads the FASTA
 
-*Design spec, 2026-08-10. **No code yet — this settles the design.** **Independent work**: it stands
+*Design spec, 2026-08-10. **Built: `src/repeat_catalog/`.** **Independent work**: it stands
 on its own, is meant for `main`, and is implemented as its own job. Nothing in it depends on the
 parameter pre-pass, though
 [`parameter_prepass_joint_loci.md`](parameter_prepass_joint_loci.md) §3.3 is one consumer and is why
@@ -167,8 +167,8 @@ recorded whole, the satellite cap and the bundle radius stop being properties of
 pure filters over stored spans — a reader may choose any value of either (§4.2). Only the copy floor,
 the period range and the minimum flank still bound anything.
 
-*If the memory ever bites*, `scan_windowed` and `WindowCursor` are the drop-in (`tandem_repeat.rs`),
-and the margin, the attribution rule and the cap on whole capture all come back with them. It is a
+*If the memory ever bites*, a scan in windows is the alternative (`scan_windowed` and `WindowCursor`
+were it when this was written, and have been removed), and the margin, the attribution rule and the cap on whole capture all come back with them. It is a
 contained swap, not a redesign — but it is a worse file, so it is the fallback and not the plan.
 
 ### 2.4 Concurrency: as little as it takes
@@ -667,12 +667,9 @@ the bar, not a rough agreement.
 
 ## 8. Deferred, with a recommended home
 
-- **Step 3 reading the catalog instead of scanning.** Designed for and not wired: §5.1's derivation is
-  exactly what the walk does, so the remaining work is the walk taking its detections from a reader
-  rather than from `scan_window`. Two things have to be true first, and both are checkable: the walk's
-  own machinery is finished (`partition_windowed` and `TypedRegionIterator` are the parts still to
-  come, `region_typing/mod.rs:9-11`), and §10.1's differential is green. **Home:** a follow-up to
-  [`typed_regions.md`](typed_regions.md).
+- **Step 3 reading the catalog instead of scanning.** *Done, 2026-08-11:* every run takes its typed
+  regions from the catalog (`RepeatCatalog::genome_segments`), and the walk that scanned the
+  reference was removed. The resident scan stays as the tests' second implementation (§10.1).
 - **The relationship to `type-regions`' partition file.** That command writes a partition; this writes
   detections. The partition could become a *view* over this file rather than a second scan's output,
   which would also give it a reader it currently lacks — its spec lists "reading the file back into

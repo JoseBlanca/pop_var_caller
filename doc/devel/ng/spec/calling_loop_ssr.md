@@ -1,6 +1,8 @@
 # ng — the STR calling loop: what stands, what is missing, and how the pieces close
 
-*2026-09-02. No new code yet — this settles what remains. Companion documents:
+*2026-09-02. Built since: tracts are selected (`src/calling/allele_candidates/ssr.rs`), called and
+written. What follows describes the code of 2026-09-02, and "missing" and "today" mean that day.
+Companion documents:
 [`run_ssr_observations.md`](run_ssr_observations.md) (upstream: the routing, the walk, and
 the merge kind this loop consumes), [`calling_em_loop.md`](calling_em_loop.md) (the loop
 itself, written for both paths), [`candidate_alleles_ssr.md`](candidate_alleles_ssr.md)

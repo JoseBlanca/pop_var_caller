@@ -157,7 +157,7 @@ pub const DEPTH_RANGE_IN_MEDIANS: f64 = 10.0;
 /// analysed-region edge, a stretch no read reached.
 ///
 /// **The value is measured, not inherited** — 2026-09-07, over five stores, by
-/// `ng_window_coverage_probe --covered-positions-per-window`, which reads the spread off this very
+/// a program, since deleted, that read the spread off this very
 /// accumulator at one instance per candidate floor (spec `window_coverage.md` §3.3). Windows
 /// silenced, per 10,000:
 ///

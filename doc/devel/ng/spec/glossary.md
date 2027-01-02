@@ -24,14 +24,14 @@ satellite — ordinary sequence.
 clean flanks (`RegionKind::SsrBundle`). Its region is the hull of its repeats, first start to
 furthest end (repeats can nest and overlap). Each repeat is a **member**, carrying its span cut back to whole copies of its motif, and the
 motif. A bundle longer than `--max-str-bundle-len` (100 bases by default) is typed as a satellite.
-Nothing calls them yet; `str_bundle_loci.md` designs an STR locus per bundle. Earlier documents
+Each is called as one STR locus (`str_bundle_loci.md`). Earlier documents
 call it a *cluster of repeats*.
 
 **Satellite.** A tandem array longer than the longest STR the run types as callable (`--max-str-len`,
 100 bases by default), or an STR bundle longer than `--max-str-bundle-len`. Never called.
 
 **Callable genome.** The part of the analysed ground the caller writes calls for: the generic
-regions and the STR segments — everything except STR bundles and satellites. The generic
+regions, the STR segments and the STR bundles — everything except satellites. The generic
 path can walk all of it; the STR path walks the STR segments.
 
 ## The two calling paths
@@ -43,12 +43,6 @@ stops at every STR segment.
 **STR path.** The caller of STR segments: a walk that records each segment's reads as whole-segment
 spellings, and a read model that allows for stutter — a copy of the motif gained or lost while the
 library was made.
-
-**Calling both paths over STR segments.** *Experimental, behind `--tract-calling both`.* The generic
-path calls the whole callable genome, STR segments included, and the STR path calls the STR
-segments in parallel; at the end the generic call is kept on generic regions, and on each STR
-segment the two calls are compared and combined (`tract_dual_path.md`). With the default,
-`tract-only`, each STR segment is called by the STR path alone.
 
 ## After calling: refinement, fill and phase
 

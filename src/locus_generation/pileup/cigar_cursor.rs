@@ -1,8 +1,7 @@
 //! Lazy CIGAR cursor — emits per-position events on demand from a
 //! `PreparedRead`'s CIGAR. Replaces the eager `Vec<ReadEvent>` per
 //! active read and the per-walker-step clones that drove the
-//! super-linear scaling measured in
-//! [`benches/pileup_walker_scaling.rs`](../../../benches/pileup_walker_scaling.rs).
+//! super-linear scaling measured on the old caller's walker.
 //!
 //! The cursor holds only an offset table — one entry per CIGAR
 //! op. Every event-fetching call takes the read back as a
@@ -51,7 +50,7 @@
 //!   hundreds of ops on long reads with many small indels.
 //!
 //! The crossover is empirical — see the bench discussion in
-//! `ia/feature_implementation_plans/pileup_lazy_cigar.md` and
+//! `doc/devel/implementation_plans/pileup_lazy_cigar.md` and
 //! the implementation report. Auto-selection keeps the choice
 //! internal to the cursor so callers don't need to reason about
 //! it.
@@ -93,7 +92,7 @@ pub(super) type EventsOverlapping = SmallVec<[ReadEvent; 4]>;
 /// mate unreliable, geometry inconsistent, or the molecule is at
 /// least as long as the read — in which case no readthrough is
 /// possible). See finding `G1` in
-/// `ia/reviews/pileup_gatk_comparison_2026-05-08.md` and
+/// `doc/devel/reports/reviews/pileup_gatk_comparison_2026-05-08.md` and
 /// `doc/devel/specs/pileup_walker.md` §"Adaptor-region per-base filter".
 #[inline(always)]
 fn base_in_adaptor(ref_pos: u32, read: &PreparedRead) -> bool {
@@ -109,8 +108,8 @@ fn base_in_adaptor(ref_pos: u32, read: &PreparedRead) -> bool {
 
 /// CIGAR op-count threshold above which the cursor switches from
 /// linear-walk-with-early-break to binary-search-on-offsets. The
-/// value is chosen from the multi-op benchmark runs in
-/// `benches/pileup_walker_scaling.rs`: at 5 ops linear was ~16 %
+/// value is chosen from multi-op benchmark runs of the old
+/// caller's walker: at 5 ops linear was ~16 %
 /// faster than binary; at 19 ops binary was ~14 % faster than
 /// linear; the crossover sits between. Set conservatively so
 /// reads in the ambiguous middle ground prefer linear (whose
@@ -606,7 +605,7 @@ impl CigarCursor {
         // Index loop (not iterator) for codegen parity with the
         // inlined per-op match arms — see the bench note at the
         // top of the file. Mi21 in
-        // `ia/reviews/pileup_2026-05-11.md`.
+        // `doc/devel/reports/reviews/pileup_2026-05-11.md`.
         for i in 0..n_ops {
             let off = self.offsets[i];
             if off.ref_pos > break_threshold {

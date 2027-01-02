@@ -181,8 +181,7 @@ mod tests {
     ///
     /// It matters because `lr_threshold` is what the run writes into the VCF header for
     /// provenance (spec §3.3): an operator reading *"records at or above this ratio were
-    /// dropped"* is wrong for every record inside that half-bin. Nothing in ng read the field
-    /// at all before this test, and step C3 will wire it into the header.
+    /// dropped"* is wrong for every record inside that half-bin.
     #[test]
     fn the_recorded_cut_and_the_flag_agree_to_within_one_bin() {
         let mut histogram = ParalogLrHistogram::with_defaults();

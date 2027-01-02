@@ -110,8 +110,8 @@ pub enum CensusVerdict {
     /// `decode_census` can
     /// call an old census malformed; reading that word means first knowing the bytes are a
     /// census, and bytes that are not are damage rather than an old format. Regenerating the
-    /// census rewrites exactly those bytes and touches nothing else
-    /// (`replace_trailer`), so it is still the repair to try.
+    /// census rewrites exactly those bytes and touches nothing else, so it is still the repair to
+    /// try.
     NotACensus,
 
     /// The psp carries a census this build reads, recorded under settings other than the ones

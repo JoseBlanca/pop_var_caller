@@ -3,10 +3,10 @@
 *Amended 2026-10-16 (owner): §2.1.3 (what the data determine about the frequency density and the
 duplicated class, and what is reported), §3.3.1 (the Newton step the fit takes), §11 question 13
 (the decisions, with the stopping rule of [`fit_precision.md`](fit_precision.md) §2), §12 tests 11
-and 12. Not built yet; build order
+and 12. Built; build order
 [`../impl_plan/snp_fit_convergence.md`](../impl_plan/snp_fit_convergence.md).*
 
-*Design spec, 2026-08-10. **No code yet — this settles the design.** **Read this one first.** It says
+*Design spec, 2026-08-10. **Built: `src/parameter_estimation/joint/`.** **Read this one first.** It says
 what the route is, what it produces, why it exists, and how the estimate is computed. Two companion
 documents settle the two things it stands on, and each maps to a module someone can build on its own:*
 
@@ -1561,10 +1561,12 @@ correct prior the contaminated sample comes back at 0.0166 against a truth of 0.
 **does not move with more positions** — 0.0163 at 60,000 against 0.0166 at 12,000 — while the noise
 floor on the clean samples does, from 0.0032 to 0.0004. So the separation a threshold needs improves
 with the budget and the magnitude does not. **The cause is the one thing of `verifyBamID2`'s that is
-not yet built**: it maximises over `α` *and the intended sample's own coordinates together*, and here
+not adopted**: it maximises over `α` *and the intended sample's own coordinates together*, and here
 those coordinates are estimated from the sample's own reads, which the contamination has already
 pulled towards the panel average — so its fitted frequency sits closer to the contaminant's than it
-should and the difference the estimator lives on shrinks. **Until that lands, `α` is to be read as
+should and the difference the estimator lives on shrinks. Both ways of undoing the drag were measured
+and left out, because they raise the clean samples' estimates as well
+(`src/parameter_estimation/joint/contamination.rs`, module comment). **So `α` is to be read as
 *this sample stands out from the panel* rather than as a fraction.**
 
 ### 3.4.3 The contaminant is a sample sequenced alongside this one, and who that was is the user's to say

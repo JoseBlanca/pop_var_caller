@@ -2,7 +2,7 @@
 
 *Spec, 2026-11-02; revised the same day after an adversarial review
 ([`neighbour_evidence_phase_output_spec_review_2026-11-02.md`](../../reports/reviews/neighbour_evidence_phase_output_spec_review_2026-11-02.md)).
-No code yet — this settles the design. It extends
+Built: `src/neighbour_evidence/`. It extends
 [`neighbour_evidence_phasing.md`](neighbour_evidence_phasing.md) (the pass's phased templates),
 which estimates each sample's two haplotypes and so far writes only genotypes, and
 [`neighbour_evidence_pass.md`](neighbour_evidence_pass.md) (the pass). The owner set it as a goal

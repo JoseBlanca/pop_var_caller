@@ -1,6 +1,6 @@
 # The `pvc` command line: what users do, and what the interface should be
 
-*Design spec, 2026-10-15; decisions settled 2026-10-16. **No code changes yet.** It inventories
+*Design spec, 2026-10-15; decisions settled 2026-10-16. **Built: `src/cli/`.** It inventories
 the command line as it stands on `main` (e4bd1e94), maps it onto what users of the caller
 actually do, and settles what to keep, rename, move under `pvc dev` and remove, and what a run
 prints and writes beside its output. The owner's rulings are in §5; §6 lists the changes that

@@ -587,8 +587,7 @@ impl StutterModel {
     ///
     /// `(length change in base pairs, its probability)`. **The order is a contract, not an
     /// accident**: same-length first, then whole-repeat expansions ascending, whole-repeat
-    /// contractions, part-repeat expansions, part-repeat contractions — pinned by
-    /// `the_handed_out_support_is_bounded_and_ordered_as_documented`, so a caller may index
+    /// contractions, part-repeat expansions, part-repeat contractions, so a caller may index
     /// or zip against it.
     ///
     /// Two things a reader cannot get from the code below at a glance. **No change appears
@@ -599,7 +598,7 @@ impl StutterModel {
     /// The support is bounded by the two cutoffs at
     /// `1 + 2 · MAX_WHOLE_REPEAT_SLIP + 2 · MAX_PART_REPEAT_SLIP` = 41 changes, **whatever the
     /// tract's length** — which is what makes walking it affordable per observation per
-    /// candidate, and is asserted by the same test.
+    /// candidate.
     ///
     /// # Each mass comes from [`Self::probability`], deliberately
     ///
@@ -934,9 +933,7 @@ mod tests {
     /// fixture whose longer and shorter shares are equal — `0.05/0.05`, `0.1/0.1`,
     /// `0.01/0.01`. Measured by this step's review: making `part_repeat_longer_share()`
     /// return the shorter field left the whole library green at 4,354 passing tests, while
-    /// the accessor returned 0.012 where 0.004 is right. The two part-repeat accessors have
-    /// no caller outside this module yet, and the genotyping likelihood is the named coming
-    /// one — so the crossing would have been waiting for it rather than caught before it.
+    /// the accessor returned 0.012 where 0.004 is right.
     #[test]
     fn every_accessor_returns_its_own_rate() {
         let model = all_distinct();

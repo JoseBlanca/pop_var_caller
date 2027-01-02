@@ -1,6 +1,6 @@
 # ng step 6 — choosing the alleles a locus is called over
 
-*Design spec, 2026-08-24. **No code yet — this settles the design.** First of two documents on
+*Design spec, 2026-08-24. **Built: `src/calling/allele_candidates/`.** First of two documents on
 candidate selection. This one carries the rules both paths share **and** the ordinary SNP/indel
 path; the repeat-tract path is
 [`candidate_alleles_ssr.md`](candidate_alleles_ssr.md), which inherits everything here and
@@ -31,11 +31,6 @@ showed over that stretch of genome and unified them into one table
 over the narrowed list: the read likelihood scores each observation against each candidate, the
 genotype prior lays its mass over the genotypes those candidates make, and the VCF's `ALT` column
 is what survived. **This document says how the narrowing is done.**
-
-Until it exists the caller cannot run end to end on real data: the calling loop is built and
-proven, but only over candidate sets handed to it from a test fixture
-([`../impl_plan/calling_loop.md`](../impl_plan/calling_loop.md), which records this as its one
-blocker, twice).
 
 ### 1.1 Goals
 

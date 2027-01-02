@@ -17,25 +17,6 @@ removing a worktree loses no commit.
 
 ## Accuracy: first in line
 
-### 1. Merge candidate-main into main
-
-- **status:** merged into main as bd3d1c77 (2026-12-07), not pushed. Full test suite passes on it (5,558
-  tests). Output-check baseline re-recorded on it (95cf64b7). Done.
-- **depth series (last gate), against the same candidate without the rescue:** the simulated
-  inbreeding cohort is identical in accuracy; on HG002 chromosome 20 and the HG002/HG003/HG004 panel
-  no row loses more than 0.002 F1, and 28 rows gain more (all SNPs at 5x and 10x)
-- **branch:** `candidate-main` (165dbe91); rick worktree `pop_var_caller-candidate-165d`
-- **what it is:** fix A, the allele-balance step, the shared-difference rule (version 2, with the
-  walked-regions fix), the 0.99 inbreeding cap, the decision log, the clipped-base rescue
-- **measured:** whole genome 10x, gap to DeepVariant 54,800 → 20,114 SNPs at equal false calls; whole
-  genome 30x, the rescue gains 640 SNPs at equal false calls; trio within 5 errors of main;
-  tandem-repeat regions better than main at 5x-30x. Reports: `merge_candidate_2026-12-06.md`,
-  `softclip_rescue_2026-12-06.md`, `combined_tr_shift_2026-12-06.md`,
-  `improvement_branches_status_2026-12-07.md` §1
-- **next:** merge when the simulated STRs and the depth series pass on rick; then re-record the
-  output-check baseline. Push only when the owner says.
-- **not a gate:** the tomato speed and agreement check runs at low priority, as monitoring.
-
 ### 2. em-next2: first batch of the read-error model correction
 
 - **status (2027-01-02):** not merged, and nobody is working on it. The base-quality recalibration was
@@ -91,8 +72,8 @@ removing a worktree loses no commit.
 
 ### 3. Error-prone sites as a distribution (gamma) instead of a class
 
-- **status:** open — after em-next2's checks
-- **branch:** none yet
+- **status:** open, not started. It was to replace topic 2's interim rule, which `main` does not have
+- **branch:** none. `em-next2`, on which it was to be built, is now the tag `archive/em-next2`
 - **what it is:** each site's error rate is the read group's rate times a site factor drawn from a
   gamma distribution, approximated in calling by 4 to 6 fixed points (each works like today's class).
   Works on the psp's aggregate counts. Replaces topic 2's interim rule.
@@ -104,7 +85,8 @@ removing a worktree loses no commit.
 
 ### 4. Inbreeding segments (windowed inbreeding)
 
-- **status:** merged into principled (6a38fc0a), **on by default** (owner
+- **status:** merged into principled (6a38fc0a), in `main` since 2027-01-02 (93e245b7); what is left are
+  the questions for the owner below. **On by default** (owner
   2026-12-13: on, and decide again if it worsens the calls). **Since 2026-12-24 (owner; merged
   into principled, 30508df1 to 695823dd) `estimate-parameters` estimates the segments and
   `call-from-psps` only reads them**; `call-from-psps --no-inbreeding-segments` calls without
@@ -210,64 +192,11 @@ removing a worktree loses no commit.
 ### 7. Error-prone class fitted on good-quality reads
 
 - **status:** waiting for owner — likely superseded by topic 2's truncated fit and topic 3
-- **branch:** `noisy-hq` (worktree removed; branch kept)
+- **branch:** `noisy-hq`, now the tag `archive/noisy-hq`. Calling in `main` reads no error-prone class
+  of site (topic 2), so there is nothing there for this fit to feed
 - **measured:** HG002 chr20 30x 518 missed (best then); tomato heterozygous calls in homozygous blocks
   rose. Report: [`noisy_class_hq_fit_2026-12-07.md`](reports/noisy_class_hq_fit_2026-12-07.md)
 - **next:** drop once topic 3 is measured, unless topic 3 fails
-
-### 8. Population structure in the allele-frequency prior
-
-- **status (2027-01-02):** built on branch `cohort-groups` as genetic groups, merged into `principled`
-  (83af2177, 2026-12-10) and in `main` since 2027-01-02 (93e245b7). Questions left by its review: topic 17.
-- **branch:** `pop-structure` (laptop worktree `pop_var_caller-pop-structure`) holds the first
-  measurements and was not merged; `cohort-groups` holds what was built
-- **what it is:** the cohort's pooled allele frequencies describe no group when the cohort has
-  groups (Wahlund effect): outbred samples look inbred (0.07-0.26 at F_ST 0.25; 0.77-0.79 with a
-  shared donor), costing 1 to 5 in 100 of their heterozygotes. A general prior problem, not an
-  inbreeding one.
-- **measured:** report [`population_structure_2026-12-07.md`](reports/population_structure_2026-12-07.md); design note
-  [`population_structure_prior.md`](ng/spec/population_structure_prior.md) (not built)
-- **options:** the owner's PCA on two-allele psp observations plus clustering into groups (admixed
-  samples need soft membership); the continuous version the contamination fit already uses (each
-  sample's frequency from its PCA position). Either way, calling, the inbreeding estimate,
-  contamination and the segment model must change together. Needs a stricter test for how many
-  PCA axes are real.
-- **researched 2026-12-08 (branch `cohort-groups`, report `cohort_groups_2026-12-08.md`, nothing
-  built):** from pvc's first-pass genotype likelihoods, no called genotypes. How many axes: the
-  zero-diagonal Wigner rule never found structure in a single simulated group (10 to 200 samples, 1x to
-  30x, inbred, noisy or error-prone batches) and found it at F_ST ≥ 0.05; it misses F_ST 0.01 and all
-  structure at ≤ 10 samples. Tracy–Widom and a parametric bootstrap over-call. Soft membership
-  (NGSadmix) and continuous coordinates (PCAngsd) give the prior the same (3x, 50 samples, F_ST 0.25:
-  88,864 / 88,443 true heterozygotes found against 83,440 pooled and 89,661 true); hard groups are worse
-  for admixed samples; small groups need their frequencies pulled towards the cohort's. By region: 50
-  to 1,600 common sites a window depending on F_ST; no false regional axes on pvc's own 50-sample
-  simulation psps; tomato has local structure in every window and no few shared histories. tomato1
-  groups identical at 3x and full depth. No accession labels exist to compare with.
-- **owner decided 2026-12-08:** build the genome-wide version, Wigner rule + soft membership; plan
-  `doc/devel/ng/impl_plan/cohort_groups_prior.md`. One common marker per stretch of genome, 5,000
-  stretches (report §9); the groups are called *genetic groups*, `group` in code.
-- **step 1 done (bde8637e):** `[population_structure]` in the parameters file (format 11), read into
-  the run's parameters; nothing uses it.
-- **step 2 done (4fee84d4, review fixes 54f3c682):** `estimate-parameters` fits the groups by default
-  (module `src/genetic_groups/`) and writes each sample's shares; calling ignores them. VCF records
-  identical to main on the code-quality oracle; tomato1 → 3 groups, tomato2 → 2, matching the report.
-- **merge test done (4e2211e4, owner 2026-12-09):** groups whose F_ST is below a break-even computed
-  from their size and depth are merged (plan §9.6). Tomato's groups are at F_ST 0.55–0.80, far above;
-  nothing merged.
-- **step 3 done (88bc6028, owner 2026-12-09):** calling builds each sample's prior from the groups
-  it shares, pulled 10 chromosomes towards the pooled frequency; inbreeding measured against the
-  groups. One-group runs byte-identical (oracle); tomato16 (2 groups) changes.
-- **step 4 done (plan §11):** simulations, a cohort-size sweep and 100 tomato accessions against
-  main. At F_ST 0.25, 48 samples, 3x: +779 of 22,282 outbred true heterozygotes, +210 false.
-- **step 5 done (owner 2026-12-10):** Wigner margin stays 1.5; minimum cohort 15 samples; pull 10.
-- **merged:** see the status above.
-
-### 9. Per-quality recalibration
-
-- **status:** parked — after the error model settles
-- **what it is:** a correction per base-quality value instead of one multiplier. With qualities made
-  exact from the truth it gained at most about 2 in 100 of missed SNPs at 10x. Owner: try about 4
-  quality buckets. Report: [`multiplier_verification_2026-12-06.md`](reports/multiplier_verification_2026-12-06.md) §9
 
 ### 10. Accuracy page (doc/user/accuracy.md)
 
@@ -302,8 +231,8 @@ removing a worktree loses no commit.
     cohort (one 400 kb stretch on chromosome 5 shared with 9 of 59 samples), not from admixture.
   - Per labelled group adds to per region (tomato2 +1,399 together); groups must come from the data.
 
-- **status:** under discussion with the owner (2026-12-07, to continue 2026-12-08); not settled, nothing
-  built for it
+- **status of the rest, segments for a single sample:** open; discussed with the owner on 2026-12-07, not
+  settled, nothing built for it
 - **the framing agreed so far:**
   - The aim is not to estimate inbreeding for its own sake. It is the prior: how many heterozygotes to
     expect at each locus of each sample.
@@ -354,9 +283,11 @@ removing a worktree loses no commit.
 
 ### 12. Calling's frequency loop against the exact posterior
 
-- **status:** built into `principled` 2026-12-11 (merge c3863a51): the exact posterior calls every
-  two-allele ordinary site without genetic groups or fitted contamination; the loop everywhere else.
-  Accuracy against truth not yet measured on real data. **Branch `one-group` (2026-12-11):** every
+- **status:** built, and in `main` since 2027-01-02 (93e245b7). The exact posterior calls every ordinary
+  site, with two alleles (c3863a51), in cohorts split into genetic groups (3c5f959b) and with three or
+  more alleles (430dccfa). **Open:** the loop still calls STR segments, and the sites of a run with fitted
+  contamination. The rest of this entry is the history. **Built 2026-12-11:** two-allele sites
+  without genetic groups. **Branch `one-group` (2026-12-11):** every
   run is called with groups, an unsplit cohort as one group; a cohort split into two or more groups
   is now refused while the exact posterior is on, instead of being called by the loop at two-allele
   sites (`RunError::SplitCohortUnderTheExactPosterior`; the way out is `groups = 1` in the
@@ -387,16 +318,15 @@ removing a worktree loses no commit.
   against the loop's 29,349 and one group's 31,223, and 99 false calls at positions with no variant
   against the loop's 26,829. Spec `doc/devel/ng/spec/calling_exact_posterior_groups.md`; built on
   `group-exact`, within 1 in 10,000 of a dense grid in every test, not yet measured on real data
-- **next:** the accuracy run against truth on rick (running 2026-12-11; trio: exact better or equal
+- **next, as it stood on 2026-12-11:** the accuracy run against truth on rick (running that day; trio: exact better or equal
   everywhere; inbreeding simulation: errors at true variants within 0.5%, false variant genotypes
   down by a third to nine tenths); the oracle and real split cohorts (tomato16) for `group-exact`;
   contamination, multi-allelic sites and STR segments
 
 ### 13. Reads placed here from elsewhere: a misplacement table per read group
 
-- **status:** merged into `principled` 092cb7b2 (2026-12-20), not pushed; on by default. Every psp
-  must be regenerated (census version 6) and every parameters file re-estimated (format 15). The
-  code-quality oracle's baseline on `principled` needs re-recording: the merge changes calls.
+- **status:** merged into `principled` 092cb7b2 (2026-12-20), in `main` since 2027-01-02 (93e245b7); on by
+  default. The points under *open* are left.
 - **branch:** `read-stray` merged; its worktree removed 2026-12-20. The DeepVariant-gap work that
   started here continues on `dv-gap` (handoff `doc/devel/handoff_2026-12-17_dv_gap.md`).
 - **what it is:** each read's chance of having been placed here from another copy the reference
@@ -435,7 +365,8 @@ removing a worktree loses no commit.
 
 - **status:** open. Review and decisions:
   `doc/devel/reports/reviews/principled_2026-12-20_evaluation.md` (finding numbers below are its).
-  The fixed findings are on branch `review-principled`.
+  The fixed findings, and all the review branches named below, are in `main` since 2027-01-02
+  (93e245b7). `doc/devel/reports/reviews/open_findings_2027-01.md` ranks what is left.
 - **needs a design decision:**
   - (4) **"Deep" is judged by the sample's depth, but each read group is fitted on its own reads**:
     a 30x sample on eight lanes is fitted at about 4 reads a site, where the fit fails
@@ -447,7 +378,7 @@ removing a worktree loses no commit.
     wins at the first contested position, which can drop a mate spanning a deletion record and lose
     a reference read there.
   - (14) ~~A psp records neither the mate rule nor `PVC_INDEL_READ_END=reads`~~: recorded since
-    2026-12-24 (branch `psp-settings`, not merged), as `read-preparation-mate-overlap` and
+    2026-12-24 (branch `psp-settings`, merged), as `read-preparation-mate-overlap` and
     `read-preparation-indel-read-end` in the psp header. Calling takes its half of the read-end
     rule from the files (owner, 2026-12-24), and a psp with no record is called as written under
     `one-base`, the default before 2026-12-22. **Psps written between 2026-12-22 and 2026-12-24
@@ -515,7 +446,7 @@ removing a worktree loses no commit.
     iteration under contamination (`likelihood/generic.rs`); a quadratic scan over read groups in
     the misplacement fit; `PROJECT_STATUS.md` is from 2026-11-25.
 - **review of 2026-12-25 by running the build across the range of inputs** (branch
-  `review-behaviour`, not merged; review
+  `review-behaviour`, in `main`, report commit 945899999; review
   `doc/devel/reports/reviews/behaviour_across_input_range_2026-12-25.md`). One sample to 63, 1
   to 300 reads a position, both routes, awkward files: no panic, no hang, no file a parser
   rejects, every invariance of the oracle held. Three defects, all in the step that rewrites a
@@ -536,8 +467,8 @@ removing a worktree loses no commit.
   QUAL, which raises QUAL in 43 records on 63 accessions (3 cross 30) and ends the one-sample
   repeat record whose QUAL was its reference genotype's `PL`. `main` has the same three
   defects (the step's file is identical there). Also for the owner: a file whose
-  every read is filtered out gives an empty VCF with the reason at DEBUG level only (print it
-  as a warning). `scripts/vcf_wellformed_check.py` checks a VCF of pvc record by record. Not
+  every read is filtered out gives an empty VCF with the reason at DEBUG level only (solved:
+  bb4f8bb4 prints a warning). `scripts/vcf_wellformed_check.py` checks a VCF of pvc record by record. Not
   run: thousands of samples, a cohort at 300 reads a position beyond the trio
 - **review of 2026-12-25, the recorded psp settings, the restored qualities and the membership
   rows** (merged into principled 2026-12-24, a5c8896f to 2dc786c4; review
@@ -549,7 +480,7 @@ removing a worktree loses no commit.
   (it is not treated as recording none). For the owner, with the review's recommendation: let
   the caller of `scripts/dev.sh` hand in the build commit (it can be stale or `unknown`); write
   the full list of files to the log on a refusal (five a value are named today); round the
-  shares in the group fit so each row sums to one; refuse a cohort mixing `PVC_MIN_MAPQ`
+  shares in the group fit so each row sums to one (done: 9bb9590d, 2d791aca); refuse a cohort mixing `PVC_MIN_MAPQ`
   (reported, not refused, today). Design topic, not built: a read is judged by the read-level
   rule once for each stretch between two repeats it reaches (8.1 million reads judged 22.6
   million times on HG002 chr21, at most 50 s of 497 s; 337 of 29,697 changed ends changed two
@@ -557,12 +488,12 @@ removing a worktree loses no commit.
   segments file too** (`~/dv-gap-day/merged3/lib.sh`, `fixed()`), or pass
   `--no-inbreeding-segments`
 - **review of 2026-12-25, whether the tests of the newest code would catch a defect** (branch
-  `review-tests`, not merged; review
+  `review-tests`, in `main`, report commit fa3be0dd1; review
   `doc/devel/reports/reviews/tests_of_the_new_code_2026-12-25.md`). 285 deliberate wrong changes
   were made one at a time to the read-end rule, the recorded psp settings, the inbreeding
   segments, the shift check and the group membership; 181 failed a test before, 253 do now (54
   tests added, tests only, no program code changed, no defect found). **Second part, same day**
-  (eleven more commits, not merged): of the 12 wrong changes left, 10 now fail a
+  (eleven more commits, in `main`): of the 12 wrong changes left, 10 now fail a
   test, 1 changes nothing in the command (the segments step sorts a cohort `estimate-parameters`
   has already sorted) and 1 is open; 263 of the 285 now fail a test; 17 tests added; the two
   tests that rewrite golden files need `REWRITE_GOLDEN_FILES=1`; a test fails, naming it, when a
@@ -584,7 +515,7 @@ removing a worktree loses no commit.
   `RunError::MixedReadStray` has no test; the golden parameters files hold no `[autozygosity]`
   and no `[misplacement]` section; the varying fixture cohort ties each allele to one read group
 - **review of 2026-12-25, the same question for the older new code** (branch `review-tests2`,
-  not merged; review `doc/devel/reports/reviews/tests_of_the_older_new_code_2026-12-25.md`).
+  in `main`, report commit 5dce7d484; review `doc/devel/reports/reviews/tests_of_the_older_new_code_2026-12-25.md`).
   877 deliberate wrong changes, one at a time, to the exact posterior, the inbreeding-segment
   model, the base-quality recalibration, the misplaced-read tables, the genetic groups and the
   quality correction: 587 failed a test before (63 of them only a checksum of a whole run's
@@ -630,12 +561,13 @@ removing a worktree loses no commit.
   3,361 and 8,014 → 7,955; at equal false calls, missed SNPs change by −4,336 to +47. This closes
   (a) of the entry above. **Open, for the owner:** (1) 43 of the 63
   tomato samples now have inbreeding segments judged untrustworthy (33 before), which lowers the
-  quality of their homozygotes; (2) a read group of about 5 reads a position still gets a share
+  quality of their homozygotes (solved by finding the segments before the fit, topic 20: 63 of 63
+  pass with all reads, 58 at 3 reads); (2) a read group of about 5 reads a position still gets a share
   of 0.04 to 0.1 in such a genome (Python copy, thinned reads), because the census keeps the fit's
   sites one read group at a time without positions; judging genotypes from the whole sample needs
   a census format change.
 - **the small items the three reviews of 2026-12-25 left** (branch `review-small`, made from
-  `review-tests`, not merged; report `doc/devel/reports/reviews/small_items_2026-12-25.md`). No
+  `review-tests`, in `main`, report commit 9ac39a517; report `doc/devel/reports/reviews/small_items_2026-12-25.md`). No
   call and no output file changes. Done: 8 spec sentences corrected after reading the code
   again for each (`local_autozygosity.md`, `parameters_file.md`), and `run_streaming.md` §6.1
   no longer describes two removed types as today's code; `call-from-alignments` and
@@ -725,7 +657,7 @@ removing a worktree loses no commit.
   rewritten to an indel; right ends do not slide through a repeat; the queue of judged reads has no
   cap (about 27,000 reads at 10,000 reads a position); a rewritten read keeps its old misplacement
   weight. `PVC_CLIP_MISMATCH`, whose two defects were listed here, was removed on 2027-01-02.
-- **review by running, second part, 2026-12-25** (branch `review-behaviour2`, not merged; review
+- **review by running, second part, 2026-12-25** (branch `review-behaviour2`, in `main`, report commit 31e1bbfc9; review
   `doc/devel/reports/reviews/behaviour_groups_options_size_2026-12-25.md`): genetic groups, the
   optional paths, size and ploidy other than 2, on rick. Fixed: `resume-calling` removed the
   directory it was given when it held no resume point it could read, a results directory in the
@@ -737,7 +669,7 @@ removing a worktree loses no commit.
   `call-from-psps` at 504 samples takes 4.4 times the wall time of 252 for twice the CPU time,
   its workers waiting on one thread; cause not found, a profile of the main thread is the next
   step; (C) with groups, an inbreeding coefficient is written with the spread of its posterior
-  over a grid of 0.01 as its standard error, 0.00002 for some samples; (D) a cohort of 16 copies
+  over a grid of 0.01 as its standard error, 0.00002 for some samples — **solved, 4a530838**; (D) a cohort of 16 copies
   of one sample sends each of the fit's three starting points to the pass limit, 1 h 44 min for
   what the first shows; (E) `resume-calling` removed the scratch directory on a failure
   after the resume point loaded, unless `--keep-tmp-on-error` — **fixed 2027-01-02: a run that
@@ -772,51 +704,6 @@ removing a worktree loses no commit.
 - **checked sound:** one group gives exactly what the two-allele core gives, at two alleles and at
   three or more; the single-group path stays finite beside 2,000 reference-only samples at the
   narrowest drift.
-
-### 16. Review of the base-quality recalibration (2026-12-21)
-
-- **status:** closed 2026-12-21. **Owner's decision: the thresholds read whichever quality is at hand
-  where the rule is applied; the difference is expected to be small.** At all seven places that is
-  the recalibrated quality, since the run-class correction rewrites the read's qualities in place,
-  so the code stays as it is. Review: `doc/devel/reports/reviews/base_quality_recalibration_2026-12-21.md`;
-  the counting, the tables and the two routes were found sound (3,000 random cohorts: every table
-  monotone, quality 0 charged an error of exactly 1).
-- **what was decided:** the run-class correction rewrites a base's quality in place
-  (`read/quality_errors.rs`, called from `read/left_align.rs`), and seven places that compare a
-  quality with 20 then read the rewritten value: the low-base-quality penalty's test
-  (`locus_generation/mod.rs`, used in `open_record.rs`, `fast_column.rs`,
-  `clipped_snp_evidence.rs`), the misplacement comparison (`read/misplacement.rs`) and the indel
-  read-end rule (`indel_read_end.rs`). With HG002's correction for a base extending a run of 4 or
-  5, stated qualities 20 to 24 become 13 to 17, so such a base now counts as low quality: its
-  variant is charged once by the larger error in the likelihood and again by the low-base-quality
-  QUAL penalty. Those thresholds were set on stated qualities; reading the stated ones would mean
-  keeping a second copy of every read's qualities.
-
-### 17. Review of the genetic groups (2026-12-21): two decisions
-
-- **status:** open, for the owner. Review: `doc/devel/reports/reviews/genetic_groups_2026-12-21.md`.
-  Found sound: the same groups at any thread count and sample order, shares never negative and
-  summing to one, no NaN at markers without reads, 1 to 14 samples one group, the parameters file
-  read back reproducing the run. Fixed: a pair with a zero break-even never merged (ac0789a8);
-  group numbering following sample order (89fb8642).
-- **inbreeding against the groups at very low depth, done (owner, 2026-12-21):** each sample's
-  coefficient against its groups is now its posterior mean under the cohort's own distribution of
-  F, fitted from every sample's likelihood on a grid (`genetic_groups::inbreeding`; the plan's
-  §10.2 has the figures). It replaced each sample's own maximum, which put outbred simulated
-  samples at 0.2x at F up to 0.29 and one at 0.05x at 0.99, and the two-read floor built before it
-  the same day; the joint fit was measured as a fallback and found inflated by the groups
-  (2,000,000 drawn positions of outbred samples: without groups 0.003 on average at 3 reads a
-  position, and 0, 0.03, 0.04 and 0.10 at 0.2 reads, each ± about 0.09; at F_ST 0.25, 0.18 on
-  average at 3 reads and 0.12 to 0.25 at 0.2 reads). Tomato: three samples move from 0,
-  0.23 and 0.57 to about 0.9, where the joint fit puts them; the median moves from 0.99 to 0.96.
-- **uneven depth and the axes, left as is (owner, 2026-12-21), revisit if a real mixed-depth cohort
-  shows a false split:** the rule that keeps axes above noise assumes
-  every sample is equally noisy. In one unstructured simulated population with a few deep
-  samples among many shallow ones (for example 10 at 30x among 390 at 3x), an axis appeared in
-  19 of 26 runs, up to 2.7 times the noise edge; the merge step then removed every resulting
-  split, the narrowest at F_ST 0.17 against a break-even of 0.19. Scaling each sample's dosages by
-  its own noise would fix the cause but changes the axes of every cohort, so the simulations and
-  tomato1/tomato2 would need rerunning.
 
 ### 18. The same misread in several reads of one strand (2026-12-24)
 
@@ -866,33 +753,10 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
 - The suite compares the two callers at "all calls", which are different operating points: add
   a comparison at equal false counts or at a QUAL cut.
 
-### 19. Accuracy of `principled` after the misplaced-read fix (2026-12-26 and 27)
-
-- **status:** measured, nothing pending. The accuracy suite on rick with `principled` 28032e73 (pvc
-  59f86354), against `main` (165dbe91), `principled` of 24 December (9b47eaa5) and DeepVariant.
-- **HG002, whole genome**, wrong calls plus missed variants, SNPs and indels, by genotype match:
-
-  | reads a position | parameters | `main` | 24 December | now | DeepVariant |
-  |---|---|---:|---:|---:|---:|
-  | 30 | defaults | 49,402 | 48,210 | 48,210 | 38,672 |
-  | 30 | fitted | 49,972 | 46,221 | 46,116 | 38,672 |
-  | 10 | defaults | 298,822 | 288,988 | 288,982 | 287,490 |
-  | 10 | fitted | 305,887 | 291,944 | 291,941 | 287,490 |
-
-- **The fix itself moves little here:** at 30 reads with fitted parameters, 594 more false SNPs and
-  711 fewer missed. At 10 reads almost nothing, as expected: the misplaced-read table is fitted only
-  from 15 reads a position.
-- **False SNPs above `main`:** 30 reads, defaults, 10,545 -> 11,921; 10 reads, fitted,
-  34,092 -> 43,538 (topic 18 has the cause of the second).
-- **The other benchmarks, false plus missed:** chromosome 20 with defaults 36,509 -> 35,502, fitted
-  36,462 -> 35,567 (DeepVariant 35,836); the panel 1,307 -> 1,275 and 1,390 -> 1,311 (DeepVariant
-  1,301); `inbreeding_sim` within 0.4 % of `main`.
-- **Worse than `main`:** HG002's tandem-repeat regions with fitted parameters, false calls
-  13,722 -> 15,328, for missed 109,643 -> 108,032 (DeepVariant 12,012 and 105,655).
-
 ### 20. Duplicated and inbred segments found before the fits and the calling
 
-- **status:** merged into `principled` on 2026-12-28 (e1eb44ba). The hidden-duplication
+- **status:** merged into `principled` on 2026-12-28 (e1eb44ba), in `main` since 2027-01-02 (93e245b7). What
+  is left are the points marked *open*. The hidden-duplication
   filter stays at the end of the calling, with segments or without (owner).
 - **why:** segments duplicated in some tomato accessions give false heterozygotes, and those make
   pvc reject the accessions' inbred segments: `estimate-parameters`' own check passes 20 of 63
@@ -926,20 +790,20 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   §18).** They would add 1 position for every 100 the detection already has inside
   duplicated segments, and could decide at most 3% of tomato's remaining heterozygotes with all reads
   and 1% at 3 reads, for a new psp version.
-- **branch `refine-with-segments`, not merged (2026-12-30, report §19 and §20):** genotype refinement
+- **branch `refine-with-segments`, merged (2026-12-30, report §19 and §20):** genotype refinement
   works with the segments, `resume-calling` included. The benchmarks showed the merged detection
   calling 167 of 408 Mb of a simulated F2 at 1 read duplicated; now 0.75 Mb, and right SNP genotypes
   after refinement are 102,936, for 80,749 before and 102,861 without segments. In the tomato the
   calls are about as good as before. Worse than before: 220 carriers found for 240, of 324, in
   outbred cohorts at 3 reads, and 709 of the 27,376 heterozygotes of the outbred tomato accession
   that all reads confirm, lost at 3 reads.
-- **built on branch `fit-with-segments`, not merged (2027-01-01): one step for the user** (owner).
+- **built on branch `fit-with-segments`, merged 19e3b79e (2027-01-01): one step for the user** (owner).
   `estimate-parameters` looks for the segments before it fits, and writes them beside the parameters file;
   `call-from-psps` reads them from there. `detect-segments` is under `pvc dev`. Cohorts of fewer than five
   samples are fitted and called as before. Report
   [`one_step_segments_2027-01-01.md`](reports/one_step_segments_2027-01-01.md), which also has the changes
   the user guide needs.
-- **built on branch `filter-stutter`, not merged (2026-12-31): the final filter allows for stutter**
+- **built on branch `filter-stutter`, merged (a9de6e6a, 2026-12-31): the final filter allows for stutter**
   ([report](reports/filter_stutter_2026-12-31.md)). With segments it took stutter for an extra copy and
   dropped real one-base repeats: 43 records in a simulated cohort of 400 outbred samples, none
   without segments (report §20). It now expects of each sample the reads its repeat's fitted stutter
@@ -1064,17 +928,18 @@ unless given; all are on `main` but 10, which is on branch `sim-dup-introg`):
 ## Smaller items
 
 - **`--inbreeding` option** (open): today accepts any value; the owner's design is "0 (module off) or
-  evaluate". Change the option once topic 4 lands.
-- **Overlapping mates that disagree** (done 2026-12-20, 24fb193f; the 0.8 factor is gone from the code
-  since 2027-01-02): the better mate was kept at 0.8 of its quality; the measurement suggested a better rule ([`mate_overlap_2026-12-07.md`](reports/mate_overlap_2026-12-07.md)).
+  evaluate". Topic 4, which it waited for, is in `main`.
 - **The STR path still counts overlapping mates twice** (open): about 1 read in 100 at 30x.
+- **More false calls in HG002's tandem repeats than in `main` 165dbe91** (open; finding 11 of
+  `reports/reviews/open_findings_2027-01.md`): 13,722 -> 15,328 false for 109,643 -> 108,032 missed,
+  with fitted parameters (topic 19).
 - **Simulation benchmark for sample-only duplications and introgressions** (open): branch
   `sim-dup-introg`, not merged; decide whether it joins the benchmark suite.
 
 ## Performance (after the accuracy work)
 
 - **status:** branch `principled-perf` merged into `principled` 2027-01-02 (`38a798fb`; every output
-  identical); the decision below is open. Report: `doc/devel/reports/reviews/performance_principled_2027-01-02.md`
+  identical) and in `main` (93e245b7); the decision below is open. Report: `doc/devel/reports/reviews/performance_principled_2027-01-02.md`
 - **measured 2027-01-02:** psp of human chromosome 20 at 30x 769 → 627 s; fit of 63 tomatoes 1,363 →
   1,012 s; calling them 24.3 → 18.3 s; calling 63 tomatoes from alignments 3.7 → 2.1 GB
 - **owner to decide:** whether the bases beside repeats keep entering the base-quality totals. Leaving
@@ -1091,6 +956,154 @@ unless given; all are on `main` but 10, which is on branch `sim-dup-introg`):
   depth.
 - **Single-sample inbreeding estimation** — dropped 2026-12-07 (owner): earlier research found no
   confident estimate; pvc's main use is cohorts.
-- **Per-quality recalibration now** — postponed (topic 9).
+- **Per-quality recalibration now** — postponed 2026-12-07, built since (topic 9, below).
+- **Overlapping mates that disagree** — done 2026-12-20 (24fb193f; the 0.8 factor is gone from the code
+  since 2027-01-02): the better mate was kept at 0.8 of its quality; the measurement suggested a better
+  rule ([`mate_overlap_2026-12-07.md`](reports/mate_overlap_2026-12-07.md)).
 - **Windowed spectrum and the spectrum-shape research** — closed 2026-12-15 (owner), measured and not
   built: a region's own spectrum did not improve the calls (topic 11, `sfs_shape_2026-12-10_r.md`).
+
+The closed topics, whole, under the numbers the reports cite:
+
+### 1. Merge candidate-main into main
+
+- **status:** done. Merged into main as bd3d1c77 (2026-12-07). Output-check baseline re-recorded on it
+  (95cf64b7).
+- **depth series (last gate), against the same candidate without the rescue:** the simulated
+  inbreeding cohort is identical in accuracy; on HG002 chromosome 20 and the HG002/HG003/HG004 panel
+  no row loses more than 0.002 F1, and 28 rows gain more (all SNPs at 5x and 10x)
+- **branch:** `candidate-main` (165dbe91); rick worktree `pop_var_caller-candidate-165d`
+- **what it is:** fix A, the allele-balance step, the shared-difference rule (version 2, with the
+  walked-regions fix), the 0.99 inbreeding cap, the decision log, the clipped-base rescue
+- **measured:** whole genome 10x, gap to DeepVariant 54,800 → 20,114 SNPs at equal false calls; whole
+  genome 30x, the rescue gains 640 SNPs at equal false calls; trio within 5 errors of main;
+  tandem-repeat regions better than main at 5x-30x. Reports: `merge_candidate_2026-12-06.md`,
+  `softclip_rescue_2026-12-06.md`, `combined_tr_shift_2026-12-06.md`,
+  `improvement_branches_status_2026-12-07.md` §1
+
+### 8. Population structure in the allele-frequency prior
+
+- **status:** done. Built on branch `cohort-groups` as genetic groups, merged into `principled`
+  (83af2177, 2026-12-10) and in `main` since 2027-01-02 (93e245b7). Its review is topic 17, closed too.
+- **branch:** `pop-structure` (laptop worktree `pop_var_caller-pop-structure`) holds the first
+  measurements and was not merged; `cohort-groups` holds what was built
+- **what it is:** the cohort's pooled allele frequencies describe no group when the cohort has
+  groups (Wahlund effect): outbred samples look inbred (0.07-0.26 at F_ST 0.25; 0.77-0.79 with a
+  shared donor), costing 1 to 5 in 100 of their heterozygotes. A general prior problem, not an
+  inbreeding one.
+- **measured:** report [`population_structure_2026-12-07.md`](reports/population_structure_2026-12-07.md); design note
+  [`population_structure_prior.md`](ng/spec/population_structure_prior.md) (not built)
+- **options:** the owner's PCA on two-allele psp observations plus clustering into groups (admixed
+  samples need soft membership); the continuous version the contamination fit already uses (each
+  sample's frequency from its PCA position). Either way, calling, the inbreeding estimate,
+  contamination and the segment model must change together. Needs a stricter test for how many
+  PCA axes are real.
+- **researched 2026-12-08 (branch `cohort-groups`, report `cohort_groups_2026-12-08.md`, nothing
+  built):** from pvc's first-pass genotype likelihoods, no called genotypes. How many axes: the
+  zero-diagonal Wigner rule never found structure in a single simulated group (10 to 200 samples, 1x to
+  30x, inbred, noisy or error-prone batches) and found it at F_ST ≥ 0.05; it misses F_ST 0.01 and all
+  structure at ≤ 10 samples. Tracy–Widom and a parametric bootstrap over-call. Soft membership
+  (NGSadmix) and continuous coordinates (PCAngsd) give the prior the same (3x, 50 samples, F_ST 0.25:
+  88,864 / 88,443 true heterozygotes found against 83,440 pooled and 89,661 true); hard groups are worse
+  for admixed samples; small groups need their frequencies pulled towards the cohort's. By region: 50
+  to 1,600 common sites a window depending on F_ST; no false regional axes on pvc's own 50-sample
+  simulation psps; tomato has local structure in every window and no few shared histories. tomato1
+  groups identical at 3x and full depth. No accession labels exist to compare with.
+- **owner decided 2026-12-08:** build the genome-wide version, Wigner rule + soft membership; plan
+  `doc/devel/ng/impl_plan/cohort_groups_prior.md`. One common marker per stretch of genome, 5,000
+  stretches (report §9); the groups are called *genetic groups*, `group` in code.
+- **step 1 done (bde8637e):** `[population_structure]` in the parameters file (format 11), read into
+  the run's parameters; nothing uses it.
+- **step 2 done (4fee84d4, review fixes 54f3c682):** `estimate-parameters` fits the groups by default
+  (module `src/genetic_groups/`) and writes each sample's shares; calling ignores them. VCF records
+  identical to main on the code-quality oracle; tomato1 → 3 groups, tomato2 → 2, matching the report.
+- **merge test done (4e2211e4, owner 2026-12-09):** groups whose F_ST is below a break-even computed
+  from their size and depth are merged (plan §9.6). Tomato's groups are at F_ST 0.55–0.80, far above;
+  nothing merged.
+- **step 3 done (88bc6028, owner 2026-12-09):** calling builds each sample's prior from the groups
+  it shares, pulled 10 chromosomes towards the pooled frequency; inbreeding measured against the
+  groups. One-group runs byte-identical (oracle); tomato16 (2 groups) changes.
+- **step 4 done (plan §11):** simulations, a cohort-size sweep and 100 tomato accessions against
+  main. At F_ST 0.25, 48 samples, 3x: +779 of 22,282 outbred true heterozygotes, +210 false.
+- **step 5 done (owner 2026-12-10):** Wigner margin stays 1.5; minimum cohort 15 samples; pull 10.
+- **merged:** see the status above.
+
+### 9. Per-quality recalibration
+
+- **status:** done. Built as the base-quality recalibration (0ccfb2df; the class of bases that extend a
+  run, a83f4491 and a353f449), in `main` since 2027-01-02 (93e245b7). Samples under 15 reads a position
+  keep their stated qualities. Spec `doc/devel/ng/spec/base_quality_recalibration.md`; its review is topic 16.
+- **what it was, before it was built:** a correction per base-quality value instead of one multiplier. With qualities made
+  exact from the truth it gained at most about 2 in 100 of missed SNPs at 10x. Owner: try about 4
+  quality buckets. Report: [`multiplier_verification_2026-12-06.md`](reports/multiplier_verification_2026-12-06.md) §9
+
+### 16. Review of the base-quality recalibration (2026-12-21)
+
+- **status:** closed 2026-12-21. **Owner's decision: the thresholds read whichever quality is at hand
+  where the rule is applied; the difference is expected to be small.** At all seven places that is
+  the recalibrated quality, since the run-class correction rewrites the read's qualities in place,
+  so the code stays as it is. Review: `doc/devel/reports/reviews/base_quality_recalibration_2026-12-21.md`;
+  the counting, the tables and the two routes were found sound (3,000 random cohorts: every table
+  monotone, quality 0 charged an error of exactly 1).
+- **what was decided:** the run-class correction rewrites a base's quality in place
+  (`read/quality_errors.rs`, called from `read/left_align.rs`), and seven places that compare a
+  quality with 20 then read the rewritten value: the low-base-quality penalty's test
+  (`locus_generation/mod.rs`, used in `open_record.rs`, `fast_column.rs`,
+  `clipped_snp_evidence.rs`), the misplacement comparison (`read/misplacement.rs`) and the indel
+  read-end rule (`indel_read_end.rs`). With HG002's correction for a base extending a run of 4 or
+  5, stated qualities 20 to 24 become 13 to 17, so such a base now counts as low quality: its
+  variant is charged once by the larger error in the likelihood and again by the low-base-quality
+  QUAL penalty. Those thresholds were set on stated qualities; reading the stated ones would mean
+  keeping a second copy of every read's qualities.
+
+### 17. Review of the genetic groups (2026-12-21): two decisions
+
+- **status:** closed: the owner took both decisions on 2026-12-21. Review:
+  `doc/devel/reports/reviews/genetic_groups_2026-12-21.md`.
+  Found sound: the same groups at any thread count and sample order, shares never negative and
+  summing to one, no NaN at markers without reads, 1 to 14 samples one group, the parameters file
+  read back reproducing the run. Fixed: a pair with a zero break-even never merged (ac0789a8);
+  group numbering following sample order (89fb8642).
+- **inbreeding against the groups at very low depth, done (owner, 2026-12-21):** each sample's
+  coefficient against its groups is now its posterior mean under the cohort's own distribution of
+  F, fitted from every sample's likelihood on a grid (`genetic_groups::inbreeding`; the plan's
+  §10.2 has the figures). It replaced each sample's own maximum, which put outbred simulated
+  samples at 0.2x at F up to 0.29 and one at 0.05x at 0.99, and the two-read floor built before it
+  the same day; the joint fit was measured as a fallback and found inflated by the groups
+  (2,000,000 drawn positions of outbred samples: without groups 0.003 on average at 3 reads a
+  position, and 0, 0.03, 0.04 and 0.10 at 0.2 reads, each ± about 0.09; at F_ST 0.25, 0.18 on
+  average at 3 reads and 0.12 to 0.25 at 0.2 reads). Tomato: three samples move from 0,
+  0.23 and 0.57 to about 0.9, where the joint fit puts them; the median moves from 0.99 to 0.96.
+- **uneven depth and the axes, left as is (owner, 2026-12-21), revisit if a real mixed-depth cohort
+  shows a false split:** the rule that keeps axes above noise assumes
+  every sample is equally noisy. In one unstructured simulated population with a few deep
+  samples among many shallow ones (for example 10 at 30x among 390 at 3x), an axis appeared in
+  19 of 26 runs, up to 2.7 times the noise edge; the merge step then removed every resulting
+  split, the narrowest at F_ST 0.17 against a break-even of 0.19. Scaling each sample's dosages by
+  its own noise would fix the cause but changes the axes of every cohort, so the simulations and
+  tomato1/tomato2 would need rerunning.
+
+### 19. Accuracy of `principled` after the misplaced-read fix (2026-12-26 and 27)
+
+- **status:** closed: measured, nothing pending but the false calls in tandem repeats, which are under
+  *Smaller items*. The accuracy suite on rick with `principled` 28032e73 (pvc
+  59f86354), against `main` (165dbe91), `principled` of 24 December (9b47eaa5) and DeepVariant.
+- **HG002, whole genome**, wrong calls plus missed variants, SNPs and indels, by genotype match:
+
+  | reads a position | parameters | `main` | 24 December | now | DeepVariant |
+  |---|---|---:|---:|---:|---:|
+  | 30 | defaults | 49,402 | 48,210 | 48,210 | 38,672 |
+  | 30 | fitted | 49,972 | 46,221 | 46,116 | 38,672 |
+  | 10 | defaults | 298,822 | 288,988 | 288,982 | 287,490 |
+  | 10 | fitted | 305,887 | 291,944 | 291,941 | 287,490 |
+
+- **The fix itself moves little here:** at 30 reads with fitted parameters, 594 more false SNPs and
+  711 fewer missed. At 10 reads almost nothing, as expected: the misplaced-read table is fitted only
+  from 15 reads a position.
+- **False SNPs above `main`:** 30 reads, defaults, 10,545 -> 11,921; 10 reads, fitted,
+  34,092 -> 43,538 (topic 18 has the cause of the second).
+- **The other benchmarks, false plus missed:** chromosome 20 with defaults 36,509 -> 35,502, fitted
+  36,462 -> 35,567 (DeepVariant 35,836); the panel 1,307 -> 1,275 and 1,390 -> 1,311 (DeepVariant
+  1,301); `inbreeding_sim` within 0.4 % of `main`.
+- **Worse than `main`:** HG002's tandem-repeat regions with fitted parameters, false calls
+  13,722 -> 15,328, for missed 109,643 -> 108,032 (DeepVariant 12,012 and 105,655).

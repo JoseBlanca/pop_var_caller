@@ -20,23 +20,14 @@
 //! to the **merge's** covering samples, not to the run's
 //! (`doc/devel/ng/arch/candidate_alleles.md` §5.1).
 //!
-//! **The row builder needs ascending `(allele, read group)`, and today's selection already
-//! gives it.** `select_generic` ranks the alternatives only to decide *which* survive a binding
-//! cap, and then puts the survivor list back into the merge table's own index order before
-//! admitting — its own
-//! `the_survivors_of_a_binding_cap_are_admitted_in_the_merge_tables_order` pins that, and was
-//! written after a reviewer deleted the restoring sort and every test still passed. So the
-//! remapping is order-preserving, the merge's rows arrive ascending on
-//! `(merge allele, read group)`, and the narrowing hands them back ascending on the candidate
-//! key with nothing to do.
-//!
-//! **This module sorts anyway, and the sort is insurance rather than description.**
-//! [`AlleleRemap::admit`](super::allele_candidates::AlleleRemap::admit) constrains only the
-//! *candidate* ids — dense and ascending — and says nothing about which table index each is
-//! admitted for, so a selection that admitted by rank would be type-legal and would hand this
-//! module a permutation. The read likelihood's sum must run in a fixed order
+//! **The row builder needs ascending `(allele, read group)`, so this module sorts the rows.**
+//! The merge's rows arrive ascending on `(merge allele, read group)`, and the merge table's order
+//! is the order the samples were given. `select_generic` admits the alternatives in the order of
+//! their bases (its own
+//! `the_survivors_of_a_binding_cap_are_admitted_in_the_order_of_their_bases` pins that), so the
+//! remapping can reverse two of them. The read likelihood's sum must run in a fixed order
 //! (`doc/devel/ng/spec/read_likelihoods.md` §8), and [`GenericSampleEvidence::new`] checks that
-//! in **debug builds only** — a release run would not say so, which is the second reason to
+//! in **debug builds only** — a release run would not say so, which is a second reason to
 //! sort here rather than to leave it to an assertion.
 //!
 //! **The pooled leftover is selection's number, and adding the narrowing's own would double
@@ -279,13 +270,10 @@ impl GenericEvidenceScratch {
                 candidate_of_merge_allele,
                 &mut narrowed.rows,
             );
-            // **Ascending on the candidate key — and today this sorts nothing.** Selection puts
-            // its survivors back into the merge table's index order before admitting, so the
-            // remapping is order-preserving and the rows arrive sorted. It is here as insurance
-            // against that contract changing: `AlleleRemap::admit` constrains only the candidate
-            // ids, so a rank-order selection would be type-legal, and
-            // `GenericSampleEvidence::new`'s order check is a `debug_assert` that a release run
-            // would not raise (`spec/read_likelihoods.md` §8).
+            // **Ascending on the candidate key.** The rows arrive in the merge table's order, and
+            // selection admits the alternatives in the order of their bases, so the remapping can
+            // permute them. `GenericSampleEvidence::new`'s order check is a `debug_assert` that a
+            // release run would not raise (`spec/read_likelihoods.md` §8).
             narrowed
                 .rows
                 .sort_unstable_by_key(|row| (row.allele, row.read_group));
@@ -937,16 +925,13 @@ mod tests {
     }
 
     /// **The narrowed rows come back ascending on the candidate key even when the remapping
-    /// permutes** — the insurance case, and **a shape today's selection cannot produce.**
+    /// permutes.**
     ///
-    /// `select_generic` puts its survivors back into the merge table's index order before
-    /// admitting, so on every input the shipped producer can build this sort has nothing to do.
-    /// The fixture hand-builds what a rank-order selection would hand over — merge allele 1 as
-    /// candidate 2, merge allele 2 as candidate 1 — because `AlleleRemap::admit` constrains only
-    /// the candidate ids and would accept it. **So this test pins the insurance, not today's
-    /// behaviour**, and saying which it is matters: the read likelihood's sum must run in a
-    /// fixed order (`spec/read_likelihoods.md` §8), and `GenericSampleEvidence::new` checks that
-    /// only in debug.
+    /// `select_generic` admits the alternatives in the order of their bases and the merge table
+    /// holds them in another, so the two orders can differ. The fixture hand-builds that case:
+    /// merge allele 1 as candidate 2, merge allele 2 as candidate 1. The read likelihood's sum
+    /// must run in a fixed order (`spec/read_likelihoods.md` §8), and `GenericSampleEvidence::new`
+    /// checks that only in debug.
     #[test]
     fn the_narrowed_rows_are_sorted_on_the_candidate_key_and_not_the_merges() {
         let observation = merged_locus(

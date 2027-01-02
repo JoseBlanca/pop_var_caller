@@ -269,8 +269,7 @@ impl GenotypeTable {
     /// reads them off this).
     ///
     /// `self` is destructured exhaustively rather than field by field, so that adding
-    /// a seventh table to [`GenotypeTable`] — `nonzero_pairs` is the one the
-    /// architecture names — fails to compile here instead of reaching consumers as a
+    /// a table to [`GenotypeTable`] fails to compile here instead of reaching consumers as a
     /// table the view silently does not carry.
     #[inline]
     pub fn view(&self) -> GenotypeTableView<'_> {

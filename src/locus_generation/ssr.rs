@@ -566,7 +566,7 @@ where
     /// boundary can no longer slide the boundary) and an evidence-based anchor test (a complete is
     /// only reported when the flank was actually matched, else a lower-bound partial), the demotion
     /// capped so a partial is never lost. On HG002 it removes ~4,500 fabricated exact-lengths per
-    /// chr20–22 that unit-slip reported and preserves every real partial (`ng_ssr_gain_loss`).
+    /// chr20–22 that unit-slip reported and preserves every real partial.
     ///
     /// The default for real use; a bake-off, or the production byte-parity oracle, passes a specific
     /// aligner to [`new`](Self::new) — parity is checked against unit-slip / the flat-gap port, not
@@ -674,9 +674,9 @@ where
     /// **The STR generator's own regions are far apart**, so this reuses far less than the
     /// generic generator's tiling walk does — and the ratio the Checkpoint C audit measured
     /// collapses with stride (23× dense, 3.8× at a 13× stride, 0.5× walked backwards). So the
-    /// gain here is **measured, not assumed**: `ng_ssr_loci_dump` on chromosome 21 of HG002 30×
-    /// goes from **17.3 s to 12.5 s of user CPU, −28 %**, with the dump byte-identical. Wall time
-    /// does not move, because that tool's wall is the background whole-genome reference MD5.
+    /// gain here is **measured, not assumed**: writing out the STR loci of chromosome 21 of HG002 30×
+    /// went from **17.3 s to 12.5 s of user CPU, −28 %**, with the dump byte-identical. Wall time
+    /// did not move, because that program waited for the whole-genome reference MD5.
     ///
     /// The two generators hold **separate** cursors on purpose: their regions interleave, and
     /// sharing one would tie their lifetimes together (spec §12).

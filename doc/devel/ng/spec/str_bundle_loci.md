@@ -17,10 +17,10 @@ repeat-free bases on each side that an STR segment needs (`typed_regions.md` §2
 region is the **hull** of its repeats, so the bases between repeats lie inside it, and the hull as a
 whole does have clean flanks. Each repeat the typing finds in a bundle is a **member**.
 
-**Nothing calls a bundle today.** The typing emits them, the walk has no generator for them, and
-calling sets them aside (`locus_generation.md` §2, the owner's ruling of 2026-09-12: "a wrong call
-in a repeat cluster is worse than a missing one"). On GIAB HG002's tandem-repeat benchmark regions
-that leaves 2,422 truth variant records in 2,473 bundles uncalled, against 8,534 in 20,183 STR
+**Before this design nothing called a bundle.** The typing emitted them, the walk had no generator
+for them, and calling set them aside (`locus_generation.md` §2, the owner's ruling of 2026-09-12: "a
+wrong call in a repeat cluster is worse than a missing one"). On GIAB HG002's tandem-repeat benchmark
+regions that left 2,422 truth variant records in 2,473 bundles uncalled, against 8,534 in 20,183 STR
 segments: about one variant per bundle against 0.4 per segment.
 
 **Size.** 2,207 of the 2,473 bundles have two members, 229 three, 37 more. The median hull is 35
