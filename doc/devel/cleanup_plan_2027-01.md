@@ -44,14 +44,22 @@ Program code, without tests and comments, grew from about 75,000 to 102,000 line
 | item | status |
 |---|---|
 | 1.1 **Experiment switches**: table of the 45 `PVC_*` environment variables pvc reads (3 of them only in tests), and of any other variable read by the program. For each: what it does, the default, whether its question is settled and where, keep or delete. `reports/reviews/environment_switches_2027-01-02.md`: delete 31, keep 10, ask about 4 | done |
-| 1.2 The owner looks over the table of 1.1 | waiting for owner |
-| 1.3 Delete the settled switches, with the code only they reach. Packages A to K of the report, in its order. The 13 settings a psp header records go on being written, as constants, so that psps do not change | open |
+| 1.2 The owner looks over the table of 1.1 | done 2027-01-02: every recommendation agreed (decisions below) |
+| 1.3 Delete the settled switches, with the code only they reach. Packages A to K of the report, in its order. The 13 settings a psp header records go on being written, as constants, so that psps do not change. First pvc refuses a `PVC_…` name it does not know | open, after 1.5 and 1.6 |
 | 1.4 **Unreachable code**: ask the compiler what the `pvc` command cannot reach, as on 2026-10-31, and delete it | open |
 | 1.5 **Programs in `examples/`**: survey done (`reports/reviews/leftover_programs_2027-01-02.md`, part 1): 43 programs, 27 to delete and 16 to keep | in progress |
-| 1.6 **Scripts and tests of the deleted caller**: which one-off scripts, comparisons with the old caller and research probes still protect something. Survey done (same report, parts 2 and 3): keep every comparison with the old caller; delete 7 ignored tests that only measure, and 14 scripts. `CLAUDE.md` names one of the scripts, so that one waits for the owner | in progress |
+| 1.6 **Scripts and tests of the deleted caller**: which one-off scripts, comparisons with the old caller and research probes still protect something. Survey done (same report, parts 2 and 3): keep every comparison with the old caller; delete 7 ignored tests that only measure, and 14 scripts. `CLAUDE.md` names one of the scripts, the owner agreed on 2027-01-02 to change that line and delete it too | in progress |
 | 1.6b Copy into `main` the 14 reports that exist only on unmerged branches; `todo.md` cites 11 of them | done (1f3643a5, edf9fb32, e692bbfe, 22db5b52) |
 | 1.6c The reports of 19 to 23 December that code and specs cite are only on `dv-gap`: bring them into `main` when that branch's work is finished | waiting for owner |
-| 1.7 **Worktrees and branches**: remove the merged ones; archive tag for an unmerged one before its branch goes. Survey done (same report, part 4): 7 merged worktrees can go, 7 more after an archive tag, 4 stay | waiting for owner |
+| 1.7 **Worktrees and branches**: remove the merged ones; archive tag for an unmerged one before its branch goes. Survey done (same report, part 4): 7 merged worktrees can go, 7 more after an archive tag, 4 stay | in progress: owner agreed 2027-01-02. The unmerged ones are kept as tags `archive/<branch>` |
+
+**The owner's decisions of 2027-01-02** (numbers as in the switch report's summary):
+
+1. `PVC_CLIP_MISMATCH`: delete.
+2. `PVC_MIN_MAPQ`: keep; the experiment of 23 December is to be repeated.
+3. `PVC_PENALTY_CONTAMINATION_SCALE`: delete.
+4. `PVC_READ_STRAY`: delete, last, after the next accuracy suite.
+5. An unknown `PVC_…` name: pvc refuses it, and this comes before the first deletion.
 
 ## Step 2. Bug hunt
 
