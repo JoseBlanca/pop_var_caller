@@ -1,6 +1,6 @@
-# **6 of the 7 groups of numbers in this file were fitted from reads**, and 1
-# were not: contamination. What a group that was not fitted holds instead is
-# said in its own section below.
+# **5 of the 7 groups of numbers in this file were fitted from reads**, and 2
+# were not: the base-quality calibration and contamination. What a group that
+# was not fitted holds instead is said in its own section below.
 #
 # **Whose reads is a second question, and only 3 of the 7 groups answer it.**
 # The base-quality calibration, the inbreeding coefficients and repeat-tract
@@ -9,7 +9,9 @@
 # means there was too little of them, so the mean of the sample's other read
 # groups was taken; `supplied` means the run was handed the number rather than
 # fitting it; `defaulted` means nothing could be fitted and nothing was
-# supplied, so a stated constant was used.
+# supplied, so a stated constant was used; `recalibrated`, on the base-quality
+# multiplier only, means the multiplier is 1 because each read was already
+# charged its read group's base-quality recalibration table.
 #
 # The other 4 — contamination, the ordinary-site prior's seed, repeat-tract
 # slippage and repeat-tract allele length variations — say how a number was
@@ -24,11 +26,12 @@
 # Every number this run scored its reads under, and what each one rests on.
 #
 # A number that could be fitted carries a `warrant`: fitted_here, borrowed,
-# supplied or defaulted. **If you edit one, change its warrant to "supplied" and
-# delete its `observations`** — otherwise this file says a number you typed was
-# measured, and the run that reads it will report it that way. A `supplied`
-# number that still carries `observations` came that way from another run's
-# file, and those counts are that run's.
+# supplied, defaulted or, on the base-quality multiplier alone, recalibrated.
+# **If you edit one, change its warrant to "supplied" and delete its
+# `observations`** — otherwise this file says a number you typed was measured,
+# and the run that reads it will report it that way. A `supplied` number that
+# still carries `observations` came that way from another run's file, and those
+# counts are that run's.
 #
 # A number the fit measured also carries a `standard_error` where it could
 # compute one: how far the number would typically move if the same kind of data
@@ -56,11 +59,10 @@
 # fitted one, so the run will report it as measured, with the old `observations`
 # count still beside it. And on every other key a `defaulted` warrant is checked
 # against nothing — including the inbreeding coefficient, whose built-in number
-# is 0.0. The base-quality multiplier is not one of them: a `defaulted`
-# multiplier is **not** fixed at its built-in 2.0, and the note beside
-# `base_quality_calibration` says what it is instead. A `defaulted` substitution
-# rate is the one to avoid writing by hand, and the reason is worth stating
-# because a note further down looks like it contradicts this: the caller
+# is 0.0. The base-quality multiplier is checked: under `recalibrated` it is 1,
+# and the note beside `base_quality_calibration` says why. A `defaulted`
+# substitution rate is the one to avoid writing by hand, and the reason is worth
+# stating because a note further down looks like it contradicts this: the caller
 # **does** default that number, at the tract and for the cells that need it, but
 # it never writes one as a row here — so a `defaulted` warrant on a row of
 # `substitution_rate_by_stratum` is a claim no build makes.
@@ -76,7 +78,7 @@
 # and found to be zero, and a zero under any other warrant is a stated number —
 # the inbreeding coefficient a run takes when nobody said is 0.0, `defaulted`.
 # The sections below say which is which where it matters.
-format_version = 6
+format_version = 15
 ploidy = 2
 
 [fitted_from]
@@ -109,9 +111,9 @@ read_groups = [
 # `agreed_with_an_earlier_start` means it was heading where an earlier one had
 # converged and stopped there. `passes` counts passes over the data.
 snp_indel_fit_starts = [
-    { start = 1, ended = "converged", passes = 42 },
-    { start = 2, ended = "agreed_with_an_earlier_start", passes = 36, agreed_with_start = 1 },
-    { start = 3, ended = "agreed_with_an_earlier_start", passes = 36, agreed_with_start = 1 },
+    { start = 1, ended = "converged", passes = 32 },
+    { start = 2, ended = "agreed_with_an_earlier_start", passes = 38, agreed_with_start = 1 },
+    { start = 3, ended = "agreed_with_an_earlier_start", passes = 35, agreed_with_start = 1 },
 ]
 
 [fitted_from.census]
@@ -148,26 +150,23 @@ terms = [
 ]
 
 [base_quality_calibration]
-# What each read's own reported error probability is multiplied by, per read
-# group. Above one says the instrument was optimistic and the reads are worse
-# than it claimed; below one says they are better; one leaves the qualities
-# exactly as reported. It is not a multiplier on the Phred score, which moves
-# the other way.
+# What each read's error probability is multiplied by, per read group, on top of
+# its base-quality recalibration. **A run writes 1, `recalibrated`, for every
+# read group**: each read was already charged the error its read group's
+# recalibration table gives its stated quality, measured on that read group's
+# own reads before the walk (or the stated quality itself, where the sample has
+# fewer than 15 reads a position or the read group fewer than 100 mismatches
+# counted). The tables, and which read groups kept their stated qualities, are
+# in each psp's header and in the run report, not in this file, so this file
+# does not count the multiplier as fitted from reads.
 #
-# **A `defaulted` multiplier is not one fixed number**, and the rows below say
-# `not calibrated` where it applies. A read group no error rate could be fitted
-# for is *charged the caller's stated rate of one error in a thousand* rather
-# than taken at the quality it reported — so its multiplier is that stated rate
-# divided by this library's own mean reported error, and rises above one
-# wherever the instrument claimed better than one in a thousand. A library
-# averaging Q36 gets 4.0: every base of it is scored four times likelier to be
-# wrong than the file it came in said. **The exception is a run that fitted
-# nothing at all**, which read nothing to take a mean over and writes the
-# caller's default of 2.0: every read twice as likely to be wrong as the file it
-# came in said.
+# Above one says the reads are worse than their charged errors claim; below one,
+# better. It is not a multiplier on the Phred score, which moves the other way.
+# **To apply one, write it as `supplied`**; a `recalibrated` multiplier other
+# than 1 is refused.
 by_read_group = [
-    { read_group = 0, error_probability_multiplier = { value = 0.0029581681697250038, standard_error = 43.188351733076274, warrant = "fitted_here" } },
-    { read_group = 1, error_probability_multiplier = { value = 0.8421419021013137, standard_error = 43.476872544805246, warrant = "fitted_here" } },
+    { read_group = 0, error_probability_multiplier = { value = 1.0, warrant = "recalibrated" } },
+    { read_group = 1, error_probability_multiplier = { value = 1.0, warrant = "recalibrated" } },
 ]
 
 # **Contamination: no `[contamination]` section, which means nobody identified
@@ -203,9 +202,36 @@ by_sample = [
 # How inbred each sample is, as a fraction in [0, 1) — one row a sample, counted
 # over the reference positions that sample's reads covered.
 by_sample = [
-    { sample = "HG002", inbreeding_coefficient = { value = 5e-10, warrant = "fitted_here", observations = { covered_positions = 17434 } } },
-    { sample = "HG003", inbreeding_coefficient = { value = 0.7378603064305819, warrant = "fitted_here", observations = { covered_positions = 17495 } } },
+    { sample = "HG002", inbreeding_coefficient = { value = 4.95265590275195e-10, warrant = "fitted_here", observations = { covered_positions = 17434 } } },
+    { sample = "HG003", inbreeding_coefficient = { value = 0.7076674467821412, warrant = "fitted_here", observations = { covered_positions = 17495 } } },
 ]
+
+[population_structure]
+# How many genetic groups the cohort was split into, and each sample's share in
+# each, in group order, summing to 1. Calling builds each sample's genotype
+# prior from the other samples weighted by the groups it shares with them,
+# instead of from the whole cohort pooled. `groups = 1` with no rows: the cohort
+# was found to be one group, and every sample is judged against the cohort
+# pooled. With two or more groups calling also reads `fst_between_groups`, each
+# pair of groups' F_ST, pairs in order (1, 2), (1, 3), ..., (2, 3), ...: from it
+# comes how far each group's allele frequencies drift from the ancestral ones
+# the groups share.
+# Informational, read by nothing: `reason` says why there is one group;
+# `markers` is how many the fit used, one per stretch of genome;
+# `eigenvalues_over_noise_edge` are the leading eigenvalues of the samples'
+# similarity matrix with its diagonal set to zero, each divided by the edge an
+# axis must clear (1.5 times the largest eigenvalue pure noise reaches), so each
+# above 1 is an axis of variation, at most 6 are kept, and K axes give K + 1
+# groups; `rounds` and `converged` are the share fit's; `merged` is how many
+# times two groups were joined because they differed too little to be worth
+# separate priors; `break_even_fst` is the F_ST each pair must reach for its own
+# frequencies to give its samples a closer prior than one merged frequency;
+# `inbreeding_against_groups = true` says each fitted coefficient in
+# `[inbreeding]` was measured against the sample's own groups' frequencies
+# rather than taken from the homozygote excess, which pooling the groups
+# inflates.
+groups = 1
+reason = "2 samples with reads enough to place the groups, and the fit needs 15"
 
 [ordinary_site_prior]
 # What the SNP and indel prior starts from at an ordinary position: how much
@@ -216,8 +242,8 @@ by_sample = [
 # variation at all (`zero_diversity`), or a stated heterozygosity taken from
 # human data (`stated_heterozygosity`), which is the one that rests on nothing
 # this run measured.
-reference_concentration = 0.49661105897485336
-alternative_concentration_total = 0.00035082678915487946
+reference_concentration = 0.5058962441476128
+alternative_concentration_total = 0.0004074049551260778
 rung = "fitted_curve"
 
 [ordinary_site_prior.fitted_density]
@@ -242,13 +268,13 @@ rung = "fitted_curve"
 # `separately_determined = false` and carry no `standard_error`, and the number
 # to quote is `share_segregating_above_stated_frequency`.
 stated_frequency = 0.01
-invariant_share = { value = 0.9989365916506548, separately_determined = false }
-fixed_non_reference_share = { value = 1e-12, standard_error = 0.008006852450476888 }
-segregating_shape_a = { value = 50.0, separately_determined = false }
-segregating_shape_b = { value = 25.318281729919054 }
-share_segregating_above_stated_frequency = { value = 0.0010634083483451518, standard_error = 0.007966519372753705 }
-expected_heterozygosity = { value = 0.0004683875104041779, standard_error = 0.0016125879702329994 }
-expected_alternative_frequency = { value = 0.0007059430495671376, standard_error = 0.0008369808071056409 }
+invariant_share = { value = 0.9987801554467041, separately_determined = false }
+fixed_non_reference_share = { value = 1.800569194075185e-8, standard_error = 0.007849279800333625 }
+segregating_shape_a = { value = 49.243518424531985, separately_determined = false }
+segregating_shape_b = { value = 25.408512129057435 }
+share_segregating_above_stated_frequency = { value = 0.0012198265476039939, standard_error = 0.007615826732457718 }
+expected_heterozygosity = { value = 0.0005404981004411498, standard_error = 0.0017416027358556083 }
+expected_alternative_frequency = { value = 0.0008046652554214702, standard_error = 0.0009174488501200637 }
 
 [duplicated_positions]
 # The duplicated class's numbers: positions where some sample carries more
@@ -266,10 +292,199 @@ expected_alternative_frequency = { value = 0.0007059430495671376, standard_error
 # both say `separately_determined = false` and carry no `standard_error`, and
 # the number to quote is `share_with_carriers_above_stated_frequency`.
 stated_frequency = 0.01
-duplicated_share = { value = 0.001571697700290408, separately_determined = false }
-carrier_shape_a = { value = 50.0, separately_determined = false }
-carrier_shape_b = { value = 18.761548264679437 }
-share_with_carriers_above_stated_frequency = { value = 0.001571697700290408 }
+duplicated_share = { value = 0.0015342706807022972, separately_determined = false }
+carrier_shape_a = { value = 38.0450919976511, separately_determined = false }
+carrier_shape_b = { value = 11.209109485281349 }
+share_with_carriers_above_stated_frequency = { value = 0.0015342706807022972 }
+
+[snp_indel_fit]
+# The SNP/indel fit's own numbers, exactly as it returned them. Informational: a
+# calling run reads none of it, and editing it changes no call. A later
+# `estimate-parameters` run given this file with `--start-from` starts its fit
+# from these numbers rather than from its usual starting points.
+#
+# Elsewhere this file holds them only as calling reads them: each read group's
+# error rate at an ordinary position as a multiplier on the library's own
+# qualities, each sample's homozygote excess as an inbreeding coefficient that
+# `--inbreeding` may have replaced. `mismapped_share` is the share of kept
+# positions taken to be mismapped — two stretches of genome piling their reads
+# up on one place — and `mismapped_error_rate` how often a read disagrees with
+# the reference there; neither is written anywhere else.
+mismapped_share = 0.20747768192957292
+invariant_share = 0.9987801554467041
+fixed_non_reference_share = 1.800569194075185e-8
+segregating_shape_a = 49.243518424531985
+segregating_shape_b = 25.408512129057435
+by_read_group = [
+    { read_group = 0, ordinary_error_rate = 6.713084865280224e-6, mismapped_error_rate = 0.00955192793503239 },
+    { read_group = 1, ordinary_error_rate = 8.78297810098051e-5, mismapped_error_rate = 0.01061281066551889 },
+]
+by_sample = [
+    { sample = "HG002", homozygote_excess = 4.95265590275195e-10 },
+    { sample = "HG003", homozygote_excess = 0.7076674467821412 },
+]
+
+[repeat_tracts_left_out]
+# The repeat tracts the stutter fit did not learn from, and why. Informational:
+# a calling run reads none of it, every tract left out here is still called, and
+# editing it changes nothing.
+#
+# A tract whose reads come from more copies than the reference holds shows reads
+# at lengths no genotype of two alleles explains, and the fit could only explain
+# them as slippage, which inflates its class's slip rate. Two rules leave such
+# tracts out, beside the guard (`over_guard_threshold`: more than one read in
+# ten of those differing from the reference differs by a non-whole number of
+# repeats). Before all three, the fit leaves out every interrupted tract
+# (`interrupted`): one whose bases are not the motif tiled end to end, which
+# slips along its longest pure run rather than as a tract of its length. **The
+# depth rule** (`too_deep`) leaves out a tract whose crossing reads, summed over
+# samples, exceed `depth_rule.times_expected` times what one copy gives, or the
+# count one copy reaches by chance less than `depth_rule.chance` of the time
+# where that is larger. What one copy gives is `typical_depth` — the reads the
+# typical tract would have if every read reaching it crossed it — times the
+# share of reaching reads that cross a tract of that class. **The stutter-tail
+# rule** (`in_stutter_tail`) leaves out a tract where the reads off both alleles
+# of the genotype each sample's reads favour, summed over samples, are at least
+# `stutter_tail_rule.times_rate` times what the class's slip rate predicts and
+# that many would occur by slippage less than `stutter_tail_rule.chance` of the
+# time. It runs in rounds, refitting each motif length after each, until a round
+# leaves nothing out (`settled = true`) or `stutter_tail_rule.max_rounds` rounds
+# have run.
+#
+# `fitted` is how many of a class's tracts its slip rate was fitted from. A
+# class with `fitted = 0` and tracts left out has no slippage row of its own.
+typical_depth = 13.5
+depth_rule = { times_expected = 2.0, chance = 0.001 }
+stutter_tail_rule = { times_rate = 2.0, chance = 0.001, max_rounds = 10 }
+stutter_tail_by_period = [
+    { period = 1, rounds = 0, settled = true },
+]
+by_stratum = [
+    { period = 1, reference_repeats = 8, fitted = 2, interrupted = 0, over_guard_threshold = 0, too_deep = 0, in_stutter_tail = 0 },
+    { period = 1, reference_repeats = 13, fitted = 1, interrupted = 0, over_guard_threshold = 0, too_deep = 0, in_stutter_tail = 0 },
+    { period = 1, reference_repeats = 14, fitted = 2, interrupted = 0, over_guard_threshold = 0, too_deep = 0, in_stutter_tail = 0 },
+    { period = 1, reference_repeats = 15, fitted = 1, interrupted = 0, over_guard_threshold = 0, too_deep = 0, in_stutter_tail = 0 },
+    { period = 1, reference_repeats = 16, fitted = 1, interrupted = 0, over_guard_threshold = 0, too_deep = 0, in_stutter_tail = 0 },
+    { period = 1, reference_repeats = 17, fitted = 1, interrupted = 0, over_guard_threshold = 0, too_deep = 0, in_stutter_tail = 0 },
+    { period = 1, reference_repeats = 19, fitted = 1, interrupted = 0, over_guard_threshold = 0, too_deep = 0, in_stutter_tail = 0 },
+]
+
+[misread_after_runs]
+# How much more often each read group's reads misread a base after a long run of
+# one base when they were sequenced through the run than when they reached the
+# base from the other side (doc/devel/ng/spec/str_context_error_fit.md). Calling
+# adds these excesses to the repeat-tract substitution rate, for the reads of
+# the direction that crossed the run only.
+#
+# One row per read group and entry. An entry is a run of one base,
+# `shortest_run` to `longest_run` bases long (no `longest_run`: that long or
+# longer), and a base either the next one after it (`base = "next_base"`) or one
+# of the 19 after that (`"further_on"`). At the next base, `as_the_run` is the
+# excess chance of reading the base as one more base of the run, and
+# `other_wrong` that of any other wrong base; further on, `other_wrong` is any
+# wrong base. `through_reads` and `arriving_first_reads` are the reads behind
+# the two rates. An entry with fewer than 1,000 reads in either group takes the
+# built-in default and is marked `defaulted`.
+entries = [
+    { read_group = 0, shortest_run = 8, longest_run = 8, base = "next_base", as_the_run = { value = 0.002073, warrant = "defaulted" }, other_wrong = { value = 0.0, warrant = "defaulted" }, through_reads = 16, arriving_first_reads = 14 },
+    { read_group = 0, shortest_run = 9, longest_run = 9, base = "next_base", as_the_run = { value = 0.003439, warrant = "defaulted" }, other_wrong = { value = 0.0, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 0, shortest_run = 10, longest_run = 10, base = "next_base", as_the_run = { value = 0.007784, warrant = "defaulted" }, other_wrong = { value = 0.000921, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 0, shortest_run = 11, longest_run = 11, base = "next_base", as_the_run = { value = 0.012721, warrant = "defaulted" }, other_wrong = { value = 0.001714, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 0, shortest_run = 12, longest_run = 12, base = "next_base", as_the_run = { value = 0.020489, warrant = "defaulted" }, other_wrong = { value = 0.002889, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 0, shortest_run = 13, longest_run = 13, base = "next_base", as_the_run = { value = 0.027402, warrant = "defaulted" }, other_wrong = { value = 0.002647, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 0, shortest_run = 14, longest_run = 14, base = "next_base", as_the_run = { value = 0.037959, warrant = "defaulted" }, other_wrong = { value = 0.004247, warrant = "defaulted" }, through_reads = 9, arriving_first_reads = 8 },
+    { read_group = 0, shortest_run = 15, longest_run = 15, base = "next_base", as_the_run = { value = 0.049556, warrant = "defaulted" }, other_wrong = { value = 0.006237, warrant = "defaulted" }, through_reads = 2, arriving_first_reads = 2 },
+    { read_group = 0, shortest_run = 16, longest_run = 16, base = "next_base", as_the_run = { value = 0.06391, warrant = "defaulted" }, other_wrong = { value = 0.004949, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 0, shortest_run = 17, longest_run = 17, base = "next_base", as_the_run = { value = 0.072944, warrant = "defaulted" }, other_wrong = { value = 0.006976, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 0, shortest_run = 18, longest_run = 18, base = "next_base", as_the_run = { value = 0.092829, warrant = "defaulted" }, other_wrong = { value = 0.008675, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 0, shortest_run = 19, longest_run = 19, base = "next_base", as_the_run = { value = 0.105203, warrant = "defaulted" }, other_wrong = { value = 0.007809, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 0, shortest_run = 20, longest_run = 20, base = "next_base", as_the_run = { value = 0.10511, warrant = "defaulted" }, other_wrong = { value = 0.007294, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 0, shortest_run = 21, longest_run = 21, base = "next_base", as_the_run = { value = 0.121211, warrant = "defaulted" }, other_wrong = { value = 0.009084, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 0, shortest_run = 22, longest_run = 22, base = "next_base", as_the_run = { value = 0.123169, warrant = "defaulted" }, other_wrong = { value = 0.010322, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 0, shortest_run = 23, base = "next_base", as_the_run = { value = 0.117377, warrant = "defaulted" }, other_wrong = { value = 0.009209, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 0, shortest_run = 8, longest_run = 11, base = "further_on", as_the_run = { value = 0.0, warrant = "defaulted" }, other_wrong = { value = 0.001927, warrant = "defaulted" }, through_reads = 306, arriving_first_reads = 268 },
+    { read_group = 0, shortest_run = 12, longest_run = 15, base = "further_on", as_the_run = { value = 0.0, warrant = "defaulted" }, other_wrong = { value = 0.013675, warrant = "defaulted" }, through_reads = 210, arriving_first_reads = 182 },
+    { read_group = 0, shortest_run = 16, base = "further_on", as_the_run = { value = 0.0, warrant = "defaulted" }, other_wrong = { value = 0.03842, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 1, shortest_run = 8, longest_run = 8, base = "next_base", as_the_run = { value = 0.002073, warrant = "defaulted" }, other_wrong = { value = 0.0, warrant = "defaulted" }, through_reads = 18, arriving_first_reads = 19 },
+    { read_group = 1, shortest_run = 9, longest_run = 9, base = "next_base", as_the_run = { value = 0.003439, warrant = "defaulted" }, other_wrong = { value = 0.0, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 1, shortest_run = 10, longest_run = 10, base = "next_base", as_the_run = { value = 0.007784, warrant = "defaulted" }, other_wrong = { value = 0.000921, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 1, shortest_run = 11, longest_run = 11, base = "next_base", as_the_run = { value = 0.012721, warrant = "defaulted" }, other_wrong = { value = 0.001714, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 1, shortest_run = 12, longest_run = 12, base = "next_base", as_the_run = { value = 0.020489, warrant = "defaulted" }, other_wrong = { value = 0.002889, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 1, shortest_run = 13, longest_run = 13, base = "next_base", as_the_run = { value = 0.027402, warrant = "defaulted" }, other_wrong = { value = 0.002647, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 1, shortest_run = 14, longest_run = 14, base = "next_base", as_the_run = { value = 0.037959, warrant = "defaulted" }, other_wrong = { value = 0.004247, warrant = "defaulted" }, through_reads = 8, arriving_first_reads = 8 },
+    { read_group = 1, shortest_run = 15, longest_run = 15, base = "next_base", as_the_run = { value = 0.049556, warrant = "defaulted" }, other_wrong = { value = 0.006237, warrant = "defaulted" }, through_reads = 3, arriving_first_reads = 1 },
+    { read_group = 1, shortest_run = 16, longest_run = 16, base = "next_base", as_the_run = { value = 0.06391, warrant = "defaulted" }, other_wrong = { value = 0.004949, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 1, shortest_run = 17, longest_run = 17, base = "next_base", as_the_run = { value = 0.072944, warrant = "defaulted" }, other_wrong = { value = 0.006976, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 1, shortest_run = 18, longest_run = 18, base = "next_base", as_the_run = { value = 0.092829, warrant = "defaulted" }, other_wrong = { value = 0.008675, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 1, shortest_run = 19, longest_run = 19, base = "next_base", as_the_run = { value = 0.105203, warrant = "defaulted" }, other_wrong = { value = 0.007809, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 1, shortest_run = 20, longest_run = 20, base = "next_base", as_the_run = { value = 0.10511, warrant = "defaulted" }, other_wrong = { value = 0.007294, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 1, shortest_run = 21, longest_run = 21, base = "next_base", as_the_run = { value = 0.121211, warrant = "defaulted" }, other_wrong = { value = 0.009084, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 1, shortest_run = 22, longest_run = 22, base = "next_base", as_the_run = { value = 0.123169, warrant = "defaulted" }, other_wrong = { value = 0.010322, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 1, shortest_run = 23, base = "next_base", as_the_run = { value = 0.117377, warrant = "defaulted" }, other_wrong = { value = 0.009209, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+    { read_group = 1, shortest_run = 8, longest_run = 11, base = "further_on", as_the_run = { value = 0.0, warrant = "defaulted" }, other_wrong = { value = 0.001927, warrant = "defaulted" }, through_reads = 307, arriving_first_reads = 360 },
+    { read_group = 1, shortest_run = 12, longest_run = 15, base = "further_on", as_the_run = { value = 0.0, warrant = "defaulted" }, other_wrong = { value = 0.013675, warrant = "defaulted" }, through_reads = 246, arriving_first_reads = 149 },
+    { read_group = 1, shortest_run = 16, base = "further_on", as_the_run = { value = 0.0, warrant = "defaulted" }, other_wrong = { value = 0.03842, warrant = "defaulted" }, through_reads = 0, arriving_first_reads = 0 },
+]
+
+[autozygosity]
+# Each sample's model of autozygosity along its genome
+# (doc/devel/ng/spec/local_autozygosity.md). At every site a sample is either
+# autozygous — its two copies one ancestral copy, called with the coefficient
+# 0.99 — or not — two independent copies, called with the coefficient 0.
+# `autozygous_segment_bp` and `non_autozygous_segment_bp` are how long each
+# state lasts on average; `autozygous_share` is the share of the sample's sites
+# in the autozygous state, `cluster_share` the part of it in short heterozygous
+# clusters (misplaced reads, collapsed paralogs) that calling treats as
+# autozygous, and `false_heterozygote_rate` how often a site shows a
+# heterozygote whatever the state. `outcome` is what the per-sample decision
+# found, in two steps. First, is the sample inbred anywhere:
+# `evidence_of_inbreeding` compares the segment model with the model in which no
+# region is inbred (twice the log-likelihood gain, less the extra parameters'
+# Bayesian information criterion charge), and at or below its threshold the
+# sample is `not_inbred`, called at its genome-wide coefficient (`[inbreeding]`)
+# everywhere. Second, for an inbred sample, can its segments be trusted: the
+# expected switches per megabase and the share of sites whose state is decided;
+# `segments` if so, and `untrustworthy` if not, called at its genome-wide
+# coefficient and named in the run's log. `declared` is a sample whose
+# coefficient the user stated, which is not evaluated.
+# `likelihood_gain_per_site` is the gain over the model with no inbred region,
+# per site. Calling reads the coefficients from the segments file beside this
+# one, not from here.
+#
+# `segments_file` is the digest of the segments file beside this one: calling
+# refuses any other.
+segments_file = "f726f30a092a4015"
+by_sample = [
+    { sample = "HG002", autozygous_segment_bp = 20377890, non_autozygous_segment_bp = 12769593, autozygous_share = 0.414829, false_heterozygote_rate = 0.000000e0, cluster_share = 0.000004, genotype_frequencies = "own_genotype_frequencies", sites = 31, segments = 0, outcome = "not_inbred", evidence_of_inbreeding = -11.089618943623325, decided_share = 0.967741935483871, expected_switches_per_mb = 0.011364995469798096, likelihood_gain_per_site = 0.042682739908342905, sites_per_mb = 2328.9009090226127 },
+    { sample = "HG003", autozygous_segment_bp = 50000, non_autozygous_segment_bp = 24415435, autozygous_share = 0.001531, false_heterozygote_rate = 2.162946e-3, cluster_share = 0.000021, genotype_frequencies = "own_genotype_frequencies", sites = 32, segments = 0, outcome = "not_inbred", evidence_of_inbreeding = -13.862502297868252, decided_share = 1.0, expected_switches_per_mb = 0.0753514472507618, likelihood_gain_per_site = 6.895520791472265e-6, sites_per_mb = 2385.567317727747 },
+]
+
+[misplacement]
+# Each read group's misplacement table (doc/devel/ng/spec/read_stray.md): for
+# each read class — a MAPQ band (`mapq_part` is MAPQ / 10, and 26 the read
+# group's highest MAPQ) and where the read's mate is — the chance `chance` that
+# a read of that class was placed here from another copy the reference holds,
+# measured on the read group's own reads. `warrant` says whether the class was
+# `fitted` on its own reads, borrowed from its MAPQ band over every mate
+# placement (`pooled_over_mates`) or from the sample's read groups
+# (`pooled_over_read_groups`), or kept at the aligner's `stated` value because
+# the fit came out below it. A class with no row uses the aligner's stated
+# value. `floor` is the read group's rate at its top class, the same at every
+# MAPQ: foreign reads and the sample's own differences from the genotype it was
+# fitted against. `foreign_share` is the read group's share of reads from
+# another individual, read off the floor: the floor divided by
+# `expected_reference_in_foreign`, the chance the other individual lacks an
+# alternative allele this sample carries on both copies, averaged over
+# `reference_in_foreign_positions` positions. `fitted_by` says which command
+# wrote the row: `estimate_parameters`, for each read group of a sample of 15
+# reads a position or more, fitted from the site sample its psp's census keeps;
+# or call-from-psps's first pass, where the key is left out. Read by calling
+# under PVC_READ_STRAY=on.
+read_groups = [
+    { sample = "HG002", read_group = 0, top_mapq = 70, fragment_bound = 1500, paired = true, fitted_from = "no_floor", sites = 0, foreign_share_from = "none" },
+    { sample = "HG003", read_group = 0, top_mapq = 70, fragment_bound = 1500, paired = true, fitted_from = "no_floor", sites = 0, foreign_share_from = "none" },
+]
+classes = []
 
 [repeat_tracts]
 # Everything about repeat tracts. A **stratum** is a class of tract, and every
@@ -358,9 +573,9 @@ slippage_group_by_read_group = [
     { read_group = 1, slippage_group = 0 },
 ]
 slippage_by_stratum_and_group = [
-    { period = 1, reference_repeats = 8, slippage_group = 0, share_of_reads_that_slip = 0.0048917008328165585, shorter_share = 0.49914276664059115, fall_off = 0.050688896309936976, share_of_reads_that_slip_origin = { smoothing = { penalised_curve = { strength = 8568778656.673349, eased_here = false, reach = "inside_the_fitted_range" } }, expected_slipped_reads = 9.038989071764976e-7 }, shorter_share_and_fall_off_origin = { expected_slipped_reads = 9.038989071764976e-7, shorter_share_smoothing = { penalised_curve = { strength = 8834735834.139048, eased_here = false, reach = "inside_the_fitted_range" } }, fall_off_smoothing = { penalised_curve = { strength = 10000000000.00004, eased_here = false, reach = "inside_the_fitted_range" } } } },
-    { period = 1, reference_repeats = 14, slippage_group = 0, share_of_reads_that_slip = 0.01369151383454366, shorter_share = 0.49754161374568046, fall_off = 0.053621222639433176, share_of_reads_that_slip_origin = { smoothing = { penalised_curve = { strength = 8568778656.673349, eased_here = false, reach = "inside_the_fitted_range" } }, expected_slipped_reads = 0.0284404237050471 }, shorter_share_and_fall_off_origin = { expected_slipped_reads = 0.0284404237050471, shorter_share_smoothing = { penalised_curve = { strength = 8834735834.139048, eased_here = false, reach = "inside_the_fitted_range" } }, fall_off_smoothing = { penalised_curve = { strength = 10000000000.00004, eased_here = false, reach = "inside_the_fitted_range" } } } },
-    { period = 1, reference_repeats = 15, slippage_group = 0, share_of_reads_that_slip = 0.01623570981147006, shorter_share = 0.49727475894538115, fall_off = 0.05412525126282357, share_of_reads_that_slip_origin = { smoothing = { penalised_curve = { strength = 8568778656.673349, eased_here = false, reach = "inside_the_fitted_range" } }, expected_slipped_reads = 0.007395829375342888 }, shorter_share_and_fall_off_origin = { expected_slipped_reads = 0.007395829375342888, shorter_share_smoothing = { penalised_curve = { strength = 8834735834.139048, eased_here = false, reach = "inside_the_fitted_range" } }, fall_off_smoothing = { penalised_curve = { strength = 10000000000.00004, eased_here = false, reach = "inside_the_fitted_range" } } } },
+    { period = 1, reference_repeats = 8, slippage_group = 0, share_of_reads_that_slip = 0.005595872001761324, shorter_share = 0.49874273222679516, fall_off = 0.05082272787738795, share_of_reads_that_slip_origin = { smoothing = { penalised_curve = { strength = 3754121861.7207885, eased_here = false, reach = "inside_the_fitted_range" } }, expected_slipped_reads = 1.171047238532073e-6 }, shorter_share_and_fall_off_origin = { expected_slipped_reads = 1.171047238532073e-6, shorter_share_smoothing = { penalised_curve = { strength = 8568778656.673349, eased_here = false, reach = "inside_the_fitted_range" } }, fall_off_smoothing = { penalised_curve = { strength = 8502888154.200792, eased_here = false, reach = "inside_the_fitted_range" } } } },
+    { period = 1, reference_repeats = 14, slippage_group = 0, share_of_reads_that_slip = 0.016671404044829103, shorter_share = 0.4959225386550861, fall_off = 0.05432568092639916, share_of_reads_that_slip_origin = { smoothing = { penalised_curve = { strength = 3754121861.7207885, eased_here = false, reach = "inside_the_fitted_range" } }, expected_slipped_reads = 0.049167083758070315 }, shorter_share_and_fall_off_origin = { expected_slipped_reads = 0.049167083758070315, shorter_share_smoothing = { penalised_curve = { strength = 8568778656.673349, eased_here = false, reach = "inside_the_fitted_range" } }, fall_off_smoothing = { penalised_curve = { strength = 8502888154.200792, eased_here = false, reach = "inside_the_fitted_range" } } } },
+    { period = 1, reference_repeats = 15, slippage_group = 0, share_of_reads_that_slip = 0.019968329199560274, shorter_share = 0.49545252677132784, fall_off = 0.054931209495935565, share_of_reads_that_slip_origin = { smoothing = { penalised_curve = { strength = 3754121861.7207885, eased_here = false, reach = "inside_the_fitted_range" } }, expected_slipped_reads = 0.009177301367155319 }, shorter_share_and_fall_off_origin = { expected_slipped_reads = 0.009177301367155319, shorter_share_smoothing = { penalised_curve = { strength = 8568778656.673349, eased_here = false, reach = "inside_the_fitted_range" } }, fall_off_smoothing = { penalised_curve = { strength = 8502888154.200792, eased_here = false, reach = "inside_the_fitted_range" } } } },
 ]
 # `share_of_chromosomes_by_repeat_offset` runs from -span to +span in whole
 # repeat units from the **reference** tract length, so the middle entry is the
@@ -368,9 +583,9 @@ slippage_by_stratum_and_group = [
 # read as starting at zero shifts every length this stratum expects by one
 # repeat.
 allele_length_variation_by_stratum = [
-    { period = 1, reference_repeats = 8, share_of_chromosomes_by_repeat_offset = [0.021290286349578004, 0.021290286349209854, 0.0212902863424715, 0.021290286218208464, 0.021290283922599924, 0.021290241513132517, 0.021289457722382804, 0.02127486499788808, 0.0015195076746244032, 0.6076866828491017, 0.04097892940330964, 0.0304554783995413, 0.021310547179701662, 0.021291368055875753, 0.021290344338465224, 0.02129028945898717, 0.021290286516327826, 0.021290286358527838, 0.021290286350066422] },
-    { period = 1, reference_repeats = 14, share_of_chromosomes_by_repeat_offset = [0.029891045780367335, 0.02989104578234351, 0.029891045818529458, 0.02989104648601699, 0.029891058819812157, 0.02989128672819149, 0.02989549976319082, 0.029973949349782866, 0.1337664241423301, 0.1823002919424547, 0.1489178345667803, 0.08642317122684555, 0.03002260179840951, 0.029898070940189144, 0.029891422395235623, 0.029891065974610716, 0.029891046863101445, 0.029891045838377824, 0.02989104578343087] },
-    { period = 1, reference_repeats = 15, share_of_chromosomes_by_repeat_offset = [0.02650203784255863, 0.026502037844679152, 0.02650203788350756, 0.026502038599731336, 0.026502051833965454, 0.026502296379239072, 0.02650681700740271, 0.02659102351134263, 0.23639196636363766, 0.12497319239905993, 0.15471150895949637, 0.08615937751363383, 0.026633945443294844, 0.026509080278641767, 0.026502415379323425, 0.0265020580862173, 0.026502038927934717, 0.026502037900707407, 0.026502037845626204] },
+    { period = 1, reference_repeats = 8, share_of_chromosomes_by_repeat_offset = [0.021307503706374093, 0.0213075037058878, 0.02130750369682827, 0.021307503532254066, 0.021307500536979513, 0.021307446015583736, 0.021306453100281116, 0.0212882046539564, 0.0015399473382607316, 0.6077476116251544, 0.040628225913029, 0.03046508552808061, 0.0213330298999411, 0.021308883002917143, 0.021307578615695783, 0.021307507775840846, 0.02130750392748182, 0.021307503718399495, 0.02130750370705409] },
+    { period = 1, reference_repeats = 14, share_of_chromosomes_by_repeat_offset = [0.03008700482232751, 0.030087004824931495, 0.03008700487352122, 0.030087005756004054, 0.03008702182379203, 0.030087314377598276, 0.03009264384375851, 0.03019060936047817, 0.13337411557190448, 0.18245917159456393, 0.1463234531332935, 0.08625453667713304, 0.03025167307757172, 0.030095905003449292, 0.030087488202404873, 0.03008703108236558, 0.030087006248911766, 0.030087004899606466, 0.03008700482638408] },
+    { period = 1, reference_repeats = 15, share_of_chromosomes_by_repeat_offset = [0.026735572342238962, 0.026735572345040235, 0.026735572397308272, 0.026735573346603675, 0.026735590630629063, 0.02673590532632483, 0.026741638226094898, 0.026847065275572714, 0.23536143289747913, 0.1252589897362159, 0.15198395961518296, 0.08606924704698214, 0.02690099481245367, 0.026744510943273823, 0.026736057802243876, 0.026735598715259577, 0.026735573774954117, 0.026735572419840026, 0.02673557234630225] },
 ]
 allele_length_variation_by_period = []
 # How often a base reads wrong inside a tract — per read group as well as per
@@ -381,10 +596,27 @@ allele_length_variation_by_period = []
 # compared, not reads: a read crossing a tract contributes as many bases as it
 # crosses.
 substitution_rate_by_stratum = [
-    { read_group = 0, period = 1, reference_repeats = 8, ploidy = 2, rate = { value = 0.0034482758620689655, standard_error = 0.004885057471264368, warrant = "fitted_here", observations = { bases_compared = 144 } } },
+    { read_group = 0, period = 1, reference_repeats = 8, ploidy = 2, rate = { value = 0.003875968992248062, standard_error = 0.005492143434474144, warrant = "fitted_here", observations = { bases_compared = 128 } } },
     { read_group = 0, period = 1, reference_repeats = 14, ploidy = 2, rate = { value = 0.007042253521126761, standard_error = 0.009994755901021966, warrant = "fitted_here", observations = { bases_compared = 70 } } },
-    { read_group = 1, period = 1, reference_repeats = 8, ploidy = 2, rate = { value = 0.0034482758620689655, standard_error = 0.004885057471264368, warrant = "fitted_here", observations = { bases_compared = 144 } } },
+    { read_group = 1, period = 1, reference_repeats = 8, ploidy = 2, rate = { value = 0.003875968992248062, standard_error = 0.005492143434474144, warrant = "fitted_here", observations = { bases_compared = 128 } } },
     { read_group = 1, period = 1, reference_repeats = 14, ploidy = 2, rate = { value = 0.007042253521126761, standard_error = 0.009994755901021966, warrant = "fitted_here", observations = { bases_compared = 70 } } },
+]
+# How much each read group stutters against the others of its slippage group,
+# one row a read group and motif length. A read of the read group slips at the
+# class's `share_of_reads_that_slip` times this multiplier, held below 0.95, so
+# a class's rate above is the rate of a read group of typical stutter, whose
+# multiplier is one; the multipliers of a motif length's read groups have a
+# geometric mean of one, weighted by their reads. The shorter share and the
+# fall-off are the class's, the same for every read group.
+#
+# `slipped_reads` is how many of the read group's reads the fit expects slipped
+# over the motif length's classes. A multiplier fitted from fewer than about 20
+# leans on a pull toward one as much as on its reads, and has no
+# `standard_error`. A `defaulted` multiplier of one is a read group the fit did
+# not fit apart, such as the only read group of a run.
+stutter_multiplier_by_read_group = [
+    { read_group = 0, period = 1, stutter_multiplier = { value = 0.9997116581144619, warrant = "fitted_here" }, slipped_reads = 0.03613247909677286 },
+    { read_group = 1, period = 1, stutter_multiplier = { value = 1.0003549925887494, warrant = "fitted_here" }, slipped_reads = 0.022213077075691277 },
 ]
 
 [stated_constants]

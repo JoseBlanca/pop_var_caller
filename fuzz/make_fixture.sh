@@ -50,7 +50,7 @@ printf 'ctgA\t0\t10001\nctgB\t0\t10001\n' > "$fixture/regions.bed"
 "$pvc" repeat-catalog --reference "$fixture/reference.fa" --output "$fixture/catalog.parquet" --force
 "$pvc" generate-psps --reference "$fixture/reference.fa" --catalog "$fixture/catalog.parquet" \
   --alignment "$fixture/HG002.bam" --alignment "$fixture/HG003.bam" \
-  --output-dir "$fixture/psps" --force
+  --regions "$fixture/regions.bed" --output-dir "$fixture/psps" --force
 "$pvc" estimate-parameters --reference "$fixture/reference.fa" --catalog "$fixture/catalog.parquet" \
   --psp "$fixture"/psps/HG002*.psp --psp "$fixture"/psps/HG003*.psp \
   --output "$fixture/parameters.toml" --force
