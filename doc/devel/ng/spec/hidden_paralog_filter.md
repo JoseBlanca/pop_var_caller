@@ -1,7 +1,7 @@
 # ng — the hidden-duplication filter: dropping calls that a collapsed paralog explains better than a variant
 
 *Status: draft, 2026-09-06 — the design settled with the owner in the conversation preparing this
-port. No code yet. Consumes [`window_coverage.md`](window_coverage.md), which produces the numbers
+port. Built: `src/paralog/` and `src/run/paralog_filter/`. Consumes [`window_coverage.md`](window_coverage.md), which produces the numbers
 this scores. The statistics are production's, ported unchanged: the model is
 [`doc/devel/specs/hidden_paralog_filter.md`](../../specs/hidden_paralog_filter.md), reformulated
 for one sample up by

@@ -1,6 +1,6 @@
 # ng — phased templates for the neighbour-evidence pass
 
-*Spec, 2026-11-02. No Rust yet — this settles the design. It extends
+*Spec, 2026-11-02. Built: `src/neighbour_evidence/`. It extends
 [`neighbour_evidence_pass.md`](neighbour_evidence_pass.md) (the pass) and rests on the Python
 prototype [`phaser.py`](../research/neighbour_evidence/phaser.py) and the measurements in
 [`phasing_for_the_pass_2026-11-02.md`](../research/neighbour_evidence/phasing_for_the_pass_2026-11-02.md).

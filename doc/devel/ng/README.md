@@ -15,7 +15,7 @@ by document kind:
     deletes the source trait and the three-way stop, and fixes the boundary — the filters and
     the conversion live *below* what the cursor keeps, or reads get converted a dozen times
     each. Which filters run, and their thresholds, stay in `read_filtering.md`.
-    **Settled, no code yet.**
+    **Built.**
   - [`read_preparation.md`](spec/read_preparation.md) — step 2, the per-read, **locus-independent**
     transform (pass-through / canonicalize / re-align → `PreparedRead`). It is a **generic-path-only**
     step: the STR path has no read preparation — it goes filtering → observation generation, aligning
@@ -112,7 +112,7 @@ by document kind:
     span — with tract records marked by an `STR` flag beside `RU`/`PERIOD`; every disagreement
     between the two production formats resolved by a stated rule (no-calls, what `DP` counts,
     the anchor rule, filtered loci, provenance). The format only; what is dropped is steps
-    11a/11b's. **Settled, no code yet.**
+    11a/11b's. **Built.**
   - [`synthetic_validation.md`](spec/synthetic_validation.md) — the generated data the calling
     steps are graded against.
 - **`research/`** — measurements, kept apart from the designs they settled so a spec can point at

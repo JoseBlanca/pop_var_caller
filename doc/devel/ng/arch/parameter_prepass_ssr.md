@@ -953,7 +953,7 @@ Every row read before it was written.
 | the read-admission policy | `ReadFilterConfig` ([read/filtering.rs](../../../../src/read/filtering.rs)) | carried into `SsrEstimationConfig` and emitted with the parameters, for the reason generic spec §2 gives — an `ε` describes the reads that survived admission |
 | `DomainError` | [types.rs](../../../../src/types.rs) — `#[non_exhaustive]`, doc already says later constrained types add their own variants | extend with `SsrPeriod`'s and the three slippage newtypes' variants |
 | the checked-newtype shape | `MismatchFraction` ([types.rs](../../../../src/types.rs)) | copy: private field, `try_new`, `.get()` |
-| `ErrorRate`, `Estimate<T>`, `Provenance`, `Ploidy`, `PloidyMap` | [`parameter_prepass_generic.md`](parameter_prepass_generic.md) §2.1, §2.4, §3 — new there, not yet in code | consume; this unit adds no second copy |
+| `ErrorRate`, `Estimate<T>`, `Provenance`, `Ploidy`, `PloidyMap` | [`parameter_prepass_generic.md`](parameter_prepass_generic.md) §2.1, §2.4, §3 — new there | consume; this unit adds no second copy |
 | `NoiseModel` | [`parameter_prepass_generic.md`](parameter_prepass_generic.md) §4.2 | implement — this is its second implementation and the reason it is a trait |
 | `fit_mixture_weights` | [`parameter_prepass_generic.md`](parameter_prepass_generic.md) §4.1 | reuse, **after widening its return type past three genotypes** (§3) |
 | `fit_by_profile_scan` | [`parameter_prepass_generic.md`](parameter_prepass_generic.md) §4.2 | **not used**; `fitting/` gains `fit_by_multistart` beside it (§3) |

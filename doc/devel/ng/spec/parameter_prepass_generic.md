@@ -1,6 +1,6 @@
 # ng — the parameter pre-pass: the SNP/indel path
 
-*Design spec, 2026-08-03. **No code yet — this settles the design.** One of five documents covering
+*Design spec, 2026-08-03. **Built, then removed: see the note below.** One of five documents covering
 ng step 4; the shared framing, the estimator and the map of accumulators are in
 [`parameter_prepass.md`](parameter_prepass.md), which this assumes. **Scope: the generic path end to
 end** — its two histograms, the per-base error rate, the sample's own rates, and the inbreeding

@@ -1,6 +1,6 @@
 # ng — the run's parameters as a file
 
-*Design spec, 2026-08-28. **No code yet — this settles the design.** It fills the entry
+*Design spec, 2026-08-28. **Built: `src/calling/parameters_file/`.** It fills the entry
 [`run_streaming.md`](run_streaming.md) §10 defers when it says "the parameters file's format —
 what the user supplies in direct mode and the fit writes in psp mode. Its own spec, **on direct
 mode's critical path**".*
@@ -18,12 +18,11 @@ which prints what the run used beside what it called.*
 Before ng can score a single read it needs a set of numbers that no locus can supply: how far to
 trust each library's own base qualities, how much of each library's DNA came from somebody else,
 how inbred each sample is, how variable the population is, and how often a read slips a repeat in
-each kind of tract. Today those numbers exist only in memory — `RunParameters`
-([`run_parameters.rs`](../../../../src/calling/run_parameters.rs)) assembles them from the
-pre-pass and calling reads them through a borrowed view. **Nothing writes them down, and nothing
-can read them in.**
+each kind of tract. In memory they are `RunParameters`
+([`run_parameters.rs`](../../../../src/calling/run_parameters.rs)), which calling reads through a
+borrowed view.
 
-This document settles the file that does both: a **TOML** file, one per run, holding every number
+This document settles the file they are written to and read from: a **TOML** file, one per run, holding every number
 calling runs on, together with what each number's warrant is and which inputs it was fitted from.
 
 ### 1.1 Why a run needs one at all

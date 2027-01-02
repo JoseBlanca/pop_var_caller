@@ -1,6 +1,6 @@
 # ng — what a locus observation says a read witnessed
 
-**Status:** draft, 2026-07-30. **No code yet — this settles the design.** Code-facing companion:
+**Status:** draft, 2026-07-30. **Built: `src/locus_generation/witness.rs`.** Code-facing companion:
 [`../arch/locus_witness_representation.md`](../arch/locus_witness_representation.md) (the types and
 signatures); build order in
 [`../impl_plan/locus_witness_representation.md`](../impl_plan/locus_witness_representation.md).

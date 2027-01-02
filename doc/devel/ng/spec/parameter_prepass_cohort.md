@@ -1,7 +1,8 @@
 # ng — the parameter pre-pass: the cohort gather
 
-*Design spec, 2026-07-31. **No code yet — this settles the design.** Companion arch and plan docs do
-not exist yet. One of five documents covering ng step 4; the shared framing is in
+*Design spec, 2026-07-31. **Not built as written: these quantities come from the joint fit
+([`parameter_prepass_joint_fit.md`](parameter_prepass_joint_fit.md)), not from per-sample summaries.**
+One of five documents covering ng step 4; the shared framing is in
 [`parameter_prepass.md`](parameter_prepass.md), which walks each sample once and produces that
 sample's summary. **This document is about what happens afterwards, reading those summaries and
 nothing else.** It fills `CohortEstimator`

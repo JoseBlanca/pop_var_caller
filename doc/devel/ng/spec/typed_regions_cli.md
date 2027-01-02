@@ -1,6 +1,7 @@
 # `pop_var_caller_exp` — the experiment binary, and its typed-region subcommand
 
-*Status: design spec (2026-07-17). **No code yet.** Companion to
+*Status: design spec (2026-07-17). Built as `pvc dev type-regions` (`src/cli/typed_regions.rs`); the
+second binary was removed when this caller became `pvc`. Companion to
 [`typed_regions.md`](typed_regions.md), which settles the walk this command drives; nothing about the
 walk's behaviour is re-decided here. Two things at once, because the first needs the second to be
 worth building: **a second binary, `pop_var_caller_exp`, that is ng's command surface** (§2), and

@@ -1,8 +1,7 @@
 # A tandem-repeat scanner (a reusable sequence primitive)
 
 *Status: design spec (2026-07-14; decoupled from the catalog, then given a streaming region
-seam + satellite cap, 2026-07-14 — all open questions resolved, ready to implement). **No code
-yet — this settles the design.** The scanner is a general tandem-repeat detector with two
+seam + satellite cap, 2026-07-14 — all open questions resolved, ready to implement). **Built: `src/tandem_repeat.rs`, without the region seam of §3.6.** The scanner is a general tandem-repeat detector with two
 interfaces: a low-level interval finder (`sequence + period range → repeat intervals`) and a
 memory-bounded, windowed **region seam** that streams a repeat/satellite/unique tiling of the
 reference (`RegionScanner`, §3.6). It lives at `src/tandem_repeat.rs`. Its first consumer

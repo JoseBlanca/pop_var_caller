@@ -1,6 +1,6 @@
 # ng — the VCF a run writes: one file for SNPs, indels and repeat tracts
 
-*Design spec, 2026-08-30. **No code yet — this settles the format.** One document, one module:
+*Design spec, 2026-08-30. **Built: `src/vcf/`.** One document, one module:
 `src/vcf/` (the writer's stream wiring — which stage feeds it — stays in the run's own
 documents; see §1.2).*
 
@@ -404,8 +404,9 @@ together; it is still the repeat path's record for the gathering of edge deletio
 writer's ordering.
 
 **Not carried over, by name:** `CA` (production's chain-anchor flag — the chain machinery has no
-ng counterpart); `PARALOG_POST` (the hidden-paralog score — ng has no paralog filter yet; the id
-is reserved for step 11a's document, §13); `MQDiffT` (above).
+ng counterpart); `MQDiffT` (above). `PARALOG_POST`, the hidden-duplication filter's probability, was
+on this list until the filter was built; [`hidden_paralog_filter.md`](hidden_paralog_filter.md) §3.5
+defines it.
 
 ---
 

@@ -1,8 +1,8 @@
 # ng — a misread rate that depends on the run a read has just crossed
 
-**DRAFT, 2026-11-01. A prototype with a hard-coded table is built (uncommitted, worktree
-`pop_var_caller-context-error`) and measured in §6.1; the owner kept it and set the next two steps
-(§6.2).**
+**Written 2026-11-01 around a prototype with a hard-coded table, measured in §6.1, which the owner
+kept (§6.2). Built since, with the table fitted from the run's own reads
+([`str_context_error_fit.md`](str_context_error_fit.md)): `src/misread_context.rs`, commit 77e25929.**
 
 Reads on: [`read_likelihoods.md`](read_likelihoods.md) §4.3 (the STR substitution term),
 [`parameter_prepass_ssr.md`](parameter_prepass_ssr.md) §1.1 and §4.1 (what the pre-pass fits and

@@ -1,9 +1,9 @@
 # ng — the read likelihood models
 
-*Design spec draft, 2026-08-19. **No code yet — this settles the design.** Second of three documents
+*Design spec draft, 2026-08-19. **Built: `src/calling/likelihood/`.** Second of three documents
 on variant calling; the first is the **genotype prior**
-([`calling_priors.md`](calling_priors.md)) and the third is the **EM loop** that ties them together,
-which does not exist yet. This document defines what the prior gets multiplied by: the caller adds
+([`calling_priors.md`](calling_priors.md)) and the third is the **EM loop** that ties them together
+([`calling_em_loop.md`](calling_em_loop.md)). This document defines what the prior gets multiplied by: the caller adds
 the two in log space and normalises, and the result is the posterior ng emits.*
 
 *Reads on: [`cohort_merge.md`](cohort_merge.md) — what a cohort observation is, which is this

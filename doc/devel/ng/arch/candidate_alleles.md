@@ -486,7 +486,8 @@ is parallel to `CohortObservation::per_sample`, which holds **only the covering 
 re-indexes through `SampleSupport::sample`. A zeroed `UnmatchedSupport` and a sample that does not
 cover the locus are different facts and look identical after a careless join.
 
-**3. The missing genotype has nowhere to go yet.** `UnmatchedSupport::genotype_must_be_missing()`
+**3. The missing genotype.** *(Settled since: `SampleGenotypeCall` is an enum with a missing variant,
+`src/calling/locus_inference.rs`. What follows is how it stood.)* `UnmatchedSupport::genotype_must_be_missing()`
 is the flag [`../spec/calling_em_loop.md`](../spec/calling_em_loop.md) §5.0 rules on — the sample
 leaves the loop before the first pass and emission writes its `GT` as missing. But
 `SampleGenotypeCall` is `{ genotype: Genotype, genotype_quality: Phred }` with no absent variant,

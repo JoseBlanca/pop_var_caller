@@ -402,7 +402,7 @@ let inference = genotyper.call_locus(&evidence, &frozen, alleles, &loop_config, 
 ```
 
 - `select_generic` — [`allele_candidates/generic.rs`](../../../../src/calling/allele_candidates/generic.rs).
-  The repeat-tract path's equivalent is specified and unbuilt
+  The repeat-tract path's equivalent is `select_ssr`, in `allele_candidates/ssr.rs`
   ([`../spec/candidate_alleles_ssr.md`](../spec/candidate_alleles_ssr.md)).
 - `shape_generic_locus` / `shape_ssr_locus` —
   [`evidence_shaping.rs,443`](../../../../src/calling/evidence_shaping.rs). **This is where
@@ -666,8 +666,8 @@ writer invents the letter `N` there and spec §5 declines to port it.
 a deletion `len + 1`, the anchor plus the deleted run — so a deletion's alternative is one base
 and never nothing, and **no allele a generic locus is called over is empty**. That is
 `cohort_merge.md` §1.3's rule read from the mint's side. The empty allele §5 was written for is
-the repeat-tract path's full-tract deletion, and that path is unbuilt; what F1 built is the
-answer ready for it, and it cannot be omitted because `VcfRecord::new` asserts a padding base is
+the repeat-tract path's full-tract deletion, a path that was not built when this was written; F1
+built the answer for it, and it cannot be omitted because `VcfRecord::new` asserts a padding base is
 carried exactly when some allele is empty. **One consequence, because it is easy to predict
 wrongly:** a left-padded record's `POS` moves one base left and `VcfWriter::write_record` admits
 a tie only generic-then-tract, so a padded *generic* record landing on a preceding generic

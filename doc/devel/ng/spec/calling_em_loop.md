@@ -1,6 +1,6 @@
 # ng — the calling loop: turning evidence and parameters into genotypes
 
-*Design spec draft, 2026-08-19. **No code yet — this settles the design.** Third and last of the
+*Design spec draft, 2026-08-19. **Built: `src/calling/inference/`; allele discovery (§4) runs once, inside candidate selection, not as rounds around the loop.** Third and last of the
 three documents on variant calling. The other two define functions: the **genotype prior**
 ([`calling_priors.md`](calling_priors.md)) says how likely each genotype is before any read is
 looked at, and the **read likelihood** ([`read_likelihoods.md`](read_likelihoods.md)) says how
@@ -444,7 +444,7 @@ whole runs of the loop, as §2's outermost `repeat` does, and every row of the t
 **This section recorded that no document said how the candidate alleles are chosen. One does
 now** ([`candidate_alleles.md`](candidate_alleles.md), with its architecture and a shipped
 `select_generic`; the repeat-tract half is
-[`candidate_alleles_ssr.md`](candidate_alleles_ssr.md) and is written but not built). The gap was
+[`candidate_alleles_ssr.md`](candidate_alleles_ssr.md), built as `select_ssr`). The gap was
 found here — [`cohort_merge.md`](cohort_merge.md) §13 passed *"choosing candidate alleles from the
 table"* to "the calling steps' spec", all three calling documents passed it on to
 [`ng_proposal.md`](ng_proposal.md) step 6, which is a row in a table comparing five callers, and

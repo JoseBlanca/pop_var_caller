@@ -606,10 +606,10 @@ unwritten; `CensusError` was a no-op, there being no such type to rename.
 | `census.rs` | `records.rs` |
 | `CensusLoci`, `CensusLociDigest` | `KeptLoci`, `KeptLociDigest` |
 | `SampleCensusEvidence` | `SampleRecords` |
-| `CohortCensusEvidence` | *(new — no code yet)* |
+| `CohortCensusEvidence` | *(new)* |
 | `GenericEvidence`, `SsrEvidence` | `GenericRecords`, `SsrRecords` |
 | `CensusWriter` | `RecordWriter` |
-| `LocusEvidence` | *(new — no code yet)* |
+| `LocusEvidence` | *(new; not built under this name — `LocusEvidence` in the code is calling's)* |
 | `CensusError` | `RecordError` |
 | `RecordingTerms`, `SelectionTerms` | `RecordIdentity`, `SelectionIdentity` |
 

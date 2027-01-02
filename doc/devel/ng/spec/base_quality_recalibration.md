@@ -1,6 +1,6 @@
 # Base-quality recalibration
 
-**Status:** settled design, 2026-12-09, not built. Implementation plan:
+**Status:** settled design, 2026-12-09, built in `src/base_quality_recalibration/`. Implementation plan:
 [`../impl_plan/base_quality_recalibration.md`](../impl_plan/base_quality_recalibration.md).
 Amends [`read_likelihoods.md`](read_likelihoods.md) §3.2 (the error-rate scale) and
 [`parameters_file.md`](parameters_file.md) §3.3.
@@ -12,10 +12,10 @@ is to be wrong. The caller turns it into an error probability and uses it in the
 Sequencers' statements are not exact, so the caller corrects them with a measurement made on the
 same data. This document specifies that correction.
 
-**What the caller does today.** One number per read group, the *error-rate scale*, multiplies the
+**What the caller did before.** One number per read group, the *error-rate scale*, multiplied the
 error probability of every read in the group, whatever its base quality
 ([`read_likelihoods.md`](read_likelihoods.md) §3.2). The scale is the parameter fit's error rate for
-the read group divided by the average error the group's reads state. On the tomato cohort it is
+the read group divided by the average error the group's reads state. On the tomato cohort it was
 about 5 (`src/parameter_estimation/calibration.rs`, module comment): the fit finds about five times
 more disagreement with the reference than the qualities claim.
 
@@ -444,9 +444,9 @@ All by the owner.
   confirmed 2026-12-09 for the loss of the old scale's factor of 5).
 - **A first pass before the psp is written** (2026-12-09), rather than storing per-quality read
   counts in every psp observation for calling to apply later.
-- **The run class** (§3.5): merged into `principled` on 2026-12-11 (`a83f4491`).
+- **The run class** (§3.5): merged on 2026-12-11 (`a83f4491`).
   Its application below 15 reads, measured on the sample's own reads rather than from a fixed
-  default, is this branch's proposal (`runclass_shallow_2026-12-11.md`), awaiting the owner.
+  default, was merged after it (`a353f449`, `runclass_shallow_2026-12-11.md`).
 - **Recalibration is independent of the contamination module and of knowing sequencing batches;
   if a correct recalibration creates more false heterozygous calls, those are for other modules to
   handle** (2026-12-08).

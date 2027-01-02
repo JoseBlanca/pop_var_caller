@@ -4,8 +4,7 @@
 pre-pass's fitted spectrum rather than fixed at the neutral shape). First of three
 documents on variant calling, written in pieces at the owner's direction; the siblings are the
 **read likelihood models** (one for the SNP/indel path, one with stutter for the STR path) and
-the **EM loop** that ties them together. Neither exists yet, and this document is written so it
-can be read before them.*
+the **EM loop** that ties them together. This document is written so it can be read before them.*
 
 > **⛔ §5 is superseded, and the code no longer matches it.**
 > [`population_diversity.md`](population_diversity.md) §4 replaces the repeat tract's prior seed:

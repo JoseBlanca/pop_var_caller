@@ -1,6 +1,6 @@
 # ng — the parameter pre-pass: the census sites
 
-*Design spec, 2026-08-03. **No code yet — this settles the design.** One of five documents covering
+*Design spec, 2026-08-03. **The census is built, to the later design of [`parameter_prepass_joint_loci.md`](parameter_prepass_joint_loci.md) and [`parameter_prepass_joint_records.md`](parameter_prepass_joint_records.md).** One of five documents covering
 ng step 4; the shared framing is in
 [`parameter_prepass.md`](parameter_prepass.md), which this assumes. **Scope: the two censuses — small
 sets of loci at which every sample keeps its raw evidence instead of folding it into a histogram**,

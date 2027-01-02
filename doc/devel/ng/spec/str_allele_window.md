@@ -1,6 +1,7 @@
 # The repeat-tract fit's allele window must reach past the recorded reads
 
-**Status:** draft, 2026-10-12, for the owner's review. Nothing here is built. It amends
+**Status:** built, 2026-10-12 (commit 38b1fe568, `ALLELE_SPAN` in
+`src/parameter_estimation/joint/ssr_fit.rs`). It amends
 [`parameter_prepass_ssr.md`](parameter_prepass_ssr.md) §4.1 and §8.1 (the ±6 decision) and
 [`parameter_prepass_joint_records.md`](parameter_prepass_joint_records.md) §3.2 (the two widths), and
 it touches calling's length prior ([`population_diversity.md`](population_diversity.md) §4.2,
