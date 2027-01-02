@@ -982,4 +982,31 @@ mod tests {
         assert!(judged.fixed > 0.5, "{}", judged.fixed);
         assert!(judged.fixed > 100.0 * judged.one_copy[0]);
     }
+
+    /// **Half of the reads speak against three copies at a variant of the population**: two copies with
+    /// one allele and one with the other show it in a third of the reads, or in two.
+    #[test]
+    fn even_reads_speak_against_three_copies() {
+        let judged = judge(&chromosomes(20.0, 40.0), 60.0, 60.0);
+        let three = COPIES_BY_KIND.iter().position(|&copies| copies == 3);
+        let three = judged.duplicated[1][three.expect("three copies are a kind")];
+        let over_two = three / judged.one_copy[1];
+        assert!(over_two < 0.2, "{over_two}");
+    }
+
+    /// **With reads that say nothing, a duplication is less likely at a common variant**, and the less so
+    /// where carriers are known to differ: the chance that both copies have the same allele is left out.
+    #[test]
+    fn the_chance_that_both_copies_have_one_allele_is_left_out() {
+        let over_one_copy = |carriers: f64| {
+            let mut others = chromosomes(20.0, 40.0);
+            others.arrangements[REFERENCE_EXTRA_ALTERNATIVE] = whole(3.0 * carriers);
+            let judged = judge(&others, 0.0, 0.0);
+            judged.duplicated[1][0] / judged.one_copy[1]
+        };
+        let (unknown, known) = (over_one_copy(0.0), over_one_copy(5.0));
+        assert!(unknown < 1.0, "{unknown}");
+        // A non-inbred sample is a reference homozygote one time in four.
+        assert!((known - 0.25).abs() < 0.1, "{known}");
+    }
 }
