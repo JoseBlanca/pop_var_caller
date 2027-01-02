@@ -51,7 +51,7 @@ Program code, without tests and comments, grew from about 75,000 to 102,000 line
 | 1.6 **Scripts and tests of the deleted caller**: which one-off scripts, comparisons with the old caller and research probes still protect something. Survey done (same report, parts 2 and 3): keep every comparison with the old caller; delete 7 ignored tests that only measure, and 14 scripts. `CLAUDE.md` names one of the scripts, the owner agreed on 2027-01-02 to change that line and delete it too | in progress |
 | 1.6b Copy into `main` the 14 reports that exist only on unmerged branches; `todo.md` cites 11 of them | done (1f3643a5, edf9fb32, e692bbfe, 22db5b52) |
 | 1.6c The reports of 19 to 23 December that code and specs cite are only on `dv-gap`: bring them into `main` when that branch's work is finished | waiting for owner |
-| 1.7 **Worktrees and branches**: remove the merged ones; archive tag for an unmerged one before its branch goes. Survey done (same report, part 4): 7 merged worktrees can go, 7 more after an archive tag, 4 stay | in progress: owner agreed 2027-01-02. The unmerged ones are kept as tags `archive/<branch>` |
+| 1.7 **Worktrees and branches**: remove the merged ones; archive tag for an unmerged one before its branch goes. Survey done (same report, part 4): 7 merged worktrees can go, 7 more after an archive tag, 4 stay | done 2027-01-02, agreed by the owner: 14 worktrees and 21 branches removed. The unmerged ones are kept as tags `archive/<branch>` |
 
 **The owner's decisions of 2027-01-02** (numbers as in the switch report's summary):
 
