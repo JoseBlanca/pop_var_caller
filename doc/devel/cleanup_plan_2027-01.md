@@ -68,8 +68,8 @@ Program code, without tests and comments, grew from about 75,000 to 102,000 line
 
 | item | status |
 |---|---|
-| 2.1 Go through the open findings in `todo.md` (topics 14, 15, 17, 20), mark those already solved, rank the rest | in progress |
-| 2.2 The hidden-duplication filter's frequency grids were sized for tens of samples: at 5,000 samples a duplication carried by one sample scores −30.3 where a grid reaching 1 in 10,000 gives about +2.9. Changes calls | open |
+| 2.1 Go through the open findings in `todo.md` (topics 14, 15, 17, 20), mark those already solved, rank the rest . `reports/reviews/open_findings_2027-01.md`: 19 unsolved defects, ranked by harm; its section 4 lists the solved ones `todo.md` still shows as open (for 3.4) | done; five of them wait for the owner |
+| 2.2 The hidden-duplication filter's frequency grids were sized for tens of samples: at 5,000 samples a duplication carried by one sample scores −30.3 where a grid reaching 1 in 10,000 gives about +2.9. Changes calls . A finer grid may not be enough: +2.9 can still be below the cut the filter sets (5.95 in one simulated cohort of 400). Needs a simulated cohort of thousands first | waiting for owner |
 | 2.3 Give deliberately damaged files to the readers of the segments files, which `fuzz/` does not cover | open |
 | 2.4 The comparisons that must not change a call: sample order, thread count, regions split or whole, psp route against direct route (`scripts/run_invariance_oracle.sh`, `scripts/read_transform_oracle.sh`), on today's code | open |
 | 2.5 The same runs with debug assertions and overflow checks on (`--profile soak`), including the segment detection | open |
