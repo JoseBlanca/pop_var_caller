@@ -48,11 +48,7 @@ const SAMPLES: [(&str, usize); 6] = [
 
 /// The variables of the step that a test may set; each is unset unless the test sets it, whatever
 /// the test suite was started under.
-const STEP_VARIABLES: [&str; 3] = [
-    "PVC_AUTOZYGOSITY_PRIOR",
-    "PVC_AUTOZYGOSITY_CLUSTERS",
-    "PVC_AUTOZYGOSITY_KEEP_EMISSIONS",
-];
+const STEP_VARIABLES: [&str; 2] = ["PVC_AUTOZYGOSITY_PRIOR", "PVC_AUTOZYGOSITY_KEEP_EMISSIONS"];
 
 /// `pvc`, about to run from `directory` with `environment` added to its environment.
 fn pvc_command(directory: &Path, environment: &[(&str, &str)], arguments: &[&str]) -> Command {
@@ -938,48 +934,6 @@ fn autozygosity_values(parameters: &str, key: &str) -> Vec<f64> {
             value.parse().expect("a number")
         })
         .collect()
-}
-
-/// **`PVC_AUTOZYGOSITY_CLUSTERS=off` leaves the heterozygous-cluster state out of the segment
-/// model** (`local_autozygosity.md` §3.3; a measurement switch, read by `estimate-parameters`).
-/// The switch is read from the environment, so this takes two runs of the binary.
-///
-/// On the six samples of the stored cohort, fitted by default, each sample's row of
-/// `[autozygosity]` gives the cluster state a share above zero (between 1 and 161 millionths
-/// of the genome). With the switch off every row gives it none, and each sample's evidence of
-/// inbreeding is another number: the model has two parameters fewer to pay for.
-#[test]
-fn the_cluster_state_is_left_out_when_the_variable_says_off() {
-    let kept = tempfile::tempdir().expect("a temporary directory");
-    let here = kept.path();
-    a_cohort_stored_and_fitted(here, &[]);
-    let modelled = std::fs::read_to_string(here.join(PARAMETERS)).expect("the parameters");
-    let (left_out, _) = estimated_again(
-        here,
-        "without_clusters",
-        &[("PVC_AUTOZYGOSITY_CLUSTERS", "off")],
-        &["psps/"],
-    );
-    let shares = autozygosity_values(&modelled, "cluster_share");
-    assert_eq!(shares.len(), SAMPLES.len());
-    assert!(
-        shares.iter().all(|&share| share > 0.0),
-        "modelled, every sample is given a share of clusters: {shares:?}"
-    );
-    let shares = autozygosity_values(&left_out, "cluster_share");
-    assert_eq!(shares.len(), SAMPLES.len());
-    assert!(
-        shares.iter().all(|&share| share == 0.0),
-        "left out, no sample is given one: {shares:?}"
-    );
-    let evidence = autozygosity_values(&modelled, "evidence_of_inbreeding");
-    let evidence_left_out = autozygosity_values(&left_out, "evidence_of_inbreeding");
-    for (modelled, left_out) in evidence.iter().zip(&evidence_left_out) {
-        assert!(
-            (modelled - left_out).abs() > 1.0,
-            "the evidence is that of another model: {modelled} and {left_out}"
-        );
-    }
 }
 
 /// The positions, on each chromosome, at which the samples of

@@ -62,10 +62,6 @@ const SWITCHES: &[(&str, Takes)] = &[
     ("PVC_ARTIFACT_ODDS", ON_OR_OFF),
     ("PVC_ARTIFACT_PENALTIES", ON_OR_OFF),
     ("PVC_ARTIFACT_PRIOR", Takes::OneRateOrFour),
-    (
-        "PVC_AUTOZYGOSITY_CLUSTERS",
-        Takes::Words(&["", "on", "off"]),
-    ),
     ("PVC_AUTOZYGOSITY_KEEP_EMISSIONS", Takes::Anything),
     (
         "PVC_AUTOZYGOSITY_PRIOR",
