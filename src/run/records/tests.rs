@@ -246,7 +246,7 @@ fn locus_called_over(
     let table = table_of(alleles);
     let per_sample = per_sample
         .into_iter()
-        .map(|call| call.with_flat_rows(table.len()))
+        .map(|call| call.with_rows_over(table.len()))
         .collect();
     let copies = ExpectedAlleleCopies::new(vec![1.0; table.len()], &table);
     LocusInference::new(
@@ -349,6 +349,19 @@ fn a_locus_one_sample_carries_an_alternative_at_is_written() {
 #[test]
 fn a_heterozygote_no_sample_showed_reads_for_does_not_keep_a_locus_in_the_file() {
     let locus = locus_called(vec![called(&[0, 0], false), called(&[0, 1], true)]);
+
+    assert!(!a_written_genotype_carries_an_alternative(&locus));
+}
+
+/// The same where the sample's likelihoods are not equal to the last bit but its `PL` is written 0
+/// for every genotype: the file says `./.` there (owner, 2027-01-02).
+#[test]
+fn a_heterozygote_whose_pl_is_zero_throughout_does_not_keep_a_locus_in_the_file() {
+    let mut locus = locus_called(vec![called(&[0, 0], false), called(&[0, 1], false)]);
+    let SampleGenotypeCall::Called { genotype_rows, .. } = &mut locus.per_sample[1] else {
+        panic!("the fixture calls both samples");
+    };
+    genotype_rows.log_likelihoods = Box::new([-1e-13, 0.0, -2e-13]);
 
     assert!(!a_written_genotype_carries_an_alternative(&locus));
 }

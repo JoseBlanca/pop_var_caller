@@ -93,7 +93,9 @@ the tract path hands the sample's likelihood row, partial reads included, so a s
 far from zero and no `reads` row. At SL4.0ch05:51017179 a sample's 10 reads spelled a candidate in
 full and ran on into a variant in the next record; all 10 reached the row as partials. The `likelihood` rows' `exact` value is there because the flatness test behind
 `reads_were_uninformative` compares a row's values exactly, and two values that agree to four
-decimals can still differ in it.
+decimals can still differ in it. That test decides whether the sample counts in the cohort's allele
+frequencies and `QUAL`. The file writes `./.` by a wider one, a `PL` of 0 for every genotype
+(`vcf_output.md` §7.1), so a sample can be `false` here and `./.` in the VCF.
 
 **Why a call went the way it did** is the `likelihood` rows' `log_prior` beside the likelihood,
 added 2026-12-06: the call is the genotype with the largest likelihood plus prior, so the two gaps

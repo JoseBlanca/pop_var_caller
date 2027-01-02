@@ -732,7 +732,8 @@ removing a worktree loses no commit.
   review (no call changes). No panic, hang or ill-formed file in 91 VCFs. **Open, for the owner:**
   (A) a genotype whose `PL` is 0 for every genotype is called from the prior or written `./.`
   according to the last bit of a sum, 22 genotypes in 10,000 of the 63 tomato accessions at 3
-  reads a position; recommended, `./.` exactly when the written `PL` is all zeros; (B)
+  reads a position; recommended, `./.` exactly when the written `PL` is all zeros — **decided so by
+  the owner and built, 2027-01-02** (`vcf_output.md` §7.1); (B)
   `call-from-psps` at 504 samples takes 4.4 times the wall time of 252 for twice the CPU time,
   its workers waiting on one thread; cause not found, a profile of the main thread is the next
   step; (C) with groups, an inbreeding coefficient is written with the spread of its posterior

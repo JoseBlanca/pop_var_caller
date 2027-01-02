@@ -204,9 +204,10 @@ impl VcfWriter {
         };
         // The split's records are phased where the header declares `PS`.
         let may_phase = !matches!(stage, LineStage::None);
+        let refined = matches!(stage, LineStage::Refinement(_));
         Ok(Self {
             sink,
-            split: StrSplit::new(may_phase),
+            split: StrSplit::new(may_phase, refined),
             final_path: final_path.to_path_buf(),
             ploidy,
             metadata,

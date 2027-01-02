@@ -51,8 +51,8 @@ use crate::locus_generation::{LocusKind, LocusLen, WitnessedLocusPositions};
 use crate::read_phase::record_reads::RecordReadAlleles;
 use crate::ref_seq::{EvictableRefSeq, RefSeq, RefSeqError};
 use crate::run::cohort_merge::build::LocusReads;
-use crate::types::GenomeRegion;
-use crate::vcf::assemble::{LocusEvidenceForOutput, SampleEvidenceForOutput};
+use crate::types::{GenomeRegion, Genotype};
+use crate::vcf::assemble::{LocusEvidenceForOutput, SampleEvidenceForOutput, written_genotypes};
 use crate::vcf::{
     FIRST_POSITION_OF_A_CONTIG, FilterVerdict, MapqPool, PaddingBase, TractAnnotation,
 };
@@ -66,25 +66,28 @@ use crate::window_coverage::WindowCoverage;
 /// production's generic path means by leaving it out. There is no gVCF and no reference block.
 ///
 /// **The test is on the calls the file would write, not on the ones the loop made.** A sample
-/// whose reads said nothing is written `./.` (spec §7.1) and carries no allele, so it cannot be
-/// what keeps a locus in the file — which is the same rule
-/// [`assemble_record`](crate::vcf::assemble::assemble_record) applies one step later.
+/// whose `PL` is 0 for every genotype is written `./.` (spec §7.1) and carries no allele, so it
+/// cannot be what keeps a locus in the file — the rule
+/// [`assemble_record`](crate::vcf::assemble::assemble_record) applies one step later, asked of the
+/// same function.
 #[must_use]
 pub fn a_written_genotype_carries_an_alternative(locus: &LocusInference) -> bool {
-    locus.per_sample.iter().any(|call| match call {
-        SampleGenotypeCall::Missing => false,
-        SampleGenotypeCall::Called {
-            genotype,
-            reads_were_uninformative,
-            ..
-        } => {
-            !*reads_were_uninformative
-                && genotype
-                    .alleles()
-                    .iter()
-                    .any(|allele| !allele.is_reference())
-        }
-    })
+    let carries_an_alternative = |genotype: &Genotype| {
+        genotype
+            .alleles()
+            .iter()
+            .any(|allele| !allele.is_reference())
+    };
+    // The loop's own genotypes first: where none of them carries an alternative no written one does.
+    locus
+        .per_sample
+        .iter()
+        .filter_map(|call| call.genotype())
+        .any(carries_an_alternative)
+        && written_genotypes(locus)
+            .into_iter()
+            .flatten()
+            .any(carries_an_alternative)
 }
 
 /// The two buffers [`reference_beside_locus`] reads the flanks into, kept by a worker across

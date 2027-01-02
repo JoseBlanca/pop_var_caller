@@ -1596,9 +1596,7 @@ pub(crate) fn summarise_final_pass_scored_by<SsrEmissionScratch>(
             genotype_quality,
             // **Asked of the likelihood row, here, while this pass still has it.** The row is
             // per-sample scratch the next locus overwrites, so nothing downstream can recover
-            // what the reads said as against what the prior assumed — which is the whole of
-            // why the flag is minted at the point of scoring (`vcf::assemble`'s module note,
-            // and `doc/devel/ng/spec/vcf_output.md` §7.1).
+            // whether this sample was left out of the cohort's allele counts.
             reads_were_uninformative: reads_said_nothing(scratch.sample_genotype_likelihoods(row)),
             genotype_rows: GenotypeRows {
                 ploidy,

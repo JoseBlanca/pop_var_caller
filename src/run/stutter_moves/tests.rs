@@ -187,7 +187,10 @@ impl Locus {
                     reads_were_uninformative: false,
                     genotype_rows: GenotypeRows {
                         ploidy: diploid(),
-                        log_likelihoods: vec![0.0; counts.len()].into(),
+                        log_likelihoods: counts
+                            .iter()
+                            .map(|counts| if **counts == own[..] { 0.0 } else { -10.0 })
+                            .collect(),
                         posteriors: counts
                             .iter()
                             .map(|counts| f64::from(u8::from(**counts == own[..])))

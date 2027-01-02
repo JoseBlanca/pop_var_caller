@@ -266,7 +266,9 @@ finished line (`src/vcf/str_split.rs`):
 - `AF` sums the window alleles' frequencies, `AC`/`AN` are recounted, `MQREF`/`MQALT`/`MQDIFF`
   are the window alleles' means weighed by their reads; `FILTER`, `PARALOG_LR`, `PARALOG_POST` are
   the window's;
-- a record that varies in no allele is not written.
+- **a sample whose `PL` in a record is 0 for every genotype is `./.` in that record** (§7.1, since
+  2027-01-02), and is neither counted in its `AC` and `AN` nor phased there;
+- a record that varies in no allele, or that no sample is left carrying, is not written.
 
 **Left whole, trimmed.** A window record with an indel in a flank (an allele the run parse could
 not cut at the window's flanks; the encoder lists them under an internal key the last step
@@ -461,9 +463,45 @@ written on a bundle record and keeps its integer type. The counts are each allel
 
 #### 7.1 What "for lack of evidence" means — the sample's own likelihood, not its posterior
 
-**The test is that the sample's genotype likelihoods are flat**: its reads score every candidate
-genotype alike, so nothing it showed distinguishes them. That is one test and it covers both
-routes — a sample with no reads at all, and a sample whose reads are wholly uninformative.
+**A sample is written `./.` when its written `PL` is 0 for every genotype; with any other `PL` it is
+called** (owner, 2027-01-02: *always write `./.`*). Such a sample's reads do not tell the genotypes
+of the record apart by as much as the file can show, one Phred. The rule covers a sample with no
+reads, one whose reads support none of the record's alleles, and, rarely, one whose reads match an
+allele but are given almost no weight: 20 of the 711 genotypes it changed in 63 tomato accessions
+over 1 Mb had an `AD` above 0. A reader can check it from the file alone: `scripts/vcf_wellformed_check.py` does.
+
+**Until 2027-01-02 the test was that the likelihoods were the same number to the last bit.** A
+sample without reads always passes that test. One with a read that supports no allele passed it only
+where the arithmetic rounded the same way for every genotype. In 63 tomato accessions at about 3
+reads a position, of the samples that had reads and a `PL` of all zeros, 9,469 were written `./.` and
+5,417 were called from the cohort's allele frequencies
+([`behaviour_groups_options_size_2026-12-25.md`](../../reports/reviews/behaviour_groups_options_size_2026-12-25.md)
+§3.3).
+
+**How the rule is applied**
+([`written_genotypes`](../../../../src/vcf/assemble.rs)):
+
+- **The `PL` judged is the one the record writes**, over the alleles it keeps. A sample whose one
+  read shows a candidate that no sample is called with is `./.`, because over the alleles left its
+  `PL` is all zeros. A `./.` can also remove the last carrier of an alternative; the alternative is
+  then dropped, and the rule is asked again over what is left.
+- **`AC`, `AN` and the presence of the record follow the written genotypes**, as for any `./.`. A
+  record whose last carrier becomes `./.` is not written.
+- **`AF`, `QUAL` and the other samples' genotypes do not depend on it.** The calling loop leaves a sample out
+  of the cohort's allele counts and out of `QUAL` only where its likelihoods are exactly equal
+  (`reads_said_nothing`), as before. Dropping an alternative rescales `AF` over the rest, as always.
+- **Records written from a window record** (§3.4, and the flank records of the hidden-duplication
+  filter) **are judged on their own `PL`.** A read that stops inside a repeat can settle the repeat's
+  length and say nothing of a SNP beyond it: the sample is called in the repeat record and `./.` in the
+  SNP's. A cut that would leave an alternative without a carrier is not made, and the window is
+  written whole.
+- **A record merged from an STR record and its flank's generic records has no `PL`** (§7.2). There a
+  sample is `./.` where the STR record had it so, which the merged record does not show. Its `AF` is
+  shared among its alleles by the copies called, so it can move a little with such a `./.`.
+- **`--refine-genotypes` is the exception.** It re-calls every sample of a `PASS` record from
+  neighbouring sites, writes a genotype beside a `PL` of zeros where there is evidence nearby, and
+  leaves `./.` otherwise ([`neighbour_evidence_pass.md`](neighbour_evidence_pass.md) §4.2). It decides
+  from `PL`, not from the `GT` it is handed, so this rule does not change what it fills.
 
 **It must not be a test on the posterior, and the distinction is the whole of this section.** The
 calling loop deliberately *calls* a sample with no reads: with a flat likelihood the prior decides
@@ -487,8 +525,7 @@ the record entirely, and both STR callers no-call on zero reads.
 ([`calling_em_loop.md`](calling_em_loop.md) §5.0) has evidence the locus's allele set cannot
 represent, and is written `./.` for that reason.
 
-**A per-sample quality floor is a fourth possible route and is deliberately not adopted here** —
-§14 Q4.
+**A floor on `GQ` is a fourth possible route and is deliberately not adopted here** — §14 Q4.
 
 #### 7.2 `PL` and `GP` — the evidence and the answer, per genotype (added 2026-11-01)
 
@@ -524,8 +561,8 @@ a tract, `GT:GQ:DP:AD:PL:GP:REPCNB` on a bundle with runs. §10 prices them.
   genotypes whose alleles are all written, in the same order. `PL` is shifted again so its best kept
   genotype is 0; `GP` is divided by what is left so it sums to one, the dropped alleles carrying no
   call by construction. A widened tract keeps its alleles and their order and needs nothing.
-- **A no-call** (§7.1) writes the rows it has. A sample whose likelihood is flat writes its `PL`, all
-  zeros — what the reads said, exactly — and its `GP`, which with no evidence is the prior it was
+- **A no-call** (§7.1) writes the rows it has. A sample whose reads say nothing writes its `PL`, all
+  zeros, and its `GP`, which with no evidence is the prior it was
   scored under. That is the posterior honestly reported, not a call: `GT` stays `./.`, and §7.1's
   objection is to reading a genotype off that row, which nothing here does. It also saves a second
   pass rebuilding the prior from `AF` and the parameters file's seed (owner, 2026-11-01). A sample
@@ -704,8 +741,10 @@ future filter wants the variance-aware form the sums it needs (`mapq_sum_sq`) ar
 observations and the field can return. **Settled by:** whoever builds step 11a's MAPQ filter,
 against measurements, not preference.
 
-**Q4 — should a genotype quality floor turn a called sample into `./.`, and at what value?** OPEN,
-and it is the one open question with a shipped precedent on each side. *Leaning: no floor in the
+**Q4 — should a genotype quality floor turn a called sample into `./.`, and at what value?** OPEN for
+a floor on `GQ`; **settled for a `PL` of all zeros**, which is always `./.` (owner, 2027-01-02, §7.1).
+That rule reads the reads' likelihoods and not the call's quality, and its threshold is the
+rounding of `PL`, so none of the arguments below is about it. A floor on `GQ` stays open, and it is the one open question with a shipped precedent on each side. *Leaning: no floor in the
 writer; annotate `GQ` and let the emission step own an opt-in threshold, defaulted off.* Three
 reasons, and the third is the one that could bite this project specifically.
 

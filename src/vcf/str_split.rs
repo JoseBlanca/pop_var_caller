@@ -29,6 +29,11 @@
 //!   step reads and removes. Each written figure is then calling's number rounded once. A
 //!   record that would need those rows and came without them is not cut: it is written whole,
 //!   trimmed;
+//! - **a sample whose `PL` in a record is 0 for every genotype is `./.` there** (`vcf_output.md`
+//!   §7.1), though the window calls it: its reads told the window's alleles apart only by bases the
+//!   record does not hold. It carries no copy in `AC` and `AN` and is not phased, and a record left
+//!   with no carrier is not written. Where refinement re-called the window its genotypes come from
+//!   neighbouring sites too and are kept, as refinement keeps the ones it fills;
 //! - `PL` is the best window likelihood that becomes each genotype, `AD` the window alleles'
 //!   reads summed, `DP` the window's;
 //! - **a record with an indel in a window flank** (an allele the run parse could not cut between
@@ -94,6 +99,8 @@ struct Out {
 pub struct StrSplit {
     /// Whether the header declares `PS`, so a phase can be written.
     may_phase: bool,
+    /// Whether refinement ran, so the genotypes of a `PASS` record may be its own.
+    refined: bool,
     cluster: Vec<String>,
     cluster_contig: String,
     cluster_end: u64,
@@ -104,11 +111,13 @@ pub struct StrSplit {
 }
 
 impl StrSplit {
-    /// A step for a file whose header declares `PS` (`may_phase`) or does not.
+    /// A step for a file whose header declares `PS` (`may_phase`) or does not, and whose lines
+    /// refinement re-called (`refined`) or did not.
     #[must_use]
-    pub fn new(may_phase: bool) -> Self {
+    pub fn new(may_phase: bool, refined: bool) -> Self {
         Self {
             may_phase,
+            refined,
             cluster: Vec::new(),
             cluster_contig: String::new(),
             cluster_end: 0,
@@ -205,7 +214,7 @@ impl StrSplit {
             if has_internal_flag(line, FLANK_RECORD_KEY) {
                 kinds.push(Kind::FlankRecord);
                 let mut candidates = Vec::new();
-                if let Some(pieces) = atomised(&fields, self.may_phase) {
+                if let Some(pieces) = atomised(&fields, self.may_phase, self.refined) {
                     candidates.push(pieces);
                 }
                 candidates.push(as_it_came);
@@ -219,6 +228,7 @@ impl StrSplit {
                     &fields,
                     if flagged { &covered } else { &[] },
                     self.may_phase,
+                    self.refined,
                 );
                 kinds.push(match &split {
                     Some((_, true)) => Kind::Window,
@@ -483,7 +493,12 @@ struct PieceSpec {
 /// **A window record's pieces**, or `None` where it is not a window record or cannot be cut.
 /// `covered` holds the positions a flagged window's own flank records already write.
 /// The flag beside them says whether a flank base is among the pieces.
-fn split_window(fields: &[&str], covered: &[u64], may_phase: bool) -> Option<(Vec<Out>, bool)> {
+fn split_window(
+    fields: &[&str],
+    covered: &[u64],
+    may_phase: bool,
+    refined: bool,
+) -> Option<(Vec<Out>, bool)> {
     if fields.len() < 10 || fields[4] == "." || fields[4].contains('*') {
         return None;
     }
@@ -579,13 +594,13 @@ fn split_window(fields: &[&str], covered: &[u64], may_phase: bool) -> Option<(Ve
         return (!covered.is_empty()).then(|| (Vec::new(), true));
     }
     let has_flank = specs.iter().any(|spec| !spec.is_repeat);
-    let out = pieces(fields, &specs, may_phase)?;
+    let out = pieces(fields, &specs, may_phase, refined)?;
     (!out.is_empty()).then_some((out, has_flank))
 }
 
 /// **A flagged window's flank record, one record per changed base**, or `None` where its alleles
 /// are not all the reference's length.
-fn atomised(fields: &[&str], may_phase: bool) -> Option<Vec<Out>> {
+fn atomised(fields: &[&str], may_phase: bool, refined: bool) -> Option<Vec<Out>> {
     if fields.len() < 10 || fields[4] == "." {
         return None;
     }
@@ -616,7 +631,7 @@ fn atomised(fields: &[&str], may_phase: bool) -> Option<Vec<Out>> {
                 })
         })
         .collect();
-    let out = pieces(fields, &specs, may_phase)?;
+    let out = pieces(fields, &specs, may_phase, refined)?;
     (!out.is_empty()).then_some(out)
 }
 
@@ -703,11 +718,55 @@ fn unrounded_window_rows(
 /// **Each spec as a record line**, phased together; `None` where the source line cannot be
 /// read, or where a record would sum posteriors and the line does not carry its samples'
 /// unrounded ([`unrounded_window_rows`]).
+/// **The genotypes of a record cut from a window**, and which of them each window genotype becomes.
+struct PieceGenotypes {
+    /// Each of the record's genotypes, its alleles ascending, to its place in VCF order.
+    index: HashMap<Vec<usize>, usize>,
+    /// Each window genotype's record genotype, in the window's VCF order.
+    of_window: Vec<usize>,
+}
+
+impl PieceGenotypes {
+    /// `map` gives each window allele's allele in the record, which has `alleles` of them.
+    fn over(map: &[usize], alleles: usize, window_genotypes: &[Vec<usize>], ploidy: usize) -> Self {
+        let index: HashMap<Vec<usize>, usize> = genotypes_in_vcf_order(alleles, ploidy)
+            .into_iter()
+            .enumerate()
+            .map(|(at, genotype)| (genotype, at))
+            .collect();
+        let of_window = window_genotypes
+            .iter()
+            .map(|genotype| {
+                let mut alleles: Vec<usize> = genotype.iter().map(|&allele| map[allele]).collect();
+                alleles.sort_unstable();
+                index[&alleles]
+            })
+            .collect();
+        Self { index, of_window }
+    }
+
+    /// A sample's `PL` in the record: the best of the window's that become each genotype, shifted so
+    /// the best of all is 0.
+    fn likelihoods(&self, window: &[i64]) -> Vec<i64> {
+        let mut folded = vec![i64::MAX; self.index.len()];
+        for (&at, &value) in self.of_window.iter().zip(window) {
+            folded[at] = folded[at].min(value);
+        }
+        let best = folded.iter().copied().min().unwrap_or(0);
+        folded.iter().map(|value| value - best).collect()
+    }
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "one pass over the line's columns, field by field, as the module's notes list them"
 )]
-fn pieces(fields: &[&str], specs: &[PieceSpec], may_phase: bool) -> Option<Vec<Out>> {
+fn pieces(
+    fields: &[&str],
+    specs: &[PieceSpec],
+    may_phase: bool,
+    refined: bool,
+) -> Option<Vec<Out>> {
     let allele_count = 1 + fields[4].split(',').count();
     let keys: Vec<&str> = fields[8].split(':').collect();
     let columns = &fields[9..];
@@ -752,8 +811,46 @@ fn pieces(fields: &[&str], specs: &[PieceSpec], may_phase: bool) -> Option<Vec<O
             (order, map)
         })
         .collect();
+    // Each window genotype as the record genotype it becomes, and each sample's `PL` there: the best
+    // window likelihood that becomes each genotype.
+    let folds: Vec<PieceGenotypes> = maps
+        .iter()
+        .map(|(order, map)| PieceGenotypes::over(map, order.len(), &window_genotypes, ploidy))
+        .collect();
+    let window_likelihoods: Vec<Option<Vec<i64>>> = columns
+        .iter()
+        .map(|column| {
+            column_value(&keys, column, "PL")?
+                .split(',')
+                .map(|value| value.parse().ok())
+                .collect::<Option<Vec<i64>>>()
+                .filter(|values| values.len() == window_genotypes.len())
+        })
+        .collect();
+    let likelihoods_in: Vec<Vec<Option<Vec<i64>>>> = folds
+        .iter()
+        .map(|fold| {
+            window_likelihoods
+                .iter()
+                .map(|values| values.as_ref().map(|values| fold.likelihoods(values)))
+                .collect()
+        })
+        .collect();
+    // **The window alleles each sample is written with in each record**: none where its `PL` there
+    // is 0 for every genotype (`vcf_output.md` §7.1), unless refinement called it. Refinement
+    // re-calls `PASS` records only.
+    let may_be_refinements = refined && fields[6] == "PASS";
+    let called_in = |piece: usize, sample: usize| -> Option<&Vec<usize>> {
+        let pl_is_zero = likelihoods_in[piece][sample]
+            .as_ref()
+            .is_some_and(|values| values.iter().all(|&value| value == 0));
+        samples[sample]
+            .0
+            .as_ref()
+            .filter(|_| may_be_refinements || !pl_is_zero)
+    };
     let heterozygous = |piece: usize, sample: usize| -> bool {
-        samples[sample].0.as_ref().is_some_and(|alleles| {
+        called_in(piece, sample).is_some_and(|alleles| {
             let map = &maps[piece].1;
             alleles.iter().any(|&allele| map[allele] != map[alleles[0]])
         })
@@ -817,13 +914,23 @@ fn pieces(fields: &[&str], specs: &[PieceSpec], may_phase: bool) -> Option<Vec<O
         if count < 2 {
             continue;
         }
-        let carried = samples.iter().any(|(alleles, _)| {
-            alleles
-                .as_ref()
-                .is_some_and(|alleles| alleles.iter().any(|&allele| map[allele] != 0))
-        });
-        if !carried {
+        let mut carried = vec![false; count];
+        let mut carried_in_the_window = vec![false; count];
+        for (sample, (alleles, _)) in samples.iter().enumerate() {
+            for &allele in called_in(piece, sample).into_iter().flatten() {
+                carried[map[allele]] = true;
+            }
+            for &allele in alleles.iter().flatten() {
+                carried_in_the_window[map[allele]] = true;
+            }
+        }
+        if !carried[1..].contains(&true) {
             continue;
+        }
+        // **An alternative whose every carrier is a no-call here** would be written beside one that
+        // is carried. The window is written whole instead, where its carriers are called.
+        if (1..count).any(|allele| carried_in_the_window[allele] && !carried[allele]) {
+            return None;
         }
         // **Whether two window alleles share this record's bases.** Where none do, the record's
         // genotypes are the window's one for one and its `GQ`, `GP` and `QUAL` are the window's;
@@ -837,17 +944,7 @@ fn pieces(fields: &[&str], specs: &[PieceSpec], may_phase: bool) -> Option<Vec<O
         } else {
             None
         };
-        let piece_genotypes = genotypes_in_vcf_order(count, ploidy);
-        let piece_index: HashMap<Vec<usize>, usize> = piece_genotypes
-            .iter()
-            .enumerate()
-            .map(|(index, genotype)| (genotype.clone(), index))
-            .collect();
-        let fold = |genotype: &[usize]| -> usize {
-            let mut alleles: Vec<usize> = genotype.iter().map(|&allele| map[allele]).collect();
-            alleles.sort_unstable();
-            piece_index[&alleles]
-        };
+        let fold = &folds[piece];
 
         let mut log10_no_carrier = 0.0_f64;
         let mut copies = vec![0_u64; count];
@@ -867,39 +964,27 @@ fn pieces(fields: &[&str], specs: &[PieceSpec], may_phase: bool) -> Option<Vec<O
         }
         let mut new_columns = Vec::with_capacity(columns.len());
         for (sample, column) in columns.iter().enumerate() {
-            let (alleles, _) = &samples[sample];
+            let alleles = called_in(piece, sample);
             // Summed in the window's genotype order, so the same row gives the same bits.
             let posteriors: Option<Vec<f64>> =
                 rows.and_then(|rows| rows[sample].as_ref()).map(|row| {
-                    let mut folded = vec![0.0; piece_genotypes.len()];
-                    for (genotype, value) in window_genotypes.iter().zip(row) {
-                        folded[fold(genotype)] += value;
+                    let mut folded = vec![0.0; fold.index.len()];
+                    for (&at, value) in fold.of_window.iter().zip(row) {
+                        folded[at] += value;
                     }
                     folded
                 });
-            let likelihoods: Option<Vec<i64>> =
-                column_value(&keys, column, "PL").and_then(|text| {
-                    let values: Option<Vec<i64>> =
-                        text.split(',').map(|value| value.parse().ok()).collect();
-                    let values = values?;
-                    (values.len() == window_genotypes.len()).then(|| {
-                        let mut folded = vec![i64::MAX; piece_genotypes.len()];
-                        for (genotype, value) in window_genotypes.iter().zip(values) {
-                            let at = fold(genotype);
-                            folded[at] = folded[at].min(value);
-                        }
-                        let best = folded.iter().copied().min().unwrap_or(0);
-                        folded.iter().map(|value| value - best).collect()
-                    })
-                });
+            let likelihoods = &likelihoods_in[piece][sample];
             if let Some(posteriors) = &posteriors {
                 log10_no_carrier += crate::float::log10(posteriors[0].max(f64::MIN_POSITIVE));
             }
-            let piece_alleles: Option<Vec<usize>> = alleles
-                .as_ref()
-                .map(|alleles| alleles.iter().map(|&allele| map[allele]).collect());
+            let piece_alleles: Option<Vec<usize>> =
+                alleles.map(|alleles| alleles.iter().map(|&allele| map[allele]).collect());
+            // Called in the window, and not here.
+            let withdrawn = alleles.is_none() && samples[sample].0.is_some();
             let phase = phase_sets[sample]
                 .as_ref()
+                .filter(|_| alleles.is_some())
                 .filter(|_| heterozygous(piece, sample) || samples[sample].1);
             // The order the genotype is written in: the window's where phased, else ascending.
             let written: Option<Vec<usize>> = piece_alleles.as_ref().map(|piece_alleles| {
@@ -919,6 +1004,12 @@ fn pieces(fields: &[&str], specs: &[PieceSpec], may_phase: bool) -> Option<Vec<O
             for key in &keys {
                 let value = column_value(&keys, column, key).unwrap_or(".");
                 match *key {
+                    // As calling writes a no-call (`vcf_output.md` §7).
+                    "GT" if withdrawn => values.push(vec!["."; ploidy].join("/")),
+                    "GQ" if withdrawn => values.push(".".to_string()),
+                    "REPCN" | "REPCNB" if withdrawn && spec.is_repeat => {
+                        values.push(".".to_string());
+                    }
                     "GT" => values.push(match (&piece_alleles, &written) {
                         (Some(piece_alleles), Some(order)) => order
                             .iter()
@@ -934,7 +1025,7 @@ fn pieces(fields: &[&str], specs: &[PieceSpec], may_phase: bool) -> Option<Vec<O
                         (Some(piece_alleles), Some(posteriors)) if value != "." => {
                             let mut sorted = piece_alleles.clone();
                             sorted.sort_unstable();
-                            let probability = posteriors[piece_index[&sorted]];
+                            let probability = posteriors[fold.index[&sorted]];
                             written_genotype_quality(quality_of_a_genotype_this_probable(
                                 probability,
                             ))
