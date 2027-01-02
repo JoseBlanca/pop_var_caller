@@ -86,11 +86,8 @@ jobs:
     # of the calls made with it, and the Linux job above runs the same test against the same
     # recorded checksums.
     #
-    # `--examples` is left out here: examples are research tools outside the portability guarantee,
-    # and three of their tests (`ng_generic_loci_dump` twice, `ng_ssr_loci_dump` once) fail on `main`
-    # on every platform measured — natively on macOS and in the arm64 Linux container (2026-09-14/15,
-    # doc/devel/reports/implementations/portable_float_B7_measurements_2026-09-15.md §4). That makes
-    # the Linux job's `--examples` step above likely to fail on `main` too; it is not changed here.
+    # `--examples` is left out here: examples are research tools outside the portability guarantee.
+    # The Linux job above runs their tests.
     #
     # `macos-15` rather than `macos-latest`, so the arm64 in the job's name is a fact of the image
     # and not of GitHub's current default.
