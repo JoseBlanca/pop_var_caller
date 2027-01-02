@@ -4,7 +4,7 @@ use super::*;
 use crate::calling::likelihood::{GenericObservation, GenericSampleEvidence};
 use crate::cohort_observation::{AlleleSupport, SupportedAllele};
 use crate::locus_generation::{FlankDeletion, SequenceObservation, SsrDetail};
-use crate::parameter_estimation::misplacement_table::{IN_PLACE, TOP_MAPQ_PART};
+use crate::parameter_estimation::misplacement_table::{IN_PLACE, TOP_MAPQ_PART, in_one_read_group};
 use crate::read::read_class::{self, ReadClassCode, ReadClassSplit};
 use crate::splitmix::splitmix64;
 use crate::types::{AlleleId, ContigId, GenomeRegion, Motif, Position, SummedLogError};
@@ -305,19 +305,19 @@ fn a_read_group_past_the_bound_keeps_a_bounded_sample() {
             splitmix64(position),
             FitSite {
                 prior: SitePrior::Shared,
-                reads: vec![ClassReads {
+                reads: in_one_read_group(vec![ClassReads {
                     class: usize::from(TOP),
                     reference: 8,
                     alternative: 2,
                     error: crate::float::exp(-3.0),
-                }],
+                }]),
                 weight: 1.0,
             },
         );
     }
     let kept = &gatherer.finish()[&ReadGroupId(0)];
     assert!(kept.tiers[0].cutoff.is_some(), "the tier overflowed");
-    assert_eq!(*kept, first_pass.finish());
+    assert_eq!(vec![kept.clone()], first_pass.finish(1));
 }
 
 /// **A class's base error is the mean over its reads, each observation weighed by its reads.**
@@ -339,4 +339,76 @@ fn a_classes_error_is_the_mean_over_its_reads() {
         "{} against {expected}",
         reads[0].error
     );
+}
+
+/// **A site has one number in every read group of the sample**, whichever read groups have reads
+/// there. Three sites of the top tier: the first with reads of both read groups, the second of the
+/// second alone, the third of the first alone. And a read below the top MAPQ in one read group puts
+/// the site in the lower tier for both.
+#[test]
+fn the_read_groups_of_a_sample_share_the_numbers_of_its_sites() {
+    use crate::parameter_estimation::misplacement_table::sites_of_a_sample;
+    let held = sites_of(&[
+        locus_at(
+            10,
+            vec![
+                observation(b"A", 0, &[(TOP, 6)], -18.0),
+                observation(b"C", 1, &[(TOP, 5)], -15.0),
+            ],
+        ),
+        locus_at(
+            20,
+            vec![
+                observation(b"A", 1, &[(TOP, 7)], -21.0),
+                observation(b"C", 1, &[(TOP, 4)], -12.0),
+            ],
+        ),
+        locus_at(30, vec![observation(b"C", 0, &[(TOP, 9)], -27.0)]),
+        locus_at(
+            40,
+            vec![
+                observation(b"A", 0, &[(LOW, 2)], -6.0),
+                observation(b"C", 1, &[(TOP, 8)], -24.0),
+            ],
+        ),
+    ]);
+    let (zero, one) = (&held[&ReadGroupId(0)], &held[&ReadGroupId(1)]);
+    assert_eq!(
+        (&*zero.tiers[0].numbers, &*one.tiers[0].numbers),
+        (&[0, 2][..], &[0, 1][..])
+    );
+    assert_eq!(
+        (&*zero.tiers[1].numbers, &*one.tiers[1].numbers),
+        (&[0][..], &[0][..])
+    );
+    for group in [zero, one] {
+        assert_eq!(group.tiers[0].sites_of_the_sample, 3);
+        assert_eq!(group.tiers[1].sites_of_the_sample, 1);
+    }
+    let sites: Vec<Vec<(usize, u32, u32)>> = sites_of_a_sample(&[zero, one])
+        .expect("one walk wrote both")
+        .iter()
+        .map(|site| {
+            site.reads
+                .iter()
+                .map(|(group, r)| (*group, r.reference, r.alternative))
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        sites,
+        vec![
+            vec![(0, 6, 0), (1, 0, 5)],
+            vec![(1, 7, 4)],
+            vec![(0, 0, 9)],
+            vec![(0, 2, 0), (1, 0, 8)],
+        ]
+    );
+    // Read groups that do not keep the same sites are not one sample's.
+    let mut other = one.clone();
+    other.tiers[0].sites_of_the_sample = 4;
+    assert_eq!(sites_of_a_sample(&[zero, &other]), None);
+    let mut other = one.clone();
+    other.tiers[0].numbers[1] = 3;
+    assert_eq!(sites_of_a_sample(&[zero, &other]), None);
 }

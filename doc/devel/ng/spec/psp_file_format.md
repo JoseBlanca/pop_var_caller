@@ -618,7 +618,8 @@ described where its design is. The constant's own documentation (`FORMAT_VERSION
   repeat. HG002 at 300 reads a position over 100 regions took 20,766,833 bytes without the field,
   22,121,416 with places and 21,214,919 with names. The same version drops
   `observation-shared-difference-masks`, which no rule had read since the share-of-pairs rule was
-  removed. A 1.8 psp is refused.
+  removed. Its census keeps the misplacement fit's sites once a sample, and not once a read group
+  ([`read_stray.md`](read_stray.md) §3.3, amendment of 2027-01-02). A 1.8 psp is refused.
 
 **Still 1.8 after 2026-12-24**, when the header gained two things in its text and nothing in its
 records: `commit` in `[writer]`, the build that wrote the file, and thirteen `read-preparation-…`

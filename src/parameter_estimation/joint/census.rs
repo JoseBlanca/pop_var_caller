@@ -1148,7 +1148,7 @@ impl RecordingTerms {
 /// Which piece of a sample's evidence — **the smallest piece anything ever asks for**.
 ///
 /// There are three kinds: one read group's ordinary-position evidence, one read group's tracts
-/// for one stratum, and, since census version 6, one read group's sample of sites for the
+/// for one stratum, and, since census version 6, one read group's reads at the sites kept for the
 /// misplacement fit (`read_stray.md` §3.3). **That division is the estimator's own shape rather
 /// than an encoding detail**: the fit finishes the ordinary positions before it reads a tract, and
 /// then reads one band of strata at a time, so a run never has to hold a whole sample's evidence
@@ -1168,7 +1168,7 @@ pub enum SectionKey {
     Generic(ReadGroupId),
     /// One read group's tracts for one stratum.
     Ssr(ReadGroupId, Stratum),
-    /// One read group's sample of sites for the misplacement fit (`read_stray.md` §3.3).
+    /// One read group's reads at its sample's sites for the misplacement fit (`read_stray.md` §3.3).
     MisplacementSites(ReadGroupId),
 }
 
@@ -1663,7 +1663,7 @@ impl SampleCensusEvidence {
         self
     }
 
-    /// **The same census with each read group's sample of sites for the misplacement fit**
+    /// **The same census with each read group's reads at the sites of the misplacement fit**
     /// (`read_stray.md` §3.3), one section a read group — how `generate-psps` attaches what its
     /// walk gathered, which the census writer does not see.
     ///
@@ -2385,7 +2385,7 @@ impl CohortCensusEvidence {
 
     /// **A band of samples' sites for the misplacement fit, for the length of the call**
     /// (`read_stray.md` §3.3). Entry `s` is sample `samples.start + s`'s read groups, under their
-    /// run-wide identifiers, each with its sample of sites; empty for a census written without
+    /// run-wide identifiers, each with its reads at the sample's sites; empty for a census written without
     /// the read-stray model.
     ///
     /// **A band rather than one sample** so that the fit can take several samples in parallel;

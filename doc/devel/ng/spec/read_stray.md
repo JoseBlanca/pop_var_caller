@@ -117,9 +117,10 @@ them aside on its own by calling them heterozygous.
   the top MAPQ class: misreads, contamination and, in a cohort, the sample's own genotype
   differences from its group. It is the same at every MAPQ. The table holds only what rises above
   it.
-- **Settled site.** A site whose genotype for this sample is near certain *before this read group's
-  reads are counted*: from the sample's own other read groups when they are deep, or from the other
-  samples of its genetic group (§3.3).
+- **Settled site.** A site whose genotype for this sample is near certain *before the sample's own
+  reads are counted*: from the other samples of its genetic group (§3.3). In a deep sample no site is
+  settled beforehand: the genotype is decided from the reads of all its read groups together (§3.3,
+  amendment of 2027-01-02).
 - **Absent.** Not measured. The stated value is used in its place, and the parameters file says so
   (`parameters_file.md` §5).
 - Terms from the rest of pvc as before: the **read weight** `m_r`, the **third term** with `u = 1`, an
@@ -454,9 +455,40 @@ of the sample:
 > out high. With half the reads of the tomato dumps drawn at random, SRS3394549's first read group
 > went from 0.003 to 0.038, which the test of point 5 lets through; both of SRS3394598's went, at
 > half or a quarter, to about 0.3, which it catches. The route (table below) is chosen by the
-> *sample's* depth, so a deep sample split over many lanes can hold such read groups. Judging
-> genotypes from all the sample's reads needs the sites' positions, which the census section does
-> not keep. The settled-sites route is not affected: its genotypes come from the other samples.
+> *sample's* depth, so a deep sample split over many lanes can hold such read groups. *(Solved for
+> those samples by the next amendment: the genotypes are now judged from all the sample's reads.
+> This paragraph took the fault for one of genomes full of collapsed repeats. It was not: HG002's floor
+> reached 0.0086 at 4.4 reads in each read group and 0.098 at 2.2.)*
+
+> **AMENDED 2027-01-02 (owner's decision of that day): a deep sample's genotypes are decided from all
+> its reads, and each read group counts its own misplaced reads.** Reports: what was wrong,
+> [`sample_over_several_read_groups_2027-01-02.md`](../../reports/reviews/sample_over_several_read_groups_2027-01-02.md);
+> what was built and measured, [`lanes_fix_2027-01.md`](../../reports/reviews/lanes_fix_2027-01.md).
+>
+> **What went wrong.** Each read group of a sample was fitted alone. A site was kept for it only where
+> its own reads carried half a copy of the alternative or more, and the site's genotype was decided
+> from those reads. With two reads at a heterozygote, a read group shows the reference alone a quarter of the
+> time, and those sites were dropped; the others passed for homozygotes with a misplaced read.
+> HG002 at 17.5 reads a position in 8 read groups came out with 22 to 29 foreign reads in 100, and
+> 2,874 of its 4,089 true heterozygous SNPs were lost.
+>
+> **What is built.** Lanes do differ, so each read group keeps its own rates and its own floor:
+>
+> 1. **The psp keeps one set of sites a sample** (`run::misplacement_sites`), at most 50,000 a tier
+>    however many read groups it has, and each read group's section holds its reads at them with the
+>    sites' numbers. A site is in the top tier when every read of the *sample* has the top MAPQ of
+>    its read group.
+> 2. **A site is kept where the sample carries the alternative** (`CensusSiteScorer`): the reads of
+>    every read group are scored together, each at its own read group's calibration.
+> 3. **One fit a sample** (`fit_own_reads`). A round decides each site's genotype from all the reads,
+>    each at its own read group's rate, and then counts each read group's misplaced reads apart. The
+>    genotype weights and `v_RR` are the sample's.
+> 4. **A site is set aside on all its reads**, each expected to be misplaced as often as its own read
+>    group's are.
+> 5. **A read group's reads are counted once**, so a class with fewer than 100 reads of its own
+>    still borrows, as §3.2 says.
+>
+> A sample with one read group gets the same numbers as before, to the bit.
 
 **Which sites the table is learned from, by depth.** One rule decides, and the threshold is the
 one the recalibration uses:
